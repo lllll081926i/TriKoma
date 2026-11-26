@@ -33,7 +33,6 @@
         <activity android:name=".StatusManagerActivity" />
         <activity
             android:name=".PINActivity"
-            android:configChanges="orientation|screenSize"
             android:exported="true">
             <intent-filter>
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -70,13 +69,18 @@
         <activity android:name=".StatusViewerActivity" />
         <activity android:name=".HistoryActivity" />
         <activity android:name=".BookmarkActivity" />
-        <activity android:name=".CommentActivity" />
-        <activity android:name=".SearchActivity" />
+        <activity
+            android:name=".CommentActivity"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".SearchActivity"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize"
             android:exported="true"
             android:hardwareAccelerated="true"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
             android:parentActivityName=".PINActivity">
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -122,18 +126,16 @@
         </activity>
         <activity
             android:name=".ZoomActivity"
-            android:configChanges="orientation|screenSize"
             android:label="@string/title_activity_zoom"
             android:parentActivityName=".GalleryActivity" />
         <activity
             android:name=".LocalActivity"
-            android:configChanges="orientation|screenSize"
             android:parentActivityName=".MainActivity" />
         <activity
             android:name=".TagFilterActivity"
-            android:configChanges="orientation|screenSize"
             android:exported="true"
             android:label="@string/title_activity_tag_filter"
+            android:windowSoftInputMode="adjustResize"
             android:parentActivityName=".MainActivity">
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
@@ -173,7 +175,6 @@
         </activity>
         <activity
             android:name=".FavoriteActivity"
-            android:configChanges="orientation|screenSize"
             android:parentActivityName=".MainActivity" />
         <activity
             android:name=".CopyToClipboardActivity"
@@ -181,6 +182,7 @@
             android:label="@string/copyURL" />
         <activity
             android:name=".ApiKeyActivity"
+            android:windowSoftInputMode="adjustResize"
             android:label="@string/title_activity_api_key">
         </activity>
 

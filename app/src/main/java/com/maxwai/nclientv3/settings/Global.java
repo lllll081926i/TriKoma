@@ -153,20 +153,77 @@ public class Global {
     }
 
     private static void initFilesTree(@NonNull Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE);
         List<File> files = getUsableFolders(context);
-        String path = context.getSharedPreferences("Settings", Context.MODE_PRIVATE).getString(context.getString(R.string.preference_key_save_path), Objects.requireNonNull(getDefaultFileParent(context)));
+        String path = prefs.getString(context.getString(R.string.preference_key_save_path), Objects.requireNonNull(getDefaultFileParent(context)));
         File ROOTFOLDER = new File(path);
         //in case the permission is removed
-        if (!files.contains(ROOTFOLDER) && !isExternalStorageManager())
+        if (!files.contains(ROOTFOLDER) && !isExternalStorageManager() && !(ROOTFOLDER.exists() && ROOTFOLDER.canWrite()))
             ROOTFOLDER = new File(Objects.requireNonNull(getDefaultFileParent(context)));
         MAINFOLDER = new File(ROOTFOLDER, MAINFOLDER_NAME);
         LogUtility.d(MAINFOLDER);
-        DOWNLOADFOLDER = new File(MAINFOLDER, DOWNLOADFOLDER_NAME);
+
+        String customDl = prefs.getString("custom_download_path", "");
+        File customDlDir = customDl.isEmpty() ? null : new File(customDl);
+        if (customDlDir != null && (customDlDir.exists() || customDlDir.mkdirs()) && customDlDir.canWrite()) {
+            DOWNLOADFOLDER = customDlDir;
+        } else {
+            DOWNLOADFOLDER = new File(MAINFOLDER, DOWNLOADFOLDER_NAME);
+        }
+
         SCREENFOLDER = new File(MAINFOLDER, SCREENFOLDER_NAME);
-        PDFFOLDER = new File(MAINFOLDER, PDFFOLDER_NAME);
         UPDATEFOLDER = new File(MAINFOLDER, UPDATEFOLDER_NAME);
-        ZIPFOLDER = new File(MAINFOLDER, ZIPFOLDER_NAME);
-        BACKUPFOLDER = new File(MAINFOLDER, BACKUPFOLDER_NAME);
+
+        String customExport = prefs.getString("custom_export_path", "");
+        File customExpDir = customExport.isEmpty() ? null : new File(customExport);
+        if (customExpDir != null && (customExpDir.exists() || customExpDir.mkdirs()) && customExpDir.canWrite()) {
+            PDFFOLDER = new File(customExpDir, PDFFOLDER_NAME);
+            ZIPFOLDER = new File(customExpDir, ZIPFOLDER_NAME);
+            BACKUPFOLDER = new File(customExpDir, BACKUPFOLDER_NAME);
+        } else {
+            PDFFOLDER = new File(MAINFOLDER, PDFFOLDER_NAME);
+            ZIPFOLDER = new File(MAINFOLDER, ZIPFOLDER_NAME);
+            BACKUPFOLDER = new File(MAINFOLDER, BACKUPFOLDER_NAME);
+        }
+    }
+
+    public static void setCustomDownloadPath(@NonNull Context context, @Nullable String path) {
+        context.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit()
+            .putString("custom_download_path", path == null ? "" : path.trim())
+            .apply();
+        initStorage(context);
+    }
+
+    @NonNull
+    public static String getCustomDownloadPath(@NonNull Context context) {
+        return context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+            .getString("custom_download_path", "");
+    }
+
+    public static void setCustomExportPath(@NonNull Context context, @Nullable String path) {
+        context.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit()
+            .putString("custom_export_path", path == null ? "" : path.trim())
+            .apply();
+        initStorage(context);
+    }
+
+    @NonNull
+    public static String getCustomExportPath(@NonNull Context context) {
+        return context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+            .getString("custom_export_path", "");
+    }
+
+    public static void setCustomExportTreeUri(@NonNull Context context, @Nullable Uri uri) {
+        context.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit()
+            .putString("custom_export_tree_uri", uri == null ? "" : uri.toString())
+            .apply();
+    }
+
+    @Nullable
+    public static Uri getCustomExportTreeUri(@NonNull Context context) {
+        String s = context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+            .getString("custom_export_tree_uri", "");
+        return s.isEmpty() ? null : Uri.parse(s);
     }
 
     @Nullable

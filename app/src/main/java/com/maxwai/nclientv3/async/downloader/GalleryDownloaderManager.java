@@ -80,16 +80,12 @@ public class GalleryDownloaderManager {
         notifyIntent.putExtra(context.getPackageName() + ".ISLOCAL", true);
         // Create the PendingIntent
 
-        PendingIntent notifyPendingIntent;
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-            notifyPendingIntent = PendingIntent.getActivity(
-                context, 0, notifyIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
-            );
-        } else {
-            notifyPendingIntent = PendingIntent.getActivity(
-                context, 0, notifyIntent, PendingIntent.FLAG_UPDATE_CURRENT
-            );
-        }
+        PendingIntent notifyPendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            notifyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
         notification.setContentIntent(notifyPendingIntent);
     }
 

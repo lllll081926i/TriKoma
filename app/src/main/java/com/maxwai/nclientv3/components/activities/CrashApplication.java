@@ -1,22 +1,15 @@
 package com.maxwai.nclientv3.components.activities;
 
-import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.os.Bundle;
-import android.view.View;
 
 import androidx.annotation.DeprecatedSinceApi;
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.content.ContextCompat;
-import androidx.core.graphics.Insets;
-import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 
+import com.bumptech.glide.Glide;
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.async.database.DatabaseHelper;
@@ -24,6 +17,7 @@ import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.TagV2;
+import com.maxwai.nclientv3.ui.theme.ThemeStateHolder;
 import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
 public class CrashApplication extends Application {
@@ -57,7 +51,7 @@ public class CrashApplication extends Application {
         TagV2.initMinCount(this);
         TagV2.initSortByName(this);
         DownloadGalleryV2.loadDownloads(this);
-        registerActivityLifecycleCallbacks(new CustomActivityLifecycleCallback());
+        ThemeStateHolder.INSTANCE.init(this);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             String theme = preferences.getString(getString(R.string.preference_key_theme_select), "");
             setDarkLightTheme(theme, this);
@@ -81,51 +75,21 @@ public class CrashApplication extends Application {
         Global.UPDATEFOLDER.mkdir();
     }
 
-    private static class CustomActivityLifecycleCallback implements ActivityLifecycleCallbacks {
-
-        @Override
-        public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle savedInstanceState) {
-            View rootView = activity.getWindow().getDecorView().getRootView();
-            ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, insets) -> {
-                Insets barsInsets = insets.getInsets(WindowInsetsCompat.Type.systemBars());
-                v.setPadding(
-                    barsInsets.left,
-                    barsInsets.top,
-                    barsInsets.right,
-                    barsInsets.bottom
-                );
-                return WindowInsetsCompat.CONSUMED;
-            });
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        try {
+            Glide.get(this).trimMemory(level);
+        } catch (Throwable ignored) {
         }
+    }
 
-        @Override
-        public void onActivityDestroyed(@NonNull Activity activity) {
-
-        }
-
-        @Override
-        public void onActivityPaused(@NonNull Activity activity) {
-
-        }
-
-        @Override
-        public void onActivityResumed(@NonNull Activity activity) {
-
-        }
-
-        @Override
-        public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {
-
-        }
-
-        @Override
-        public void onActivityStarted(@NonNull Activity activity) {
-
-        }
-
-        @Override
-        public void onActivityStopped(@NonNull Activity activity) {
-
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        try {
+            Glide.get(this).clearMemory();
+        } catch (Throwable ignored) {
         }
     }
 }
