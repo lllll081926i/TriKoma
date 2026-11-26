@@ -48,6 +48,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.lifecycle.viewModelScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Comment
@@ -222,12 +223,17 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
         val simplePreview = cached as? SimpleGallery
 
         if (isLocal && !localFolderPath.isNullOrBlank()) {
-            val folder = File(localFolderPath)
-            if (folder.isDirectory) {
-                val lg = LocalGallery(folder)
-                applyLoadedGallery(lg, true)
-                return
+            _uiState.update { it.copy(isLoading = true, error = null) }
+            viewModelScope.launch(Dispatchers.IO) {
+                val folder = File(localFolderPath)
+                if (folder.isDirectory) {
+                    val lg = LocalGallery(folder)
+                    applyLoadedGallery(lg, true)
+                } else {
+                    _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
+                }
             }
+            return
         }
 
         val targetId = if (galleryId > 0) galleryId else parseGalleryIdFromUri(deepLinkUri)
@@ -236,18 +242,26 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
             return
         }
 
-        val previewStatus = Queries.StatusMangaTable.getStatus(targetId)
-        val previewResume = Queries.ResumeTable.pageFromId(targetId)
         _uiState.update {
             it.copy(
                 previewSimple = simplePreview,
                 isLoading = true,
-                error = null,
-                statusName = previewStatus.name,
-                statusColor = previewStatus.color,
-                resumePage = previewResume,
-                isLocalFavorite = simplePreview?.let { sg -> Favorites.isFavorite(sg) } ?: it.isLocalFavorite
+                error = null
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val previewStatus = Queries.StatusMangaTable.getStatus(targetId)
+            val previewResume = Queries.ResumeTable.pageFromId(targetId)
+            val isLocalFav = simplePreview?.let { sg -> Favorites.isFavorite(sg) } ?: false
+            _uiState.update {
+                if (it.gallery != null) it
+                else it.copy(
+                    statusName = previewStatus.name,
+                    statusColor = previewStatus.color,
+                    resumePage = previewResume,
+                    isLocalFavorite = isLocalFav
+                )
+            }
         }
         InspectorV3.galleryInspector(appContext, targetId, object : InspectorV3.DefaultInspectorResponse() {
             override fun onSuccess(galleries: MutableList<GenericGallery>) {
@@ -280,77 +294,95 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun applyLoadedGallery(gallery: GenericGallery, isLocal: Boolean) {
-        if (!isLocal && gallery is Gallery) {
-            Queries.HistoryTable.addGallery(gallery.toSimpleGallery())
-        }
-        val directory: GalleryFolder? = try {
-            when {
-                gallery is LocalGallery -> gallery.galleryFolder
-                Global.hasStoragePermission(appContext) && gallery.id > 0 -> {
-                    Global.findGalleryFolder(appContext, gallery.id)?.let { GalleryFolder(it) }
-                }
-                else -> null
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!isLocal && gallery is Gallery) {
+                Queries.HistoryTable.addGallery(gallery.toSimpleGallery())
             }
-        } catch (_: IllegalArgumentException) {
-            null
-        }
+            val directory: GalleryFolder? = try {
+                when {
+                    gallery is LocalGallery -> gallery.galleryFolder
+                    Global.hasStoragePermission(appContext) && gallery.id > 0 -> {
+                        Global.findGalleryFolder(appContext, gallery.id)?.let { GalleryFolder(it) }
+                    }
+                    else -> null
+                }
+            } catch (_: IllegalArgumentException) {
+                null
+            }
 
-        val status = Queries.StatusMangaTable.getStatus(gallery.id)
-        val resume = Queries.ResumeTable.pageFromId(gallery.id)
-        _uiState.update {
-            it.copy(
-                gallery = gallery,
-                previewSimple = null,
-                directory = directory,
-                isLocal = isLocal,
-                isLoading = false,
-                error = null,
-                isLocalFavorite = Favorites.isFavorite(gallery),
-                isOnlineFavorite = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true,
-                statusName = status.name,
-                statusColor = status.color,
-                resumePage = resume
-            )
+            val status = Queries.StatusMangaTable.getStatus(gallery.id)
+            val resume = Queries.ResumeTable.pageFromId(gallery.id)
+            val isLocalFav = Favorites.isFavorite(gallery)
+            _uiState.update {
+                it.copy(
+                    gallery = gallery,
+                    previewSimple = null,
+                    directory = directory,
+                    isLocal = isLocal,
+                    isLoading = false,
+                    error = null,
+                    isLocalFavorite = isLocalFav,
+                    isOnlineFavorite = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true,
+                    statusName = status.name,
+                    statusColor = status.color,
+                    resumePage = resume
+                )
+            }
         }
     }
 
     fun refreshMeta() {
         val g = _uiState.value.gallery ?: return
-        val status = Queries.StatusMangaTable.getStatus(g.id)
-        val resume = Queries.ResumeTable.pageFromId(g.id)
-        _uiState.update {
-            it.copy(
-                isLocalFavorite = Favorites.isFavorite(g),
-                statusName = status.name,
-                statusColor = status.color,
-                resumePage = resume
-            )
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = Queries.StatusMangaTable.getStatus(g.id)
+            val resume = Queries.ResumeTable.pageFromId(g.id)
+            val isLocalFav = Favorites.isFavorite(g)
+            _uiState.update {
+                it.copy(
+                    isLocalFavorite = isLocalFav,
+                    statusName = status.name,
+                    statusColor = status.color,
+                    resumePage = resume
+                )
+            }
         }
     }
 
     fun toggleLocalFavorite() {
         val g = _uiState.value.gallery ?: return
-        if (_uiState.value.isLocalFavorite) {
-            Favorites.removeFavorite(g)
+        val currentlyFav = _uiState.value.isLocalFavorite
+        if (currentlyFav) {
             _uiState.update { it.copy(isLocalFavorite = false) }
+            viewModelScope.launch(Dispatchers.IO) { Favorites.removeFavorite(g) }
         } else if (g is Gallery) {
-            Favorites.addFavorite(g)
             _uiState.update { it.copy(isLocalFavorite = true) }
+            viewModelScope.launch(Dispatchers.IO) { Favorites.addFavorite(g) }
         }
     }
 
-    fun toggleOnlineFavorite() {
+    fun toggleOnlineFavorite(onError: (() -> Unit)? = null) {
         val g = _uiState.value.gallery ?: return
         val wasFav = _uiState.value.isOnlineFavorite
+        _uiState.update { it.copy(isOnlineFavorite = !wasFav) }
         val url = String.format(Locale.US, "%sgalleries/%d/favorite", Utility.getApiBaseUrl(), g.id)
         Global.getClient(appContext)
             .newCall(Request.Builder().url(url).method(if (wasFav) "DELETE" else "POST", RequestBody.EMPTY).build())
             .enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {}
+                override fun onFailure(call: Call, e: IOException) {
+                    _uiState.update { it.copy(isOnlineFavorite = wasFav) }
+                    onError?.invoke()
+                }
                 override fun onResponse(call: Call, response: Response) {
-                    val body = response.body?.string().orEmpty()
-                    val nowFav = body.contains("true")
-                    _uiState.update { it.copy(isOnlineFavorite = nowFav) }
+                    response.use { resp ->
+                        if (!resp.isSuccessful) {
+                            _uiState.update { it.copy(isOnlineFavorite = wasFav) }
+                            onError?.invoke()
+                            return
+                        }
+                        val body = resp.body?.string().orEmpty()
+                        val nowFav = body.contains("true")
+                        _uiState.update { it.copy(isOnlineFavorite = nowFav) }
+                    }
                 }
             })
     }
@@ -364,22 +396,24 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
     fun setStatus(name: String?) {
         val g = _uiState.value.gallery ?: return
         if (name == null || name == StatusManager.DEFAULT_STATUS) {
-            Queries.StatusMangaTable.remove(g.id)
             _uiState.update { it.copy(statusName = StatusManager.DEFAULT_STATUS, statusColor = 0) }
+            viewModelScope.launch(Dispatchers.IO) { Queries.StatusMangaTable.remove(g.id) }
         } else {
-            Queries.StatusMangaTable.insert(g, name)
             val status = StatusManager.getByName(name)
             _uiState.update {
                 it.copy(statusName = name, statusColor = status?.color ?: 0)
             }
+            viewModelScope.launch(Dispatchers.IO) { Queries.StatusMangaTable.insert(g, name) }
         }
     }
 
     fun createAndAssignStatus(name: String, color: Int) {
         val g = _uiState.value.gallery ?: return
-        val status = StatusManager.add(name, color)
-        Queries.StatusMangaTable.insert(g, status)
-        _uiState.update { it.copy(statusName = status.name, statusColor = status.color) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val status = StatusManager.add(name, color)
+            Queries.StatusMangaTable.insert(g, status)
+            _uiState.update { it.copy(statusName = status.name, statusColor = status.color) }
+        }
     }
 
     fun switchToOnline() {
@@ -400,6 +434,20 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                 _uiState.update { it.copy(isLoading = false) }
             }
         }).start()
+    }
+
+    fun retryLoad() {
+        val id = currentLoadedId
+        val localPath = currentLocalPath
+        currentLoadedId = -1
+        currentLocalPath = null
+        load(
+            galleryId = id,
+            isLocal = _uiState.value.isLocal,
+            localFolderPath = localPath,
+            transferKey = null,
+            deepLinkUri = null
+        )
     }
 }
 
@@ -485,8 +533,37 @@ fun GalleryDetailScreen(
                 actions = {
                     if (gallery != null && gallery.isValid) {
                         WithTooltip(stringResource(R.string.change_view)) {
-                            IconButton(onClick = { viewModel.cycleColumns() }) {
-                                Icon(Icons.Rounded.GridView, contentDescription = stringResource(R.string.change_view))
+                            IconButton(onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.cycleColumns()
+                            }) {
+                                AnimatedContent(
+                                    targetState = state.columnCount,
+                                    transitionSpec = {
+                                        (scaleIn(NClientMotion.expressiveSpring()) + fadeIn(NClientMotion.quickTween())) togetherWith
+                                            (scaleOut() + fadeOut(NClientMotion.quickTween()))
+                                    },
+                                    label = "detailColCount"
+                                ) { cols ->
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.GridView, contentDescription = stringResource(R.string.change_view))
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(14.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = cols.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         WithTooltip(stringResource(R.string.share)) {
@@ -514,6 +591,8 @@ fun GalleryDetailScreen(
             state.error != null && gallery == null -> {
                 EmptyStateView(
                     title = state.error!!,
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = { viewModel.retryLoad() },
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -715,12 +794,26 @@ fun GalleryDetailScreen(
                                     }
 
                                     if (hasApiKey) {
+                                        val onlineFavScale by animateFloatAsState(
+                                            targetValue = if (state.isOnlineFavorite) 1.12f else 1f,
+                                            animationSpec = NClientMotion.snappySpring(),
+                                            label = "onlineFavScale"
+                                        )
                                         FilledTonalIconButton(
                                             onClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.toggleOnlineFavorite()
+                                                viewModel.toggleOnlineFavorite {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                    }
+                                                }
                                             },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .graphicsLayer {
+                                                    scaleX = onlineFavScale
+                                                    scaleY = onlineFavScale
+                                                }
                                         ) {
                                             Icon(
                                                 imageVector = if (state.isOnlineFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
@@ -934,6 +1027,7 @@ fun GalleryDetailScreen(
                                             rotationDegrees = angle,
                                             maxSizePx = if (pageCols == 1) 960 else 320,
                                             contentScale = if (pageCols == 1) ContentScale.Fit else ContentScale.Crop,
+                                            allowErrorRetry = true,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                         Surface(
@@ -992,11 +1086,21 @@ fun GalleryDetailScreen(
                                                     related.id,
                                                     object : InspectorV3.DefaultInspectorResponse() {
                                                         override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                                                            (galleries.firstOrNull() as? Gallery)?.let(onOpenRelatedGallery)
+                                                            val loaded = galleries.firstOrNull() as? Gallery ?: return
+                                                            scope.launch(Dispatchers.Main) { onOpenRelatedGallery(loaded) }
                                                         }
 
                                                         override fun onFailure(e: Exception) {
-                                                            Global.findGalleryFolder(context, related.id)?.let(onOpenRelatedLocal)
+                                                            val folder = Global.findGalleryFolder(context, related.id)
+                                                            scope.launch(Dispatchers.Main) {
+                                                                if (folder != null) {
+                                                                    onOpenRelatedLocal(folder)
+                                                                } else {
+                                                                    snackbarHostState.showSnackbar(
+                                                                        context.getString(R.string.unable_to_connect_to_the_site)
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 ).start()

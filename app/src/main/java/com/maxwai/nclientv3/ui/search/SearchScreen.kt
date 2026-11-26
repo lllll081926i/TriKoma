@@ -133,34 +133,40 @@ fun SearchScreen(
     var toDateVal by rememberSaveable { mutableIntStateOf(Ranges.UNDEFINED) }
     var toDateUnitOrd by rememberSaveable { mutableIntStateOf(-1) }
 
-    // Initial tags populated cleanly once
-    val initialTags = remember {
-        val list = ArrayList<Tag>()
-        val seen = HashSet<String>()
-        fun addUnique(t: Tag) {
-            if (seen.add("${t.type.id}:${t.name}")) list.add(t)
-        }
-        for (type in arrayOf(TagType.TAG, TagType.PARODY, TagType.CHARACTER, TagType.ARTIST, TagType.GROUP)) {
-            Queries.TagTable.getTopTags(type, Global.getFavoriteLimit(context)).forEach { addUnique(it) }
-        }
-        Queries.TagTable.getAllFiltered().forEach { addUnique(it) }
-        Queries.TagTable.getTrueAllType(TagType.CATEGORY).forEach { addUnique(it) }
-        Queries.TagTable.getTrueAllType(TagType.LANGUAGE).forEach { t ->
-            when {
-                t.id == SpecialTagIds.LANGUAGE_ENGLISH.toInt() && Global.getOnlyLanguage() == Language.ENGLISH -> t.status = TagStatus.ACCEPTED
-                t.id == SpecialTagIds.LANGUAGE_JAPANESE.toInt() && Global.getOnlyLanguage() == Language.JAPANESE -> t.status = TagStatus.ACCEPTED
-                t.id == SpecialTagIds.LANGUAGE_CHINESE.toInt() && Global.getOnlyLanguage() == Language.CHINESE -> t.status = TagStatus.ACCEPTED
-            }
-            addUnique(t)
-        }
-        if (Login.useAccountTag()) {
-            Queries.TagTable.getAllOnlineBlacklisted().forEach { addUnique(it) }
-        }
-        list
-    }
-
-    val tagList = remember { mutableStateListOf<Tag>().apply { addAll(initialTags) } }
+    // Initial tags asynchronously populated on IO dispatcher so SearchScreen opens without jank
+    val tagList = remember { mutableStateListOf<Tag>() }
+    var tagsLoaded by remember { mutableStateOf(false) }
     var tagStatusVersion by remember { mutableIntStateOf(0) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val list = ArrayList<Tag>()
+            val seen = HashSet<String>()
+            fun addUnique(t: Tag) {
+                if (seen.add("${t.type.id}:${t.name}")) list.add(t)
+            }
+            for (type in arrayOf(TagType.TAG, TagType.PARODY, TagType.CHARACTER, TagType.ARTIST, TagType.GROUP)) {
+                Queries.TagTable.getTopTags(type, Global.getFavoriteLimit(context)).forEach { addUnique(it) }
+            }
+            Queries.TagTable.getAllFiltered().forEach { addUnique(it) }
+            Queries.TagTable.getTrueAllType(TagType.CATEGORY).forEach { addUnique(it) }
+            Queries.TagTable.getTrueAllType(TagType.LANGUAGE).forEach { t ->
+                when {
+                    t.id == SpecialTagIds.LANGUAGE_ENGLISH.toInt() && Global.getOnlyLanguage() == Language.ENGLISH -> t.status = TagStatus.ACCEPTED
+                    t.id == SpecialTagIds.LANGUAGE_JAPANESE.toInt() && Global.getOnlyLanguage() == Language.JAPANESE -> t.status = TagStatus.ACCEPTED
+                    t.id == SpecialTagIds.LANGUAGE_CHINESE.toInt() && Global.getOnlyLanguage() == Language.CHINESE -> t.status = TagStatus.ACCEPTED
+                }
+                addUnique(t)
+            }
+            if (Login.useAccountTag()) {
+                Queries.TagTable.getAllOnlineBlacklisted().forEach { addUnique(it) }
+            }
+            list
+        }
+        tagList.clear()
+        tagList.addAll(loaded)
+        tagsLoaded = true
+    }
 
     // Dialog states
     var pageDialogMode by remember { mutableStateOf<String?>(null) } // "from_page", "to_page"
@@ -773,13 +779,31 @@ fun SearchScreen(
         )
     }
 
-    // Add tag autocomplete BottomSheet (MD3)
+    // Add tag autocomplete BottomSheet (MD3) - 使用 IO 异步过滤避免大标签库阻塞主线程
     addTagType?.let { type ->
-        val allTypeTags = remember(type) { Queries.TagTable.getAllTagOfType(type) }
-        var tagInput by remember { mutableStateOf("") }
-        val suggestions = remember(tagInput, allTypeTags) {
-            if (tagInput.isBlank()) allTypeTags.take(20)
-            else allTypeTags.filter { it.name.contains(tagInput.trim(), ignoreCase = true) }.take(30)
+        var tagInput by remember(type) { mutableStateOf("") }
+        val suggestions = remember(type) { mutableStateListOf<Tag>() }
+        androidx.compose.runtime.LaunchedEffect(type, tagInput) {
+            val q = tagInput.trim().lowercase(Locale.US)
+            if (q.isNotEmpty()) kotlinx.coroutines.delay(150)
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val list = ArrayList<Tag>(30)
+                Queries.TagTable.getFilterCursor(q, type, false, false)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        var count = 0
+                        do {
+                            val t = Queries.TagTable.cursorToTag(cursor)
+                            if (t != null) {
+                                list.add(t)
+                                count++
+                            }
+                        } while (cursor.moveToNext() && count < 30)
+                    }
+                }
+                list
+            }
+            suggestions.clear()
+            suggestions.addAll(loaded)
         }
         ModalBottomSheet(
             onDismissRequest = { addTagType = null },

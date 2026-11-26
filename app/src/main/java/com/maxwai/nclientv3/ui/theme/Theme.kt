@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -60,19 +61,24 @@ object NClientMotion {
     val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
 
     const val DurationShort = 150
-    const val DurationMedium = 300
-    const val DurationEnter = 400
-    const val DurationExit = 200
-    const val DurationLong = 500
+    const val DurationMedium = 260
+    const val DurationEnter = 320
+    const val DurationExit = 180
+    const val DurationLong = 420
 
     fun <T> expressiveSpring() = spring<T>(
-        dampingRatio = Spring.DampingRatioMediumBouncy,
-        stiffness = Spring.StiffnessMediumLow
+        dampingRatio = 0.72f,
+        stiffness = 460f
     )
 
     fun <T> snappySpring() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMedium
+        stiffness = 520f
+    )
+
+    fun <T> gentleSpring() = spring<T>(
+        dampingRatio = 0.85f,
+        stiffness = 340f
     )
 
     fun <T> enterTween() = tween<T>(
@@ -83,6 +89,11 @@ object NClientMotion {
     fun <T> exitTween() = tween<T>(
         durationMillis = DurationExit,
         easing = EmphasizedAccelerate
+    )
+
+    fun <T> quickTween() = tween<T>(
+        durationMillis = DurationShort,
+        easing = StandardEasing
     )
 }
 
@@ -326,33 +337,48 @@ fun NClientTheme(
         AppThemeMode.DARK, AppThemeMode.BLACK -> true
     }
 
-    val baseScheme = when {
-        themeConfig.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val targetScheme = remember(themeConfig.dynamicColor, themeConfig.mode, isDark, context) {
+        val baseScheme = when {
+            themeConfig.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            }
+            isDark -> DarkColors
+            else -> LightColors
         }
-        isDark -> DarkColors
-        else -> LightColors
+        if (isDark && themeConfig.mode == AppThemeMode.BLACK) {
+            baseScheme.toAmoledBlack()
+        } else {
+            baseScheme
+        }
     }
 
-    val targetScheme = if (isDark && themeConfig.mode == AppThemeMode.BLACK) {
-        baseScheme.toAmoledBlack()
-    } else {
-        baseScheme
-    }
-
-    // Smooth color transitions when switching theme modes
-    val colorAnimSpec = NClientMotion.enterTween<Color>()
+    // 仅在切换主题时产生平滑渐变，静态帧无额外开销
+    val colorAnimSpec = remember { tween<Color>(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate) }
     val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
     val background by animateColorAsState(targetScheme.background, colorAnimSpec, label = "bg")
     val surface by animateColorAsState(targetScheme.surface, colorAnimSpec, label = "surface")
     val surfaceContainer by animateColorAsState(targetScheme.surfaceContainer, colorAnimSpec, label = "surfaceContainer")
+    val surfaceContainerLow by animateColorAsState(targetScheme.surfaceContainerLow, colorAnimSpec, label = "surfaceContainerLow")
+    val surfaceContainerHigh by animateColorAsState(targetScheme.surfaceContainerHigh, colorAnimSpec, label = "surfaceContainerHigh")
 
-    val animatedScheme = targetScheme.copy(
-        primary = primary,
-        background = background,
-        surface = surface,
-        surfaceContainer = surfaceContainer
-    )
+    val animatedScheme = remember(
+        targetScheme,
+        primary,
+        background,
+        surface,
+        surfaceContainer,
+        surfaceContainerLow,
+        surfaceContainerHigh
+    ) {
+        targetScheme.copy(
+            primary = primary,
+            background = background,
+            surface = surface,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainerHigh = surfaceContainerHigh
+        )
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

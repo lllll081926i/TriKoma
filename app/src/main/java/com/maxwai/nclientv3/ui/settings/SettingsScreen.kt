@@ -350,7 +350,7 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // 3. Data & About (few concise items directly in main level)
+            // 3. Data & About (few concise items directly in main level)
                             item {
                                 val versionStr = remember {
                                     try {
@@ -386,12 +386,14 @@ fun SettingsScreen(
                                         title = stringResource(R.string.clear_cache),
                                         value = cacheSizeText,
                                         onClick = {
-                                            scope.launch(Dispatchers.IO) {
-                                                Global.recursiveDelete(context.cacheDir)
-                                                withContext(Dispatchers.Main) {
-                                                    prefVersion++
-                                                    snackbarHostState.showSnackbar(context.getString(R.string.cache_cleared))
+                                            scope.launch {
+                                                runCatching { com.bumptech.glide.Glide.get(context).clearMemory() }
+                                                withContext(Dispatchers.IO) {
+                                                    runCatching { com.bumptech.glide.Glide.get(context).clearDiskCache() }
+                                                    Global.recursiveDelete(context.cacheDir)
                                                 }
+                                                prefVersion++
+                                                snackbarHostState.showSnackbar(context.getString(R.string.cache_cleared))
                                             }
                                         }
                                     )
@@ -520,6 +522,18 @@ fun SettingsScreen(
                                     PrefSwitchRow(
                                         title = stringResource(R.string.volume_change_setting),
                                         key = stringResource(R.string.preference_key_override_volume),
+                                        defaultVal = true,
+                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                    )
+                                    PrefSwitchRow(
+                                        title = stringResource(R.string.disable_lock_title),
+                                        key = stringResource(R.string.preference_key_disable_lock),
+                                        defaultVal = false,
+                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                    )
+                                    PrefSwitchRow(
+                                        title = stringResource(R.string.title_change_page_buttons),
+                                        key = stringResource(R.string.preference_key_change_page_buttons),
                                         defaultVal = true,
                                         onChanged = { Global.initFromShared(context); prefVersion++ }
                                     )

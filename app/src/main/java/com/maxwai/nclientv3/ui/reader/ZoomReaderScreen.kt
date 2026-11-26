@@ -10,22 +10,28 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,6 +163,7 @@ fun ZoomReaderScreen(
 ) {
     val context = LocalContext.current
     val view = LocalView.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
     val rtlKey = stringResource(R.string.preference_key_use_rtl)
@@ -186,6 +193,32 @@ fun ZoomReaderScreen(
     val isRtl = directionMode == ReaderDirectionMode.RTL
     val isVertical = directionMode == ReaderDirectionMode.VERTICAL
     val isLightThemeSurface = MaterialTheme.colorScheme.surfaceContainerHigh.luminance() > 0.5f
+
+    // 退出阅读器时自动记录最后阅读页码（第 1 页不覆写，离开任意后续页均保存）
+    DisposableEffect(gallery.id) {
+        onDispose {
+            if (gallery.id > 0 && currentPageIndex > 0) {
+                val savedPage = currentPageIndex + 1
+                kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                    Queries.ResumeTable.insert(gallery.id, savedPage)
+                }
+            }
+        }
+    }
+
+    // 阅读时保持屏幕常亮（与设置项同步，支持单 Activity Nav3 路由）
+    DisposableEffect(view) {
+        val window = (view.context as? Activity)?.window
+        val keepOn = Global.isLockScreen()
+        if (window != null && keepOn) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (window != null && keepOn) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
 
     DisposableEffect(isHudVisible, isLightThemeSurface, view) {
         val window = (view.context as? Activity)?.window
@@ -253,10 +286,13 @@ fun ZoomReaderScreen(
     fun stepPage(forward: Boolean) {
         val logicalNext = if (isRtl && !isVertical) !forward else forward
         if (isVertical) {
-            // Smooth webtoon step in vertical mode
+            // 竖滑模式下平滑惯性滚动 85% 视口高度，避免瞬移跳变
             val deltaPx = (view.height.takeIf { it > 0 } ?: 900) * 0.85f
             scope.launch {
-                listState.scrollBy(if (logicalNext) deltaPx else -deltaPx)
+                listState.animateScrollBy(
+                    value = if (logicalNext) deltaPx else -deltaPx,
+                    animationSpec = NClientMotion.snappySpring()
+                )
             }
             return
         }
@@ -271,6 +307,7 @@ fun ZoomReaderScreen(
     }
 
     fun cycleDirectionMode() {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val prevPage = currentPageIndex
         val next = when (directionMode) {
             ReaderDirectionMode.LTR -> ReaderDirectionMode.RTL
@@ -308,6 +345,7 @@ fun ZoomReaderScreen(
     // Forward lookahead preloading driven by Settings ("offscreen_limit", 1..20 pages ahead)
     val appContext = remember(context) { context.applicationContext }
     val screenWidthPx = remember(context) { context.resources.displayMetrics.widthPixels.coerceAtLeast(720) }
+    val preloadedPages = remember(gallery.id, isVertical) { HashSet<Int>() }
     LaunchedEffect(currentPageIndex, gallery.id, isVertical) {
         if (gallery.isLocal || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
         val onlineGallery = gallery as? Gallery ?: return@LaunchedEffect
@@ -318,6 +356,7 @@ fun ZoomReaderScreen(
             for (offset in 1..lookahead) {
                 val targetPage = current + offset
                 if (targetPage >= pageCount) break
+                if (!preloadedPages.add(targetPage)) continue
                 val localExists = directory?.getPage(targetPage + 1)?.exists() == true
                 if (!localExists) {
                     val pageUrl = onlineGallery.getPageUrl(targetPage) ?: continue
@@ -329,6 +368,7 @@ fun ZoomReaderScreen(
                             req.preload()
                         }
                     } catch (_: Throwable) {
+                        preloadedPages.remove(targetPage)
                     }
                 }
             }
@@ -638,16 +678,26 @@ fun ZoomReaderScreen(
                         onClick = ::cycleDirectionMode,
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(
-                            imageVector = dirIcon,
-                            contentDescription = dirLabel,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        AnimatedContent(
+                            targetState = dirIcon,
+                            transitionSpec = {
+                                (scaleIn(NClientMotion.expressiveSpring()) + fadeIn()) togetherWith
+                                    (scaleOut() + fadeOut())
+                            },
+                            label = "readerDirIcon"
+                        ) { icon ->
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = dirLabel,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
 
                     IconButton(
                         onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val p = currentPageIndex
                             pageAngles[p] = ((pageAngles[p] ?: 0) + 90) % 360
                         },
@@ -663,7 +713,11 @@ fun ZoomReaderScreen(
 
                     IconButton(
                         onClick = {
-                            Queries.ResumeTable.insert(gallery.id, currentPageIndex + 1)
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val pageToSave = currentPageIndex + 1
+                            scope.launch(Dispatchers.IO) {
+                                Queries.ResumeTable.insert(gallery.id, pageToSave)
+                            }
                             Toast.makeText(context, R.string.bookmark_here, Toast.LENGTH_SHORT).show()
                         },
                         modifier = Modifier.size(32.dp)
@@ -679,11 +733,12 @@ fun ZoomReaderScreen(
                     if (canSave) {
                         IconButton(
                             onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 scope.launch {
                                     val d = loadCurrentDrawable()
                                     if (d != null) {
                                         val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.jpg")
-                                        Utility.saveImage(d, out)
+                                        withContext(Dispatchers.IO) { Utility.saveImage(d, out) }
                                         Toast.makeText(context, R.string.save_page, Toast.LENGTH_SHORT).show()
                                     }
                                 }
@@ -782,11 +837,33 @@ fun ZoomReaderScreen(
                 controlsBar(Modifier.fillMaxWidth())
             }
 
+            // 拖动进度条时在屏幕上居中弹出实时页码预览气泡
+            AnimatedVisibility(
+                visible = sliderDragPage != null,
+                enter = scaleIn(initialScale = 0.85f, animationSpec = NClientMotion.expressiveSpring()) + fadeIn(NClientMotion.quickTween()),
+                exit = scaleOut(targetScale = 0.9f) + fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    shadowElevation = 10.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                ) {
+                    Text(
+                        text = stringResource(R.string.page_format, (sliderDragPage ?: currentPageIndex) + 1, pageCount),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                    )
+                }
+            }
+
             // Subtle corner page counter when HUD is hidden
             AnimatedVisibility(
                 visible = !isHudVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(NClientMotion.quickTween()),
+                exit = fadeOut(NClientMotion.quickTween()),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -1113,15 +1190,14 @@ private fun ReaderPhotoPage(
                     }
                 }
                 holder.activeTarget = target
-                rm.load(model)
-                    .transform(Rotate(angle))
+                val req = rm.load(model)
                     .apply(RequestOptions().fitCenter().priority(priority))
                     .error(R.drawable.ic_refresh)
                     .listener(object : RequestListener<Drawable> {
                         override fun onLoadFailed(e: GlideException?, m: Any?, t: Target<Drawable>, isFirst: Boolean): Boolean = false
                         override fun onResourceReady(r: Drawable, m: Any, t: Target<Drawable>?, ds: DataSource, isFirst: Boolean): Boolean = false
                     })
-                    .into(target)
+                (if (angle != 0) req.transform(Rotate(angle)) else req).into(target)
             }
         },
         onRelease = { container ->

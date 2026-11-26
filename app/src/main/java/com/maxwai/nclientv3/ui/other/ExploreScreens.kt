@@ -352,14 +352,19 @@ fun RandomScreen(
             object : InspectorV3.DefaultInspectorResponse() {
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
                     val g = galleries.firstOrNull() as? Gallery
-                    currentGallery = g
-                    isFavorite = g != null && Favorites.isFavorite(g)
-                    isLoading = false
+                    val fav = g != null && Favorites.isFavorite(g)
+                    scope.launch(Dispatchers.Main) {
+                        currentGallery = g
+                        isFavorite = fav
+                        isLoading = false
+                    }
                 }
 
                 override fun onFailure(e: Exception) {
-                    errorMsg = e.localizedMessage ?: context.getString(R.string.error_retrieving)
-                    isLoading = false
+                    scope.launch(Dispatchers.Main) {
+                        errorMsg = e.localizedMessage ?: context.getString(R.string.error_retrieving)
+                        isLoading = false
+                    }
                 }
             },
             false
@@ -651,19 +656,24 @@ fun HistoryScreen(
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val viewedGalleries = remember { mutableStateListOf<SimpleGallery>() }
+    val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val searchHistory = remember { mutableStateListOf<History>() }
     var showClearDialog by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(reloadNonce) {
-        val (viewed, searches) = withContext(Dispatchers.IO) {
+        val (viewed, searches, colors) = withContext(Dispatchers.IO) {
             val g = Queries.HistoryTable.getHistory()
             val prefs = context.getSharedPreferences("History", Context.MODE_PRIVATE)
             val s = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet())
-            g to s
+            val colorMap = HashMap<Int, Int>(g.size)
+            g.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+            Triple(g, s, colorMap)
         }
         viewedGalleries.clear()
         viewedGalleries.addAll(viewed)
+        statusColors.clear()
+        statusColors.putAll(colors)
         searchHistory.clear()
         searchHistory.addAll(searches)
     }
@@ -736,8 +746,8 @@ fun HistoryScreen(
                             title = sg.title,
                             thumbnailModel = sg.thumbnail,
                             language = sg.language,
-                            statusColorInt = Queries.StatusMangaTable.getStatus(sg.id).color,
-                            hasIgnoredTags = sg.hasIgnoredTags(""),
+                            statusColorInt = statusColors[sg.id] ?: 0,
+                            hasIgnoredTags = false,
                             showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
                             onClick = { onOpenGalleryById(sg.id) },
                             modifier = Modifier.animateItem(
@@ -817,19 +827,25 @@ fun RecordsHubScreen(
     var showClearDialog by remember { mutableStateOf(false) }
 
     val viewedGalleries = remember { mutableStateListOf<SimpleGallery>() }
+    val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val searchHistory = remember { mutableStateListOf<History>() }
     val bookmarks = remember { mutableStateListOf<Bookmark>() }
 
     LaunchedEffect(reloadNonce) {
-        val (viewed, searches, bms) = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             val g = Queries.HistoryTable.getHistory()
             val prefs = context.getSharedPreferences("History", Context.MODE_PRIVATE)
             val s = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet())
             val b = Queries.BookmarkTable.getBookmarks()
-            Triple(g, s, b)
+            val colorMap = HashMap<Int, Int>(g.size)
+            g.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+            Pair(Triple(g, s, b), colorMap)
         }
+        val (viewed, searches, bms) = loaded.first
         viewedGalleries.clear()
         viewedGalleries.addAll(viewed)
+        statusColors.clear()
+        statusColors.putAll(loaded.second)
         searchHistory.clear()
         searchHistory.addAll(searches)
         bookmarks.clear()
@@ -926,8 +942,8 @@ fun RecordsHubScreen(
                                         title = sg.title,
                                         thumbnailModel = sg.thumbnail,
                                         language = sg.language,
-                                        statusColorInt = Queries.StatusMangaTable.getStatus(sg.id).color,
-                                        hasIgnoredTags = sg.hasIgnoredTags(""),
+                                        statusColorInt = statusColors[sg.id] ?: 0,
+                                        hasIgnoredTags = false,
                                         showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
                                         onClick = { onOpenGalleryById(sg.id) },
                                         modifier = Modifier.animateItem(
@@ -1136,6 +1152,7 @@ fun StatusViewerScreen(
                     var loading by remember(status.name) { mutableStateOf(true) }
 
                     LaunchedEffect(status.name, searchQuery, sortByTitle) {
+                        if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
                         loading = true
                         val loaded = withContext(Dispatchers.IO) {
                             val list = ArrayList<Gallery>()
@@ -1197,14 +1214,23 @@ fun StatusManagerScreen(
 ) {
     val context = LocalContext.current
     val statuses = remember { mutableStateListOf<Status>().apply { addAll(StatusManager.toList()) } }
+    val statusCounts = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     var editingStatus by remember { mutableStateOf<Status?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var deletingStatus by remember { mutableStateOf<Status?>(null) }
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version) {
+        val (loadedStatuses, counts) = withContext(Dispatchers.IO) {
+            val list = StatusManager.toList()
+            val map = HashMap<String, Int>(list.size)
+            list.forEach { st -> map[st.name] = Queries.StatusMangaTable.getCountPerStatus(st.name) }
+            list to map
+        }
         statuses.clear()
-        statuses.addAll(StatusManager.toList())
+        statuses.addAll(loadedStatuses)
+        statusCounts.clear()
+        statusCounts.putAll(counts)
     }
 
     Scaffold(
@@ -1235,9 +1261,7 @@ fun StatusManagerScreen(
             contentPadding = PaddingValues(bottom = MdSpacing.xl * 2)
         ) {
             items(statuses, key = { it.name }) { st ->
-                val count = remember(st.name, version) {
-                    Queries.StatusMangaTable.getCountPerStatus(st.name)
-                }
+                val count = statusCounts[st.name] ?: 0
                 ListItem(
                     headlineContent = { Text(st.name, fontWeight = FontWeight.Medium) },
                     supportingContent = { Text(stringResource(R.string.galleries_count_format, count)) },

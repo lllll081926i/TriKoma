@@ -17,9 +17,9 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-val majorVersion = 4
-val minorVersion = 2
-val patchVersion = 7
+val majorVersion = 1
+val minorVersion = 0
+val patchVersion = 0
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
@@ -46,6 +46,14 @@ android {
         vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
     }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = true
+        }
+    }
     flavorDimensions += "sdk"
     productFlavors {
         create("post28") {
@@ -65,6 +73,11 @@ android {
             isShrinkResources = false
             versionNameSuffix = "-release"
             resValue("string", "app_name", "NClientV3")
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         getByName("debug") {
             applicationIdSuffix = ".debug"
@@ -132,7 +145,7 @@ androidComponents {
                 this.apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
                 this.builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
                 this.versionName.set(
-                    variant.outputs.single().versionName.get().substringBeforeLast("-")
+                    variant.outputs.first().versionName.get().substringBeforeLast("-")
                 )
                 this.suffix.set(suffix)
             }.get()
@@ -232,14 +245,22 @@ abstract class CreateRenamedApk : DefaultTask() {
     fun taskAction() {
         val builtArtifacts = builtArtifactsLoader.get().load(apkFolder.get())
             ?: throw RuntimeException("Cannot load APKs")
-        val newName = "NClientV3_${versionName.get()}${suffix.get()}.apk"
-        val newFile = apkFolder.asFile.get().resolve(newName)
-        File(builtArtifacts.elements.single().outputFile).renameTo(newFile)
-        if (!suffix.get().contains("_debug")) {
-            val releaseFolder =
-                apkFolder.get().asFile.parentFile.parentFile.resolve("release").resolve(newName)
-            releaseFolder.parentFile?.mkdirs()
-            newFile.copyTo(releaseFolder, overwrite = true)
+        val releaseDir = apkFolder.get().asFile.parentFile.parentFile.resolve("release")
+        builtArtifacts.elements.forEach { element ->
+            val abiFilter = element.filters
+                .firstOrNull { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
+                ?.identifier
+            val abiTag = abiFilter ?: "universal"
+            val newName = "NClientV3_${versionName.get()}_${abiTag}${suffix.get()}.apk"
+            val newFile = apkFolder.asFile.get().resolve(newName)
+            val srcFile = File(element.outputFile)
+            if (srcFile.exists() && srcFile != newFile) {
+                srcFile.copyTo(newFile, overwrite = true)
+            }
+            if (!suffix.get().contains("_debug")) {
+                releaseDir.mkdirs()
+                newFile.copyTo(releaseDir.resolve(newName), overwrite = true)
+            }
         }
     }
 }

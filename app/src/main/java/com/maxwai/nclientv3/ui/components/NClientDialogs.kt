@@ -298,7 +298,10 @@ fun <T> Md3ChoiceBottomSheet(
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(options) { item ->
+                items(
+                    items = options,
+                    key = { "${it.value}_${it.title}" }
+                ) { item ->
                     val selected = item.value == selectedValue
                     val cardBg by animateColorAsState(
                         targetValue = if (selected) {

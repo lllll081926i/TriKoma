@@ -281,6 +281,7 @@ private fun TagFilterPage(
     var localVersion by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(tab, searchQuery, sortByName, minCount, reloadNonce) {
+        if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
         isLoading = true
         val loaded = withContext(Dispatchers.IO) {
             val result = ArrayList<Tag>()
@@ -349,8 +350,10 @@ private fun TagFilterPage(
             return
         }
         tag.status = next
-        TagV2.updateStatus(tag)
         localVersion++
+        scope.launch(Dispatchers.IO) {
+            Queries.TagTable.updateTag(tag)
+        }
         if (tab.type == null && next == TagStatus.DEFAULT) {
             onTagUpdated()
         }

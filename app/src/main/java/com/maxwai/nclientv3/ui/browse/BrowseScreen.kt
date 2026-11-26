@@ -2,6 +2,7 @@ package com.maxwai.nclientv3.ui.browse
 
 import android.content.Context
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -15,6 +16,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import com.maxwai.nclientv3.ui.components.sharedGalleryCover
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +105,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -170,6 +177,7 @@ fun BrowseScreen(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -189,6 +197,12 @@ fun BrowseScreen(
     var favoriteSearchText by rememberSaveable { mutableStateOf(state.favoriteQuery) }
     var isOpeningGallery by remember { mutableStateOf(false) }
 
+    // 聚焦搜索建议面板时按返回键先收起建议并失焦，而不是直接退出页面
+    BackHandler(enabled = searchFocused) {
+        searchFocused = false
+        focusManager.clearFocus()
+    }
+
     // Sync clear when returning to normal home
     LaunchedEffect(state.mode, state.quickSearchQuery) {
         if (state.mode == BrowseMode.NORMAL && state.quickSearchQuery.isEmpty() && !searchFocused) {
@@ -196,8 +210,9 @@ fun BrowseScreen(
         }
     }
 
-    // Debounced fuzzy suggestions + instant live search when typing directly in top bar
+    // 仅在搜索框聚焦时执行模糊联想查询，避免空闲或非聚焦状态做无谓的 SQLite/SharedPreferences 读取
     LaunchedEffect(searchText, searchFocused) {
+        if (!searchFocused) return@LaunchedEffect
         val q = searchText.trim()
         if (q.isEmpty()) {
             val hist = withContext(Dispatchers.IO) {
@@ -508,9 +523,29 @@ fun BrowseScreen(
                         }
                     },
                     actions = {
+                        // 1-tap 收藏当前列表为书签（搜索/标签/收藏模式均可用）
+                        if (state.mode == BrowseMode.SEARCH || state.mode == BrowseMode.TAG) {
+                            WithTooltip(stringResource(R.string.add_bookmark)) {
+                                IconButton(onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val ok = viewModel.addBookmark()
+                                    if (ok) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(context.getString(R.string.add_bookmark))
+                                        }
+                                    }
+                                }) {
+                                    Icon(Icons.Rounded.BookmarkAdd, contentDescription = stringResource(R.string.add_bookmark))
+                                }
+                            }
+                        }
+
                         // Direct 1-tap layout switcher (no popup menu!)
                         WithTooltip(stringResource(R.string.switch_layout)) {
-                            IconButton(onClick = { viewModel.cycleLayoutMode() }) {
+                            IconButton(onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.cycleLayoutMode()
+                            }) {
                                 AnimatedContent(
                                     targetState = state.layoutMode,
                                     transitionSpec = {
@@ -666,15 +701,29 @@ fun BrowseScreen(
                     else -> state.layoutMode.name
                 }
 
-                // Smooth fade + gentle upward slide on layout, sort, or language transitions
+                // Smooth fade + gentle upward slide on layout, sort, or language transitions (skip initial frame)
                 val contentAlpha = remember { Animatable(1f) }
                 val contentOffsetY = remember { Animatable(0f) }
+                var hasAnimatedOnce by remember { mutableStateOf(false) }
                 LaunchedEffect(contentKey, state.sortType, state.language) {
+                    if (!hasAnimatedOnce) {
+                        hasAnimatedOnce = true
+                        return@LaunchedEffect
+                    }
                     contentAlpha.snapTo(0.45f)
-                    contentOffsetY.snapTo(22f)
-                    launch { contentAlpha.animateTo(1f, tween(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate)) }
-                    launch { contentOffsetY.animateTo(0f, tween(durationMillis = 240, easing = NClientMotion.EmphasizedDecelerate)) }
+                    contentOffsetY.snapTo(20f)
+                    launch { contentAlpha.animateTo(1f, tween(durationMillis = 200, easing = NClientMotion.EmphasizedDecelerate)) }
+                    launch { contentOffsetY.animateTo(0f, tween(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate)) }
                 }
+
+                // 预先计算每条作品是否命中屏蔽标签，避免 Lazy 列表滚动时在 Item 组合期间重复扫描字符串
+                val ignoredGalleryIds = remember(state.galleries, state.avoidedTagsQuery) {
+                    if (state.avoidedTagsQuery.isEmpty()) emptySet()
+                    else state.galleries
+                        .filter { it.hasIgnoredTags(state.avoidedTagsQuery) }
+                        .mapTo(HashSet()) { it.id }
+                }
+                val showLangBadge = state.language == Language.ALL
 
                 val listContentPadding = PaddingValues(
                     start = MdSpacing.sm,
@@ -732,8 +781,8 @@ fun BrowseScreen(
                                         language = item.language,
                                         tagList = item.tagList,
                                         statusColorInt = state.statusColors[item.id] ?: 0,
-                                        hasIgnoredTags = state.avoidedTagsQuery.isNotEmpty() && item.hasIgnoredTags(state.avoidedTagsQuery),
-                                        showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
+                                        hasIgnoredTags = item.id in ignoredGalleryIds,
+                                        showLanguageBadge = showLangBadge,
                                         sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
                                         onClick = { openGalleryItem(item) }
                                     )
@@ -776,7 +825,7 @@ fun BrowseScreen(
                                         language = item.language,
                                         tagList = item.tagList,
                                         statusColorInt = state.statusColors[item.id] ?: 0,
-                                        hasIgnoredTags = state.avoidedTagsQuery.isNotEmpty() && item.hasIgnoredTags(state.avoidedTagsQuery),
+                                        hasIgnoredTags = item.id in ignoredGalleryIds,
                                         sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
                                         onClick = { openGalleryItem(item) }
                                     )
@@ -810,8 +859,8 @@ fun BrowseScreen(
                                         thumbnailModel = item.thumbnail,
                                         language = item.language,
                                         statusColorInt = state.statusColors[item.id] ?: 0,
-                                        hasIgnoredTags = state.avoidedTagsQuery.isNotEmpty() && item.hasIgnoredTags(state.avoidedTagsQuery),
-                                        showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
+                                        hasIgnoredTags = item.id in ignoredGalleryIds,
+                                        showLanguageBadge = showLangBadge,
                                         sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
                                         onClick = { openGalleryItem(item) }
                                     )
@@ -830,11 +879,32 @@ fun BrowseScreen(
                 }
             }
 
+            // 点击空白遮罩收起搜索建议面板与键盘
+            AnimatedVisibility(
+                visible = searchFocused && (fuzzySuggestions.isNotEmpty() || searchText.isNotBlank()),
+                enter = fadeIn(NClientMotion.quickTween()),
+                exit = fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.24f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            searchFocused = false
+                            focusManager.clearFocus()
+                        }
+                )
+            }
+
             // Fuzzy & Instant Search Suggestions Overlay directly anchored below TopBar
             AnimatedVisibility(
                 visible = searchFocused && (fuzzySuggestions.isNotEmpty() || searchText.isNotBlank()),
-                enter = expandVertically(NClientMotion.expressiveSpring()) + fadeIn(),
-                exit = shrinkVertically(NClientMotion.snappySpring()) + fadeOut(),
+                enter = expandVertically(NClientMotion.expressiveSpring()) + fadeIn(NClientMotion.quickTween()),
+                exit = shrinkVertically(NClientMotion.snappySpring()) + fadeOut(NClientMotion.quickTween()),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(horizontal = MdSpacing.md, vertical = MdSpacing.xs)
@@ -938,6 +1008,7 @@ fun BrowseScreen(
             ScrollToTopFab(
                 visible = showScrollToTop,
                 onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     scope.launch {
                         if (state.layoutMode == HomeLayoutMode.WATERFALL) staggeredState.animateScrollToItem(0)
                         else gridState.animateScrollToItem(0)
@@ -947,7 +1018,7 @@ fun BrowseScreen(
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = MdSpacing.md,
-                        bottom = innerPadding.calculateBottomPadding() + 18.dp
+                        bottom = bottomPad
                     )
             )
         }

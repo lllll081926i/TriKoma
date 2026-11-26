@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -123,6 +124,11 @@ fun ApiKeyScreen(
             webViewRef?.destroy()
             webViewRef = null
         }
+    }
+
+    // 网页快捷登录页内按返回键优先执行网页后退，无法后退时再退出页面
+    BackHandler(enabled = selectedTab == 1 && webViewRef?.canGoBack() == true) {
+        webViewRef?.goBack()
     }
 
     val hasKey = remember(statusTick) { AuthStore.hasApiKey(context) }

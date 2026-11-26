@@ -70,6 +70,85 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     private var inspector: InspectorV3? = null
     private var initialized = false
+    private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun startInspector(target: InspectorV3, isAppend: Boolean = false, isSingle: Boolean = false) {
+        val token = requestSeq.incrementAndGet()
+        val wrapped = object : InspectorV3.DefaultInspectorResponse() {
+            override fun onStart() {
+                if (requestSeq.get() != token) return
+                when {
+                    isSingle -> _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                    isAppend -> _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+                    else -> _uiState.update { it.copy(isLoading = true, errorMessage = null, isEmptyResult = false) }
+                }
+            }
+
+            override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                if (requestSeq.get() != token) return
+                when {
+                    isSingle -> {
+                        val g = galleries.firstOrNull() as? Gallery
+                        if (g != null) {
+                            _uiState.update { it.copy(pendingOpenGallery = g) }
+                        } else {
+                            _uiState.update { it.copy(errorMessage = appContext.getString(R.string.no_entry_found)) }
+                        }
+                    }
+                    isAppend -> {
+                        val added = galleries.filterIsInstance<SimpleGallery>()
+                        val addedColors = HashMap<Int, Int>(added.size)
+                        added.forEach { g -> addedColors[g.id] = Queries.StatusMangaTable.getStatus(g.id).color }
+                        _uiState.update { state ->
+                            val existingIds = state.galleries.mapTo(HashSet(state.galleries.size + added.size)) { it.id }
+                            val merged = state.galleries + added.filter { it.id !in existingIds }
+                            val newColors = state.statusColors.toMutableMap().apply { putAll(addedColors) }
+                            state.copy(
+                                galleries = merged,
+                                statusColors = newColors,
+                                currentPage = target.page,
+                                totalPages = target.pageCount.coerceAtLeast(state.totalPages).coerceAtLeast(1)
+                            )
+                        }
+                    }
+                    else -> {
+                        val simpleList = galleries.filterIsInstance<SimpleGallery>()
+                        val colors = HashMap<Int, Int>(simpleList.size)
+                        simpleList.forEach { g -> colors[g.id] = Queries.StatusMangaTable.getStatus(g.id).color }
+                        _uiState.update {
+                            it.copy(
+                                galleries = simpleList,
+                                statusColors = colors,
+                                currentPage = target.page,
+                                totalPages = target.pageCount.coerceAtLeast(1),
+                                isEmptyResult = simpleList.isEmpty(),
+                                errorMessage = if (simpleList.isEmpty()) appContext.getString(R.string.no_entry_found) else null
+                            )
+                        }
+                    }
+                }
+            }
+
+            override fun onFailure(e: Exception) {
+                super.onFailure(e)
+                if (requestSeq.get() != token) return
+                _uiState.update {
+                    it.copy(errorMessage = appContext.getString(R.string.unable_to_connect_to_the_site))
+                }
+            }
+
+            override fun onEnd() {
+                if (requestSeq.get() != token) return
+                _uiState.update {
+                    if (isAppend) it.copy(isLoadingMore = false)
+                    else it.copy(isLoading = false, isLoadingMore = false)
+                }
+            }
+        }
+        target.initialize(appContext, wrapped)
+        inspector = target
+        target.start()
+    }
 
     fun initializeFromIntentIfNeeded(
         intent: Intent?,
@@ -341,9 +420,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun tryOpenId(query: String): Boolean {
         val id = query.trim().toIntOrNull() ?: return false
-        inspector = InspectorV3.galleryInspector(appContext, id, singleGalleryResponse)
+        val target = InspectorV3.galleryInspector(appContext, id, null)
         _uiState.update { it.copy(mode = BrowseMode.ID, title = "#$id") }
-        startCurrentInspector()
+        startInspector(target, isSingle = true)
         return true
     }
 
@@ -395,18 +474,16 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             useNormalMode()
             inspector
         } ?: return
-        val cloned = current.cloneInspector(appContext, resetResponse)
+        val cloned = current.cloneInspector(appContext, null)
         cloned.page = 1
-        inspector = cloned
-        cloned.start()
+        startInspector(cloned, isAppend = false)
     }
 
     fun loadPage(page: Int) {
         val current = inspector ?: return
-        val cloned = current.cloneInspector(appContext, resetResponse)
+        val cloned = current.cloneInspector(appContext, null)
         cloned.page = page.coerceAtLeast(1)
-        inspector = cloned
-        cloned.start()
+        startInspector(cloned, isAppend = false)
     }
 
     fun loadNextPageIfNeeded() {
@@ -416,20 +493,18 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         if (state.currentPage >= state.totalPages) return
         val current = inspector ?: return
         _uiState.update { it.copy(isLoadingMore = true) }
-        val cloned = current.cloneInspector(appContext, appendResponse)
+        val cloned = current.cloneInspector(appContext, null)
         cloned.page = current.page + 1
-        inspector = cloned
-        cloned.start()
+        startInspector(cloned, isAppend = true)
     }
 
     fun updateSortType(sortType: SortType) {
         Global.updateSortType(appContext, sortType)
         _uiState.update { it.copy(sortType = sortType, galleries = emptyList(), isLoading = true, isEmptyResult = false, errorMessage = null) }
         val current = inspector ?: return
-        val cloned = current.cloneInspector(appContext, resetResponse)
+        val cloned = current.cloneInspector(appContext, null)
         cloned.setSortType(sortType)
-        inspector = cloned
-        cloned.start()
+        startInspector(cloned, isAppend = false)
     }
 
     fun updateLanguage(language: Language) {
@@ -445,8 +520,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun openRandomOnlineFavorite() {
-        val randomInsp = InspectorV3.randomInspector(appContext, singleGalleryResponse, true)
-        randomInsp.start()
+        val randomInsp = InspectorV3.randomInspector(appContext, null, true)
+        startInspector(randomInsp, isSingle = true)
     }
 
     fun toggleTagStatus() {
@@ -518,95 +593,10 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startCurrentInspector() {
-        inspector?.start()
+        val current = inspector ?: return
+        startInspector(current, isAppend = false, isSingle = false)
     }
 
-    private val resetResponse = object : InspectorV3.DefaultInspectorResponse() {
-        override fun onStart() {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null, isEmptyResult = false) }
-        }
-
-        override fun onSuccess(galleries: MutableList<GenericGallery>) {
-            val simpleList = galleries.filterIsInstance<SimpleGallery>()
-            val colors = simpleList.associate { g ->
-                g.id to Queries.StatusMangaTable.getStatus(g.id).color
-            }
-            _uiState.update {
-                it.copy(
-                    galleries = simpleList,
-                    statusColors = colors,
-                    currentPage = inspector?.page ?: 1,
-                    totalPages = (inspector?.pageCount ?: 1).coerceAtLeast(1),
-                    isEmptyResult = simpleList.isEmpty(),
-                    errorMessage = if (simpleList.isEmpty()) appContext.getString(R.string.no_entry_found) else null
-                )
-            }
-        }
-
-        override fun onFailure(e: Exception) {
-            super.onFailure(e)
-            _uiState.update {
-                it.copy(errorMessage = appContext.getString(R.string.unable_to_connect_to_the_site))
-            }
-        }
-
-        override fun onEnd() {
-            _uiState.update { it.copy(isLoading = false, isLoadingMore = false) }
-        }
-    }
-
-    private val appendResponse = object : InspectorV3.DefaultInspectorResponse() {
-        override fun onSuccess(galleries: MutableList<GenericGallery>) {
-            val added = galleries.filterIsInstance<SimpleGallery>()
-            _uiState.update { state ->
-                val existingIds = state.galleries.mapTo(HashSet()) { it.id }
-                val merged = state.galleries + added.filter { it.id !in existingIds }
-                val newColors = state.statusColors.toMutableMap()
-                added.forEach { g -> newColors[g.id] = Queries.StatusMangaTable.getStatus(g.id).color }
-                state.copy(
-                    galleries = merged,
-                    statusColors = newColors,
-                    currentPage = inspector?.page ?: state.currentPage,
-                    totalPages = (inspector?.pageCount ?: state.totalPages).coerceAtLeast(1)
-                )
-            }
-        }
-
-        override fun onFailure(e: Exception) {
-            super.onFailure(e)
-            _uiState.update {
-                it.copy(errorMessage = appContext.getString(R.string.unable_to_connect_to_the_site))
-            }
-        }
-
-        override fun onEnd() {
-            _uiState.update { it.copy(isLoadingMore = false) }
-        }
-    }
-
-    private val singleGalleryResponse = object : InspectorV3.DefaultInspectorResponse() {
-        override fun onStart() {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-        }
-
-        override fun onSuccess(galleries: MutableList<GenericGallery>) {
-            val g = galleries.firstOrNull() as? Gallery
-            if (g != null) {
-                _uiState.update { it.copy(pendingOpenGallery = g) }
-            } else {
-                _uiState.update { it.copy(errorMessage = appContext.getString(R.string.no_entry_found)) }
-            }
-        }
-
-        override fun onFailure(e: Exception) {
-            super.onFailure(e)
-            _uiState.update {
-                it.copy(errorMessage = appContext.getString(R.string.unable_to_connect_to_the_site))
-            }
-        }
-
-        override fun onEnd() {
-            _uiState.update { it.copy(isLoading = false) }
-        }
-    }
+    // 保留占位回调仅供构造签名复用，实际执行由 startInspector 统一包装防竞态 token
+    private val resetResponse = object : InspectorV3.DefaultInspectorResponse() {}
 }

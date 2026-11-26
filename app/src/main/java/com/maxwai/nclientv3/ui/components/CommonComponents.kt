@@ -6,8 +6,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +22,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -84,7 +90,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,6 +106,7 @@ import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.flow.map
+import kotlin.math.abs
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalNClientSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
@@ -139,6 +149,8 @@ fun FloatingIslandTabBar(
     modifier: Modifier = Modifier
 ) {
     val safeSelectedIndex = selectedIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
 
     AnimatedVisibility(
         visible = visible && items.isNotEmpty(),
@@ -174,16 +186,17 @@ fun FloatingIslandTabBar(
                     .padding(4.dp)
             ) {
                 val tabWidth: Dp = maxWidth / items.size.coerceAtLeast(1)
-                val indicatorOffset by animateDpAsState(
-                    targetValue = tabWidth * safeSelectedIndex,
+                val tabWidthPx = with(density) { tabWidth.toPx() }
+                val indicatorOffsetPx by animateFloatAsState(
+                    targetValue = tabWidthPx * safeSelectedIndex,
                     animationSpec = NClientMotion.expressiveSpring(),
                     label = "islandPillOffset"
                 )
 
-                // Sliding active pill capsule
+                // GPU 平移渲染阶段绘制激活胶囊，避免动画帧反复触发 layout
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
+                        .graphicsLayer { translationX = indicatorOffsetPx }
                         .width(tabWidth)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(50))
@@ -197,7 +210,7 @@ fun FloatingIslandTabBar(
                     items.forEachIndexed { index, tab ->
                         val isSelected = index == safeSelectedIndex
                         val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.14f else 0.96f,
+                            targetValue = if (isSelected) 1.12f else 0.96f,
                             animationSpec = NClientMotion.expressiveSpring(),
                             label = "islandIconScale_$index"
                         )
@@ -207,7 +220,7 @@ fun FloatingIslandTabBar(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            animationSpec = tween(220),
+                            animationSpec = tween(200),
                             label = "islandColor_$index"
                         )
 
@@ -219,7 +232,10 @@ fun FloatingIslandTabBar(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
-                                ) { onSelect(index) },
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(index)
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -258,26 +274,52 @@ fun FloatingIslandTabBar(
 
 /**
  * Tracks scroll direction of a [LazyGridState] inside a side-effect using [snapshotFlow]
- * so parent composables never recompose on every scroll pixel.
+ * with a scroll deadzone so micro-jitters never cause the floating island bar to flicker.
  */
 @Composable
 fun TrackScrollDirection(
     state: LazyGridState,
     onScrollingUpChanged: (Boolean) -> Unit
 ) {
-    LaunchedEffect(state) {
+    val latestCallback by rememberUpdatedState(onScrollingUpChanged)
+    val thresholdPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+    LaunchedEffect(state, thresholdPx) {
         var prevIdx = state.firstVisibleItemIndex
         var prevOffset = state.firstVisibleItemScrollOffset
         var lastReported = true
+        var accumulatedDelta = 0
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
             .collect { (idx, off) ->
-                val up = if (idx != prevIdx) prevIdx > idx else prevOffset >= off
+                if (idx == 0 && off <= thresholdPx) {
+                    prevIdx = idx
+                    prevOffset = off
+                    accumulatedDelta = 0
+                    if (!lastReported) {
+                        lastReported = true
+                        latestCallback(true)
+                    }
+                    return@collect
+                }
+                val step = when {
+                    idx > prevIdx -> thresholdPx
+                    idx < prevIdx -> -thresholdPx
+                    else -> off - prevOffset
+                }
                 prevIdx = idx
                 prevOffset = off
-                val visible = up || idx == 0
-                if (visible != lastReported) {
-                    lastReported = visible
-                    onScrollingUpChanged(visible)
+                if (step == 0) return@collect
+                accumulatedDelta = if ((step > 0 && accumulatedDelta < 0) || (step < 0 && accumulatedDelta > 0)) {
+                    step
+                } else {
+                    accumulatedDelta + step
+                }
+                if (abs(accumulatedDelta) >= thresholdPx) {
+                    val visible = accumulatedDelta < 0
+                    accumulatedDelta = 0
+                    if (visible != lastReported) {
+                        lastReported = visible
+                        latestCallback(visible)
+                    }
                 }
             }
     }
@@ -288,19 +330,45 @@ fun TrackScrollDirection(
     state: LazyStaggeredGridState,
     onScrollingUpChanged: (Boolean) -> Unit
 ) {
-    LaunchedEffect(state) {
+    val latestCallback by rememberUpdatedState(onScrollingUpChanged)
+    val thresholdPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+    LaunchedEffect(state, thresholdPx) {
         var prevIdx = state.firstVisibleItemIndex
         var prevOffset = state.firstVisibleItemScrollOffset
         var lastReported = true
+        var accumulatedDelta = 0
         snapshotFlow { state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset }
             .collect { (idx, off) ->
-                val up = if (idx != prevIdx) prevIdx > idx else prevOffset >= off
+                if (idx == 0 && off <= thresholdPx) {
+                    prevIdx = idx
+                    prevOffset = off
+                    accumulatedDelta = 0
+                    if (!lastReported) {
+                        lastReported = true
+                        latestCallback(true)
+                    }
+                    return@collect
+                }
+                val step = when {
+                    idx > prevIdx -> thresholdPx
+                    idx < prevIdx -> -thresholdPx
+                    else -> off - prevOffset
+                }
                 prevIdx = idx
                 prevOffset = off
-                val visible = up || idx == 0
-                if (visible != lastReported) {
-                    lastReported = visible
-                    onScrollingUpChanged(visible)
+                if (step == 0) return@collect
+                accumulatedDelta = if ((step > 0 && accumulatedDelta < 0) || (step < 0 && accumulatedDelta > 0)) {
+                    step
+                } else {
+                    accumulatedDelta + step
+                }
+                if (abs(accumulatedDelta) >= thresholdPx) {
+                    val visible = accumulatedDelta < 0
+                    accumulatedDelta = 0
+                    if (visible != lastReported) {
+                        lastReported = visible
+                        latestCallback(visible)
+                    }
                 }
             }
     }
@@ -325,7 +393,7 @@ fun LazyGridState.isScrollingUp(): Boolean {
 }
 
 /**
- * Animated MD3 Shimmer skeleton grid shown while initial page galleries load.
+ * Animated MD3 Shimmer skeleton grid sharing a single pulse ticker across all placeholder cells.
  */
 @Composable
 fun GallerySkeletonGrid(
@@ -334,6 +402,16 @@ fun GallerySkeletonGrid(
     modifier: Modifier = Modifier
 ) {
     val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val pulse = rememberInfiniteTransition(label = "skeletonPulse")
+    val shimmerAlpha by pulse.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.92f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeletonAlpha"
+    )
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
@@ -344,16 +422,14 @@ fun GallerySkeletonGrid(
         modifier = modifier.fillMaxSize()
     ) {
         items(columns * 3) {
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = base
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.72f)
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.72f)
+                    .clip(MaterialTheme.shapes.large)
+                    .graphicsLayer { alpha = shimmerAlpha }
+                    .background(base)
+            )
         }
     }
 }
@@ -621,7 +697,7 @@ fun rememberFoldingFeature(): FoldingFeature? {
 }
 
 /**
- * Computes fully adaptive responsive grid column counts across phone, foldable, tablet, and desktop widths.
+ * Computes responsive grid column counts while respecting user column preferences on phones/landscape.
  */
 fun computeAdaptiveColumns(
     windowWidthDp: Int,
@@ -629,11 +705,13 @@ fun computeAdaptiveColumns(
     portraitPref: Int = 2,
     landscapePref: Int = 3
 ): Int {
+    val safePort = portraitPref.coerceIn(1, 4)
+    val safeLand = landscapePref.coerceIn(2, 6)
     return when {
-        windowWidthDp >= 1200 -> 5
-        windowWidthDp >= 840 -> 4
-        windowWidthDp >= 600 -> 3
-        isLandscape -> 3
-        else -> 2
+        windowWidthDp >= 1200 -> maxOf(5, safeLand)
+        windowWidthDp >= 840 -> maxOf(4, safeLand)
+        windowWidthDp >= 600 -> maxOf(3, if (isLandscape) safeLand else safePort)
+        isLandscape -> safeLand
+        else -> safePort
     }
 }

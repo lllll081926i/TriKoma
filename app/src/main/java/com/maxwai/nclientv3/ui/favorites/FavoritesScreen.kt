@@ -130,18 +130,21 @@ fun FavoritesScreen(
     var showDownloadAllDialog by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    val localGalleries = remember { mutableStateListOf<Gallery>() }
+    val galleries = remember { mutableStateListOf<Gallery>() }
     val onlineGalleries = remember { mutableStateListOf<SimpleGallery>() }
+    val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     var onlinePage by remember { mutableIntStateOf(1) }
     var onlinePageCount by remember { mutableIntStateOf(1) }
+    var isLoadingMoreOnline by remember { mutableStateOf(false) }
     var onlineError by remember { mutableStateOf<String?>(null) }
+    var onlineInspector by remember { mutableStateOf<InspectorV3?>(null) }
 
     val pageSize = 40
     val hasValidKey = remember(reloadNonce, isOnlineTab) { AuthStore.hasValidApiKey(context) }
 
     val requestStoragePermission = rememberStoragePermissionRequester(
         onGranted = {
-            localGalleries.forEach { DownloadGalleryV2.downloadGallery(context, it) }
+            galleries.forEach { DownloadGalleryV2.downloadGallery(context, it) }
             scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.download_gallery)) }
         }
     )
@@ -150,7 +153,7 @@ fun FavoritesScreen(
         if (isLoading) return
         isLoading = true
         val offset = if (reset) 0 else loadedCount
-        val (count, chunk) = withContext(Dispatchers.IO) {
+        val (count, chunk, colors) = withContext(Dispatchers.IO) {
             val total = Queries.FavoriteTable.countFavorite(searchQuery.ifBlank { null })
             val items = ArrayList<Gallery>()
             Queries.FavoriteTable.getAllFavoriteGalleriesCursor(
@@ -166,13 +169,16 @@ fun FavoritesScreen(
                     } while (cursor.moveToNext())
                 }
             }
-            total to items
+            val colorMap = HashMap<Int, Int>(items.size)
+            items.forEach { g -> colorMap[g.id] = Queries.StatusMangaTable.getStatus(g.id).color }
+            Triple(total, items, colorMap)
         }
         if (reset) {
-            localGalleries.clear()
+            galleries.clear()
             loadedCount = 0
         }
-        localGalleries.addAll(chunk)
+        galleries.addAll(chunk)
+        statusColors.putAll(colors)
         loadedCount += chunk.size
         totalCount = count
         isLoading = false
@@ -183,10 +189,17 @@ fun FavoritesScreen(
             onlineGalleries.clear()
             onlineError = context.getString(R.string.login_required_online_fav)
             isLoading = false
+            isLoadingMoreOnline = false
             return
         }
-        isLoading = true
+        if (reset) {
+            isLoading = true
+        } else {
+            if (isLoading || isLoadingMoreOnline || page > onlinePageCount) return
+            isLoadingMoreOnline = true
+        }
         onlineError = null
+        var createdInspector: InspectorV3? = null
         val inspector = InspectorV3.favoriteInspector(
             context,
             searchQuery.ifBlank { null },
@@ -194,23 +207,43 @@ fun FavoritesScreen(
             object : InspectorV3.DefaultInspectorResponse() {
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
                     val items = galleries.filterIsInstance<SimpleGallery>()
-                    if (reset) onlineGalleries.clear()
-                    onlineGalleries.addAll(items)
-                    onlinePage = page
-                    onlinePageCount = 1.coerceAtLeast(inspectorPageCountFallback(galleries))
-                    isLoading = false
+                    val colorMap = HashMap<Int, Int>(items.size)
+                    items.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+                    val realPageCount = (createdInspector?.pageCount ?: 1).coerceAtLeast(1)
+                    scope.launch(Dispatchers.Main) {
+                        if (reset) {
+                            onlineGalleries.clear()
+                            onlineGalleries.addAll(items)
+                        } else {
+                            val existing = onlineGalleries.mapTo(HashSet()) { it.id }
+                            onlineGalleries.addAll(items.filter { it.id !in existing })
+                        }
+                        statusColors.putAll(colorMap)
+                        onlinePage = page
+                        onlinePageCount = realPageCount
+                        isLoading = false
+                        isLoadingMoreOnline = false
+                    }
                 }
 
                 override fun onFailure(e: Exception) {
-                    onlineError = context.getString(R.string.unable_to_connect_to_the_site)
-                    isLoading = false
+                    scope.launch(Dispatchers.Main) {
+                        onlineError = context.getString(R.string.unable_to_connect_to_the_site)
+                        isLoading = false
+                        isLoadingMoreOnline = false
+                    }
                 }
             }
         )
+        createdInspector = inspector
+        onlineInspector = inspector
         inspector.start()
     }
 
     LaunchedEffect(isOnlineTab, searchQuery, sortByTitle, reloadNonce) {
+        if (searchQuery.isNotBlank()) {
+            kotlinx.coroutines.delay(220)
+        }
         if (isOnlineTab) {
             loadOnlinePage(1, reset = true)
         } else {
@@ -222,14 +255,20 @@ fun FavoritesScreen(
         derivedStateOf {
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (isOnlineTab) false
-            else !isLoading && loadedCount < totalCount && info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+            if (isOnlineTab) {
+                !isLoading && !isLoadingMoreOnline && onlinePage < onlinePageCount &&
+                    info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+            } else {
+                !isLoading && loadedCount < totalCount &&
+                    info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+            }
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isOnlineTab) {
-            loadLocalPage(reset = false)
+    LaunchedEffect(shouldLoadMore, isOnlineTab) {
+        if (shouldLoadMore) {
+            if (isOnlineTab) loadOnlinePage(onlinePage + 1, reset = false)
+            else loadLocalPage(reset = false)
         }
     }
 
@@ -252,7 +291,7 @@ fun FavoritesScreen(
             ScrollToTopFab(
                 visible = showScrollToTop,
                 onClick = { scope.launch { gridState.animateScrollToItem(0) } },
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = bottomOverlayPadding + 8.dp)
             )
         },
         topBar = {
@@ -299,15 +338,15 @@ fun FavoritesScreen(
                         }
                         WithTooltip(stringResource(R.string.random_manga)) {
                             IconButton(
-                                enabled = localGalleries.isNotEmpty(),
-                                onClick = { localGalleries.randomOrNull()?.let(onOpenGallery) }
+                                enabled = galleries.isNotEmpty(),
+                                onClick = { galleries.randomOrNull()?.let(onOpenGallery) }
                             ) {
                                 Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.random_manga))
                             }
                         }
                         WithTooltip(stringResource(R.string.download_all_galleries)) {
                             IconButton(
-                                enabled = localGalleries.isNotEmpty(),
+                                enabled = galleries.isNotEmpty(),
                                 onClick = { showDownloadAllDialog = true }
                             ) {
                                 Icon(Icons.Rounded.Download, contentDescription = stringResource(R.string.download_all_galleries))
@@ -375,12 +414,12 @@ fun FavoritesScreen(
             }
 
             PullToRefreshBox(
-                isRefreshing = isLoading && (localGalleries.isNotEmpty() || onlineGalleries.isNotEmpty()),
+                isRefreshing = isLoading && (galleries.isNotEmpty() || onlineGalleries.isNotEmpty()),
                 onRefresh = { reloadNonce++ },
                 state = rememberPullToRefreshState(),
                 modifier = Modifier.fillMaxSize()
             ) {
-                val activeEmpty = if (isOnlineTab) onlineGalleries.isEmpty() else localGalleries.isEmpty()
+                val activeEmpty = if (isOnlineTab) onlineGalleries.isEmpty() else galleries.isEmpty()
                 val targetState = when {
                     isLoading && activeEmpty -> "skeleton"
                     !isLoading && activeEmpty -> "empty_${isOnlineTab}_${hasValidKey}"
@@ -431,15 +470,13 @@ fun FavoritesScreen(
                                 key = { "ofav_${it.id}" },
                                 contentType = { "online_fav_card" }
                             ) { sg ->
-                                val statusColor = remember(sg.id) {
-                                    Queries.StatusMangaTable.getStatus(sg.id).color
-                                }
+                                val statusColor = statusColors[sg.id] ?: 0
                                 GalleryCard(
                                     title = sg.title,
                                     thumbnailModel = sg.thumbnail,
                                     language = sg.language,
                                     statusColorInt = statusColor,
-                                    hasIgnoredTags = sg.hasIgnoredTags(""),
+                                    hasIgnoredTags = false,
                                     showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
                                     sharedCoverModifier = Modifier.sharedGalleryCover(sg.id),
                                     onClick = {
@@ -451,7 +488,8 @@ fun FavoritesScreen(
                                                 sg.id,
                                                 object : InspectorV3.DefaultInspectorResponse() {
                                                     override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                                                        (galleries.firstOrNull() as? Gallery)?.let(onOpenGallery)
+                                                        val loaded = galleries.firstOrNull() as? Gallery ?: return
+                                                        scope.launch(Dispatchers.Main) { onOpenGallery(loaded) }
                                                     }
                                                 }
                                             ).start()
@@ -469,20 +507,18 @@ fun FavoritesScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
-                                items = localGalleries,
+                                items = galleries,
                                 key = { "fav_${it.id}" },
                                 contentType = { "favorite_card" }
                             ) { gallery ->
-                                val statusColor = remember(gallery.id) {
-                                    Queries.StatusMangaTable.getStatus(gallery.id).color
-                                }
+                                val statusColor = statusColors[gallery.id] ?: 0
                                 GalleryCard(
                                     title = gallery.title,
                                     thumbnailModel = gallery.thumbnail,
                                     language = gallery.language,
                                     pageCount = gallery.pageCount,
                                     statusColorInt = statusColor,
-                                    hasIgnoredTags = gallery.hasIgnoredTags(emptySet()),
+                                    hasIgnoredTags = false,
                                     showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
                                     sharedCoverModifier = Modifier.sharedGalleryCover(gallery.id),
                                     onClick = { onOpenGallery(gallery) }
@@ -498,7 +534,7 @@ fun FavoritesScreen(
     if (showDownloadAllDialog) {
         Md3ConfirmDialog(
             title = stringResource(R.string.download_all_galleries),
-            message = stringResource(R.string.galleries_count_format, localGalleries.size),
+            message = stringResource(R.string.galleries_count_format, galleries.size),
             icon = Icons.Rounded.Download,
             onConfirm = {
                 showDownloadAllDialog = false
@@ -508,5 +544,3 @@ fun FavoritesScreen(
         )
     }
 }
-
-private fun inspectorPageCountFallback(items: List<GenericGallery>): Int = if (items.isEmpty()) 1 else 2

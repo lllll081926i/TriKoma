@@ -181,6 +181,18 @@ class MainActivity : GeneralActivity() {
                 }
             }
         }
+        if (isInReader) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    readerPageDelta = 1 to System.nanoTime()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP -> {
+                    readerPageDelta = -1 to System.nanoTime()
+                    return true
+                }
+            }
+        }
         return super.onKeyDown(keyCode, event)
     }
 
@@ -281,51 +293,65 @@ private fun NClientAdaptiveApp(
     )
     val selectedIslandIndex = ISLAND_ROUTES.indexOfFirst { it == navState.topLevelRoute }.coerceAtLeast(0)
 
-    val openGallery: (Gallery) -> Unit = { gallery ->
-        val transferKey = NavTransferCache.putGallery(gallery)
-        navigator.navigate(
-            NClientRoute.GalleryDetailRoute(
-                galleryId = gallery.id,
-                isLocal = false,
-                transferKey = transferKey
+    val openGallery: (Gallery) -> Unit = remember(navigator) {
+        { gallery ->
+            val transferKey = NavTransferCache.putGallery(gallery)
+            navigator.navigate(
+                NClientRoute.GalleryDetailRoute(
+                    galleryId = gallery.id,
+                    isLocal = false,
+                    transferKey = transferKey
+                )
             )
-        )
+        }
     }
 
-    val openSimpleGallery: (SimpleGallery) -> Unit = { simple ->
-        val transferKey = NavTransferCache.putGallery(simple)
-        navigator.navigate(
-            NClientRoute.GalleryDetailRoute(
-                galleryId = simple.id,
-                isLocal = false,
-                transferKey = transferKey
+    val openSimpleGallery: (SimpleGallery) -> Unit = remember(navigator) {
+        { simple ->
+            val transferKey = NavTransferCache.putGallery(simple)
+            navigator.navigate(
+                NClientRoute.GalleryDetailRoute(
+                    galleryId = simple.id,
+                    isLocal = false,
+                    transferKey = transferKey
+                )
             )
-        )
+        }
     }
 
-    val openLocalFolder: (File) -> Unit = { folder ->
-        val local = LocalGallery(folder)
-        val key = NavTransferCache.putGallery(local)
-        navigator.navigate(
-            NClientRoute.GalleryDetailRoute(
-                galleryId = local.id,
-                isLocal = true,
-                localFolderPath = folder.absolutePath,
-                transferKey = key
-            )
-        )
+    val openLocalFolder: (File) -> Unit = remember(navigator) {
+        { folder ->
+            scope.launch(Dispatchers.IO) {
+                val local = LocalGallery(folder)
+                val key = NavTransferCache.putGallery(local)
+                withContext(Dispatchers.Main) {
+                    navigator.navigate(
+                        NClientRoute.GalleryDetailRoute(
+                            galleryId = local.id,
+                            isLocal = true,
+                            localFolderPath = folder.absolutePath,
+                            transferKey = key
+                        )
+                    )
+                }
+            }
+        }
     }
 
-    val openOnlineFavorites: () -> Unit = {
-        val insp = InspectorV3.favoriteInspector(context, null, 1, null)
-        val tKey = NavTransferCache.putInspector(insp)
-        navigator.navigate(NClientRoute.BrowseRoute(tKey))
+    val openOnlineFavorites: () -> Unit = remember(navigator, context) {
+        {
+            val insp = InspectorV3.favoriteInspector(context, null, 1, null)
+            val tKey = NavTransferCache.putInspector(insp)
+            navigator.navigate(NClientRoute.BrowseRoute(tKey))
+        }
     }
 
-    val navigateFromDrawer: (NClientRoute) -> Unit = { route ->
-        navigator.navigate(route)
-        if (!isDesktopOrLargeTablet) {
-            scope.launch { drawerState.close() }
+    val navigateFromDrawer: (NClientRoute) -> Unit = remember(navigator, isDesktopOrLargeTablet) {
+        { route ->
+            navigator.navigate(route)
+            if (!isDesktopOrLargeTablet) {
+                scope.launch { drawerState.close() }
+            }
         }
     }
 
@@ -457,14 +483,16 @@ private fun NClientAdaptiveApp(
                 val vm: GalleryDetailViewModel = viewModel(
                     key = "gal_${key.galleryId}_${key.isLocal}_${key.transferKey}"
                 )
-                LaunchedEffect(key) {
-                    vm.load(
-                        galleryId = key.galleryId,
-                        isLocal = key.isLocal,
-                        localFolderPath = key.localFolderPath,
-                        transferKey = key.transferKey,
-                        deepLinkUri = null
-                    )
+                LaunchedEffect(key, currentRoute) {
+                    if (currentRoute == key) {
+                        vm.load(
+                            galleryId = key.galleryId,
+                            isLocal = key.isLocal,
+                            localFolderPath = key.localFolderPath,
+                            transferKey = key.transferKey,
+                            deepLinkUri = null
+                        )
+                    }
                 }
                 GalleryDetailScreen(
                     viewModel = vm,
@@ -652,30 +680,34 @@ private fun NClientAdaptiveApp(
                         sceneStrategies = listOf(sceneStrategy),
                         transitionSpec = {
                             if (isTabSwitching) {
-                                fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate)) togetherWith
-                                    fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate))
+                                (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
+                                    scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                    fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
                             } else {
-                                (slideInHorizontally(NClientMotion.snappySpring()) { it / 8 } +
+                                (slideInHorizontally(NClientMotion.snappySpring()) { it / 7 } +
                                     fadeIn(NClientMotion.enterTween())) togetherWith
-                                    fadeOut(NClientMotion.exitTween())
+                                    (slideOutHorizontally(NClientMotion.snappySpring()) { -it / 14 } +
+                                        fadeOut(NClientMotion.exitTween()))
                             }
                         },
                         popTransitionSpec = {
                             if (isTabSwitching) {
-                                fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate)) togetherWith
-                                    fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate))
+                                (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
+                                    scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                    fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
                             } else {
-                                fadeIn(NClientMotion.enterTween()) togetherWith
-                                    (slideOutHorizontally(NClientMotion.snappySpring()) { it / 8 } +
+                                (slideInHorizontally(NClientMotion.snappySpring()) { -it / 12 } +
+                                    fadeIn(NClientMotion.enterTween())) togetherWith
+                                    (slideOutHorizontally(NClientMotion.snappySpring()) { it / 6 } +
                                         fadeOut(NClientMotion.exitTween()))
                             }
                         },
                         predictivePopTransitionSpec = {
                             if (isTabSwitching) {
-                                fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
                             } else {
                                 (fadeIn(NClientMotion.enterTween()) +
-                                    scaleIn(initialScale = 0.96f, animationSpec = NClientMotion.snappySpring())) togetherWith
+                                    scaleIn(initialScale = 0.95f, animationSpec = NClientMotion.snappySpring())) togetherWith
                                     (slideOutHorizontally(NClientMotion.snappySpring()) { it / 5 } +
                                         fadeOut(NClientMotion.exitTween()))
                             }

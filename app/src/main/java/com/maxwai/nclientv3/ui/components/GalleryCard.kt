@@ -1,7 +1,13 @@
 package com.maxwai.nclientv3.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,6 +66,14 @@ import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlin.math.abs
+
+private val CardBottomScrimBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.Transparent,
+        Color.Black.copy(alpha = 0.55f),
+        Color.Black.copy(alpha = 0.86f)
+    )
+)
 
 /**
  * Lightweight, smooth Material Design 3 Gallery Card.
@@ -150,94 +165,100 @@ fun GalleryCard(
                 modifier = Modifier.fillMaxSize()
             )
 
-            if (titleOverlayVisible) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.55f),
-                                    Color.Black.copy(alpha = 0.85f)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = titleOverlayVisible,
+                enter = fadeIn(NClientMotion.quickTween()),
+                exit = fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(CardBottomScrimBrush)
+                            .padding(top = MdSpacing.lg)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(NClientMotion.snappySpring())
+                                .then(
+                                    if (statusColorInt != 0) {
+                                        Modifier.background(Color(statusColorInt).copy(alpha = 0.65f))
+                                    } else Modifier
+                                )
+                                .padding(horizontal = MdSpacing.sm, vertical = MdSpacing.xs)
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                                color = Color.White,
+                                maxLines = if (titleExpanded) 6 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.combinedClickable(
+                                    onClick = {
+                                        if (hasIgnoredTags && !censorDismissed) {
+                                            censorDismissed = true
+                                        } else {
+                                            onClick()
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        titleExpanded = !titleExpanded
+                                    }
                                 )
                             )
-                        )
-                        .padding(top = MdSpacing.lg)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (statusColorInt != 0) {
-                                    Modifier.background(Color(statusColorInt).copy(alpha = 0.65f))
-                                } else Modifier
-                            )
-                            .padding(horizontal = MdSpacing.sm, vertical = MdSpacing.xs)
-                    ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White,
-                            maxLines = if (titleExpanded) 6 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.combinedClickable(
-                                onClick = {
-                                    if (hasIgnoredTags && !censorDismissed) {
-                                        censorDismissed = true
-                                    } else {
-                                        onClick()
-                                    }
-                                },
-                                onLongClick = {
-                                    titleExpanded = !titleExpanded
-                                }
-                            )
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(MdSpacing.xs),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (showLanguageBadge && language != Language.UNKNOWN) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                        ) {
-                            Text(
-                                text = Global.getLanguageFlag(language),
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
                         }
-                    } else {
-                        Box(modifier = Modifier.size(1.dp))
                     }
 
-                    if (pageCount > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
-                        ) {
-                            Text(
-                                text = "${pageCount}P",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(MdSpacing.xs),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showLanguageBadge && language != Language.UNKNOWN) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                            ) {
+                                Text(
+                                    text = Global.getLanguageFlag(language),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else {
+                            Box(modifier = Modifier.size(1.dp))
+                        }
+
+                        if (pageCount > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                            ) {
+                                Text(
+                                    text = "${pageCount}P",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (hasIgnoredTags && !censorDismissed) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = hasIgnoredTags && !censorDismissed,
+                enter = fadeIn(NClientMotion.quickTween()),
+                exit = fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                     modifier = Modifier.fillMaxSize()
@@ -265,31 +286,40 @@ fun GalleryCard(
                 }
             }
 
-            if (isSelected) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    border = BorderStroke(2.dp, MaterialTheme.colorScheme.onPrimary),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(MdSpacing.xs)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isSelected,
+                enter = fadeIn(NClientMotion.quickTween()) + scaleIn(
+                    initialScale = 0.82f,
+                    animationSpec = NClientMotion.expressiveSpring()
+                ),
+                exit = fadeOut(NClientMotion.quickTween()) + scaleOut(targetScale = 0.88f),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(2.5.dp, borderColor)
+                    ) {}
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        border = BorderStroke(2.dp, MaterialTheme.colorScheme.onPrimary),
                         modifier = Modifier
-                            .padding(2.dp)
-                            .size(20.dp)
-                    )
+                            .align(Alignment.TopEnd)
+                            .padding(MdSpacing.xs)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier
+                                .padding(2.dp)
+                                .size(20.dp)
+                        )
+                    }
                 }
-
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    border = BorderStroke(2.5.dp, borderColor)
-                ) {}
             }
         }
     }
@@ -414,9 +444,8 @@ fun WaterfallGalleryCard(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = MdSpacing.sm, vertical = 4.dp)
-                            .background(Color(statusColorInt), RoundedCornerShape(50))
-                            .size(width = 36.dp, height = 3.dp)
+                            .height(3.dp)
+                            .background(Color(statusColorInt))
                     )
                 }
 
@@ -436,7 +465,12 @@ fun WaterfallGalleryCard(
                     }
                 }
 
-                if (hasIgnoredTags && !censorDismissed) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = hasIgnoredTags && !censorDismissed,
+                    enter = fadeIn(NClientMotion.quickTween()),
+                    exit = fadeOut(NClientMotion.quickTween()),
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                         modifier = Modifier.fillMaxSize()
@@ -469,6 +503,7 @@ fun WaterfallGalleryCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateContentSize(NClientMotion.snappySpring())
                         .padding(horizontal = MdSpacing.sm, vertical = MdSpacing.xs),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -601,7 +636,12 @@ fun RichListGalleryCard(
                     maxSizePx = 540,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (hasIgnoredTags && !censorDismissed) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = hasIgnoredTags && !censorDismissed,
+                    enter = fadeIn(NClientMotion.quickTween()),
+                    exit = fadeOut(NClientMotion.quickTween()),
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                         modifier = Modifier.fillMaxSize()

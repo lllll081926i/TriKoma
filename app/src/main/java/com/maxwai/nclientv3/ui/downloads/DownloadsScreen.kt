@@ -19,6 +19,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -168,6 +170,7 @@ fun DownloadsScreen(
     var showZipConfirmDialog by remember { mutableStateOf(false) }
 
     val localGalleries = remember { mutableStateListOf<LocalGallery>() }
+    val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val activeDownloaders = remember { mutableStateListOf<GalleryDownloaderV2>() }
     var isScanning by remember { mutableStateOf(false) }
     var sortType by remember { mutableStateOf(Global.getLocalSortType()) }
@@ -186,46 +189,56 @@ fun DownloadsScreen(
         onGranted = { reloadNonce++ }
     )
 
-    // Observe DownloadQueue updates live
+    // Observe DownloadQueue updates live (节流切回主线程，避免后台高频进度触发卡顿/线程安全问题)
     DisposableEffect(Unit) {
+        var lastUiPush = 0L
         val observer = object : DownloadObserver {
-            override fun triggerStartDownload(downloader: GalleryDownloaderV2) {
-                downloadTick++
+            private fun postTick(force: Boolean) {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!force && now - lastUiPush < 160L) return
+                lastUiPush = now
+                scope.launch(Dispatchers.Main) { downloadTick++ }
             }
-            override fun triggerUpdateProgress(downloader: GalleryDownloaderV2, reach: Int, total: Int) {
-                downloadTick++
-            }
+            override fun triggerStartDownload(downloader: GalleryDownloaderV2) = postTick(true)
+            override fun triggerUpdateProgress(downloader: GalleryDownloaderV2, reach: Int, total: Int) =
+                postTick(reach >= total)
             override fun triggerEndDownload(downloader: GalleryDownloaderV2) {
-                reloadNonce++
+                scope.launch(Dispatchers.Main) { reloadNonce++ }
             }
             override fun triggerCancelDownload(downloader: GalleryDownloaderV2) {
-                reloadNonce++
+                scope.launch(Dispatchers.Main) { reloadNonce++ }
             }
-            override fun triggerPauseDownload(downloader: GalleryDownloaderV2) {
-                downloadTick++
-            }
+            override fun triggerPauseDownload(downloader: GalleryDownloaderV2) = postTick(true)
         }
         DownloadQueue.addObserver(observer)
         onDispose { DownloadQueue.removeObserver(observer) }
     }
 
-    // Scan folder on IO dispatcher
+    // Scan folder on IO dispatcher 并同步预加载状态色，避免滚动卡片时主线程查库
     LaunchedEffect(currentFolder, reloadNonce) {
         isScanning = true
-        val scanned = withContext(Dispatchers.IO) {
+        val (scanned, colors) = withContext(Dispatchers.IO) {
             Global.initStorage(context)
             val targetDir = currentFolder ?: Global.DOWNLOADFOLDER
             val result = ArrayList<LocalGallery>()
+            val colorMap = HashMap<Int, Int>()
             targetDir?.listFiles()?.forEach { file ->
                 if (file.isDirectory) {
                     val lg = LocalGallery(file)
-                    if (lg.isValid) result.add(lg)
+                    if (lg.isValid) {
+                        result.add(lg)
+                        if (lg.id > 0) {
+                            colorMap[lg.id] = Queries.StatusMangaTable.getStatus(lg.id).color
+                        }
+                    }
                 }
             }
-            result
+            result to colorMap
         }
         localGalleries.clear()
         localGalleries.addAll(scanned)
+        statusColors.clear()
+        statusColors.putAll(colors)
         activeDownloaders.clear()
         activeDownloaders.addAll(DownloadQueue.getDownloaders().toList())
         isScanning = false
@@ -298,7 +311,7 @@ fun DownloadsScreen(
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-                modifier = Modifier.padding(bottom = 8.dp)
+                modifier = Modifier.padding(bottom = bottomOverlayPadding + 8.dp)
             ) {
                 ScrollToTopFab(
                     visible = showScrollToTop,
@@ -576,9 +589,7 @@ fun DownloadsScreen(
                     ) { lg ->
                         val key = localKey(lg)
                         val selected = key in selectedKeys
-                        val statusColor = remember(lg.id) {
-                            if (lg.id > 0) Queries.StatusMangaTable.getStatus(lg.id).color else 0
-                        }
+                        val statusColor = statusColors[lg.id] ?: 0
                         LocalGalleryGridCard(
                             gallery = lg,
                             statusColor = statusColor,
@@ -777,13 +788,34 @@ private fun LocalGalleryGridCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else if (isSelected) 0.97f else 1f,
+        animationSpec = NClientMotion.snappySpring(),
+        label = "localCardScale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color.Transparent,
+        label = "localCardBorder"
+    )
+    val border = if (isSelected) BorderStroke(2.dp, borderColor) else null
     val cover = remember(gallery.directory) { gallery.getPage(gallery.min) }
 
     ElevatedCard(
         modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(MaterialTheme.shapes.large)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
