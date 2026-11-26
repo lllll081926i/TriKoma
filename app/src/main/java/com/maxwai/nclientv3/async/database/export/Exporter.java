@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.text.format.DateFormat;
 import android.util.JsonWriter;
 
-import com.maxwai.nclientv3.SettingsActivity;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.utility.LogUtility;
@@ -86,14 +85,14 @@ public class Exporter {
         writer.flush();
     }
 
-    public static String defaultExportName(SettingsActivity context) {
+    public static String defaultExportName(Context context) {
         Date actualTime = new Date();
         String date = DateFormat.getDateFormat(context).format(actualTime).replaceAll("[^0-9]*", "");
         String time = DateFormat.getTimeFormat(context).format(actualTime).replaceAll("[^0-9]*", "");
         return String.format("Backup_%s_%s.zip", date, time);
     }
 
-    public static void exportData(SettingsActivity context, Uri selectedFile) throws IOException {
+    public static void exportData(Context context, Uri selectedFile) throws IOException {
 
         OutputStream outputStream = context.getContentResolver().openOutputStream(selectedFile);
         try (ZipOutputStream zip = new ZipOutputStream(outputStream)) {

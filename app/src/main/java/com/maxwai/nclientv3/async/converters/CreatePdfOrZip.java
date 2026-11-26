@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -130,6 +131,7 @@ public class CreatePdfOrZip extends Worker {
                     try (FileOutputStream out = new FileOutputStream(finalPath)) {
                         document.writeTo(out);
                     }
+                    mirrorToCustomExportTree(finalPath, "application/pdf", gallery.getTitle() + ".pdf");
                     notification.setProgress(0, 0, false);
                     notification.setContentTitle(getApplicationContext().getString(R.string.created_pdf));
                     notification.setContentText(gallery.getTitle());
@@ -172,6 +174,7 @@ public class CreatePdfOrZip extends Worker {
                     }
                     out.flush();
                 }
+                mirrorToCustomExportTree(file, "application/zip", gallery.getTitle() + ".zip");
                 postExecutePdf(true, gallery, null, file);
             } catch (IOException e) {
                 LogUtility.e(e.getLocalizedMessage(), e);
@@ -209,7 +212,7 @@ public class CreatePdfOrZip extends Worker {
                 getApplicationContext().grantUriPermission(packageName, apkURI, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
 
-            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_MUTABLE));
+            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             LogUtility.d(apkURI.toString());
         } catch (IllegalArgumentException ignore) {//sometimes the uri isn't available
 
@@ -229,5 +232,33 @@ public class CreatePdfOrZip extends Worker {
             notification.setStyle(new NotificationCompat.BigTextStyle().bigText(file.getName()));
         }
         NotificationSettings.notify(getApplicationContext(), notId, notification.build());
+    }
+
+    private void mirrorToCustomExportTree(File sourceFile, String mimeType, String displayName) {
+        Uri treeUri = Global.getCustomExportTreeUri(getApplicationContext());
+        if (treeUri == null || sourceFile == null || !sourceFile.exists()) return;
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            Uri destUri = DocumentsContract.createDocument(
+                getApplicationContext().getContentResolver(),
+                parentDocUri,
+                mimeType,
+                displayName
+            );
+            if (destUri == null) return;
+            try (FileInputStream in = new FileInputStream(sourceFile);
+                 java.io.OutputStream out = getApplicationContext().getContentResolver().openOutputStream(destUri)) {
+                if (out == null) return;
+                byte[] buf = new byte[4096];
+                int len;
+                while ((len = in.read(buf)) != -1) {
+                    out.write(buf, 0, len);
+                }
+                out.flush();
+            }
+        } catch (Exception e) {
+            LogUtility.w("Failed mirroring export to custom SAF tree", e);
+        }
     }
 }

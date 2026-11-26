@@ -1,0 +1,381 @@
+package com.maxwai.nclientv3.ui.theme
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import com.maxwai.nclientv3.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * 8dp-grid spacing tokens aligned with Material Design 3 Expressive guidance.
+ */
+object MdSpacing {
+    val xxs = 4.dp
+    val xs = 8.dp
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 24.dp
+    val xl = 32.dp
+    val xxl = 48.dp
+}
+
+/**
+ * MD3 Motion tokens (Emphasized & Standard easing + Expressive spring physics).
+ */
+object NClientMotion {
+    val EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+    val EmphasizedAccelerate = CubicBezierEasing(0.3f, 0.0f, 0.8f, 0.15f)
+    val StandardEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
+    const val DurationShort = 150
+    const val DurationMedium = 300
+    const val DurationEnter = 400
+    const val DurationExit = 200
+    const val DurationLong = 500
+
+    fun <T> expressiveSpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessMediumLow
+    )
+
+    fun <T> snappySpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMedium
+    )
+
+    fun <T> enterTween() = tween<T>(
+        durationMillis = DurationEnter,
+        easing = EmphasizedDecelerate
+    )
+
+    fun <T> exitTween() = tween<T>(
+        durationMillis = DurationExit,
+        easing = EmphasizedAccelerate
+    )
+}
+
+enum class AppThemeMode(val prefValue: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark"),
+    BLACK("black");
+
+    companion object {
+        fun fromPrefs(context: Context): AppThemeMode {
+            val prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+            val isBlack = prefs.getBoolean(context.getString(R.string.preference_key_black_theme), false)
+            if (isBlack) return BLACK
+            val saved = prefs.getString(context.getString(R.string.preference_key_theme_select), "system")
+            return entries.firstOrNull { it.prefValue == saved } ?: SYSTEM
+        }
+    }
+}
+
+data class ThemeUiConfig(
+    val mode: AppThemeMode = AppThemeMode.SYSTEM,
+    val dynamicColor: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+)
+
+object ThemeStateHolder {
+    private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
+
+    private val _config = MutableStateFlow(ThemeUiConfig())
+    val config: StateFlow<ThemeUiConfig> = _config.asStateFlow()
+
+    fun init(context: Context) {
+        val prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+        val defaultDynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        _config.value = ThemeUiConfig(
+            mode = AppThemeMode.fromPrefs(context),
+            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, defaultDynamic)
+        )
+    }
+
+    fun setThemeMode(context: Context, mode: AppThemeMode) {
+        val prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(context.getString(R.string.preference_key_theme_select), mode.prefValue)
+            .putBoolean(context.getString(R.string.preference_key_black_theme), mode == AppThemeMode.BLACK)
+            .apply()
+        _config.value = _config.value.copy(mode = mode)
+    }
+
+    fun setDynamicColor(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+        _config.value = _config.value.copy(dynamicColor = enabled)
+    }
+}
+
+// Expressive Crimson/Rose + Slate baseline palette inspired by NClient identity
+private val LightColors = lightColorScheme(
+    primary = Color(0xFFB3264E),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFFFD9DF),
+    onPrimaryContainer = Color(0xFF3F0016),
+    secondary = Color(0xFF75565E),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFFFD9E1),
+    onSecondaryContainer = Color(0xFF2B151B),
+    tertiary = Color(0xFF7A5732),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFFDCBC),
+    onTertiaryContainer = Color(0xFF2C1600),
+    error = Color(0xFFBA1A1A),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFDAD6),
+    onErrorContainer = Color(0xFF410002),
+    background = Color(0xFFFFF8F7),
+    onBackground = Color(0xFF22191B),
+    surface = Color(0xFFFFF8F7),
+    onSurface = Color(0xFF22191B),
+    surfaceVariant = Color(0xFFF3DDE0),
+    onSurfaceVariant = Color(0xFF524346),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFF0F2),
+    surfaceContainer = Color(0xFFFAEAEC),
+    surfaceContainerHigh = Color(0xFFF4E4E6),
+    surfaceContainerHighest = Color(0xFFEFDFE1),
+    outline = Color(0xFF847375),
+    outlineVariant = Color(0xFFD6C2C4),
+    inverseSurface = Color(0xFF382E30),
+    inverseOnSurface = Color(0xFFFFECEE),
+    inversePrimary = Color(0xFFFFB2C1)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFFFFB2C1),
+    onPrimary = Color(0xFF660026),
+    primaryContainer = Color(0xFF900D38),
+    onPrimaryContainer = Color(0xFFFFD9DF),
+    secondary = Color(0xFFE4BDC5),
+    onSecondary = Color(0xFF432930),
+    secondaryContainer = Color(0xFF5B3F46),
+    onSecondaryContainer = Color(0xFFFFD9E1),
+    tertiary = Color(0xFFECBE91),
+    onTertiary = Color(0xFF462A09),
+    tertiaryContainer = Color(0xFF5F401D),
+    onTertiaryContainer = Color(0xFFFFDCBC),
+    error = Color(0xFFFFB4AB),
+    onError = Color(0xFF690005),
+    errorContainer = Color(0xFF93000A),
+    onErrorContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF191113),
+    onBackground = Color(0xFFEFDFE1),
+    surface = Color(0xFF191113),
+    onSurface = Color(0xFFEFDFE1),
+    surfaceVariant = Color(0xFF524346),
+    onSurfaceVariant = Color(0xFFD6C2C4),
+    surfaceContainerLowest = Color(0xFF140C0E),
+    surfaceContainerLow = Color(0xFF22191B),
+    surfaceContainer = Color(0xFF261D1F),
+    surfaceContainerHigh = Color(0xFF312829),
+    surfaceContainerHighest = Color(0xFF3D3234),
+    outline = Color(0xFF9F8C8F),
+    outlineVariant = Color(0xFF524346),
+    inverseSurface = Color(0xFFEFDFE1),
+    inverseOnSurface = Color(0xFF382E30),
+    inversePrimary = Color(0xFFB3264E)
+)
+
+private fun ColorScheme.toAmoledBlack(): ColorScheme = copy(
+    background = Color.Black,
+    surface = Color.Black,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = Color(0xFF0A0A0A),
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF1A1A1E),
+    surfaceContainerHighest = Color(0xFF232328)
+)
+
+val NClientShapes = Shapes(
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
+val NClientTypography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 36.sp,
+        lineHeight = 44.sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 36.sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 22.sp,
+        lineHeight = 28.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.15.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 16.sp,
+        lineHeight = 24.sp,
+        letterSpacing = 0.5.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.25.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.4.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.5.sp
+    )
+)
+
+@Composable
+fun NClientTheme(
+    forceDark: Boolean? = null,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val themeConfig by ThemeStateHolder.config.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+
+    val isDark = forceDark ?: when (themeConfig.mode) {
+        AppThemeMode.SYSTEM -> systemDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK, AppThemeMode.BLACK -> true
+    }
+
+    val baseScheme = when {
+        themeConfig.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+            if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
+        isDark -> DarkColors
+        else -> LightColors
+    }
+
+    val targetScheme = if (isDark && themeConfig.mode == AppThemeMode.BLACK) {
+        baseScheme.toAmoledBlack()
+    } else {
+        baseScheme
+    }
+
+    // Smooth color transitions when switching theme modes
+    val colorAnimSpec = NClientMotion.enterTween<Color>()
+    val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
+    val background by animateColorAsState(targetScheme.background, colorAnimSpec, label = "bg")
+    val surface by animateColorAsState(targetScheme.surface, colorAnimSpec, label = "surface")
+    val surfaceContainer by animateColorAsState(targetScheme.surfaceContainer, colorAnimSpec, label = "surfaceContainer")
+
+    val animatedScheme = targetScheme.copy(
+        primary = primary,
+        background = background,
+        surface = surface,
+        surfaceContainer = surfaceContainer
+    )
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !isDark
+            controller.isAppearanceLightNavigationBars = !isDark
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+            }
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                window.statusBarColor = AndroidColor.TRANSPARENT
+                window.navigationBarColor = AndroidColor.TRANSPARENT
+            }
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = animatedScheme,
+        shapes = NClientShapes,
+        typography = NClientTypography,
+        content = content
+    )
+}

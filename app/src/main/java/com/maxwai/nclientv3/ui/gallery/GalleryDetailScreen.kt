@@ -1,0 +1,1317 @@
+package com.maxwai.nclientv3.ui.gallery
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.text.format.DateFormat
+import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Comment
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.RotateLeft
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.RotateLeft
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import com.bumptech.glide.Glide
+import com.maxwai.nclientv3.CopyToClipboardActivity
+import com.maxwai.nclientv3.R
+import com.maxwai.nclientv3.ZoomActivity
+import com.maxwai.nclientv3.api.InspectorV3
+import com.maxwai.nclientv3.api.SimpleGallery
+import com.maxwai.nclientv3.api.components.Gallery
+import com.maxwai.nclientv3.api.components.GenericGallery
+import com.maxwai.nclientv3.api.components.Tag
+import com.maxwai.nclientv3.api.enums.Language
+import com.maxwai.nclientv3.api.enums.SpecialTagIds
+import com.maxwai.nclientv3.api.enums.TagType
+import com.maxwai.nclientv3.api.local.LocalGallery
+import com.maxwai.nclientv3.async.database.Queries
+import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2
+import com.maxwai.nclientv3.components.status.StatusManager
+import com.maxwai.nclientv3.files.GalleryFolder
+import com.maxwai.nclientv3.settings.AuthStore
+import com.maxwai.nclientv3.settings.Favorites
+import com.maxwai.nclientv3.settings.Global
+import com.maxwai.nclientv3.ui.components.DownloadRangeBottomSheet
+import com.maxwai.nclientv3.ui.components.EmptyStateView
+import com.maxwai.nclientv3.ui.components.GalleryCard
+import com.maxwai.nclientv3.ui.components.GlideAsyncImage
+import com.maxwai.nclientv3.ui.components.Md3ChoiceBottomSheet
+import com.maxwai.nclientv3.ui.components.Md3ColorPickerDialog
+import com.maxwai.nclientv3.ui.components.Md3ConfirmDialog
+import com.maxwai.nclientv3.ui.components.Md3SheetChoice
+import com.maxwai.nclientv3.ui.components.WithTooltip
+import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
+import com.maxwai.nclientv3.ui.components.sharedGalleryCover
+import com.maxwai.nclientv3.ui.navigation.NavTransferCache
+import com.maxwai.nclientv3.ui.theme.MdSpacing
+import com.maxwai.nclientv3.ui.theme.NClientMotion
+import com.maxwai.nclientv3.utility.LogUtility
+import com.maxwai.nclientv3.utility.Utility
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.Response
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+
+data class GalleryDetailUiState(
+    val gallery: GenericGallery? = null,
+    val previewSimple: SimpleGallery? = null,
+    val directory: GalleryFolder? = null,
+    val isLocal: Boolean = false,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val isLocalFavorite: Boolean = false,
+    val isOnlineFavorite: Boolean = false,
+    val statusName: String = StatusManager.DEFAULT_STATUS,
+    val statusColor: Int = 0,
+    val resumePage: Int = -1,
+    val columnCount: Int = Global.getColumnCount().coerceIn(1, 4)
+)
+
+class GalleryDetailViewModel(application: Application) : AndroidViewModel(application) {
+    private val appContext = application.applicationContext
+    private val _uiState = MutableStateFlow(GalleryDetailUiState())
+    val uiState: StateFlow<GalleryDetailUiState> = _uiState.asStateFlow()
+
+    private var currentLoadedId: Int = -1
+    private var currentLocalPath: String? = null
+
+    fun load(
+        galleryId: Int,
+        isLocal: Boolean,
+        localFolderPath: String?,
+        transferKey: String?,
+        deepLinkUri: Uri? = null
+    ) {
+        if (currentLoadedId == galleryId && currentLocalPath == localFolderPath && _uiState.value.gallery != null) {
+            refreshMeta()
+            return
+        }
+        currentLoadedId = galleryId
+        currentLocalPath = localFolderPath
+
+        val cached = NavTransferCache.getGallery(transferKey)
+        if (cached != null && cached !is SimpleGallery) {
+            applyLoadedGallery(cached, isLocal || cached is LocalGallery)
+            return
+        }
+        val simplePreview = cached as? SimpleGallery
+
+        if (isLocal && !localFolderPath.isNullOrBlank()) {
+            val folder = File(localFolderPath)
+            if (folder.isDirectory) {
+                val lg = LocalGallery(folder)
+                applyLoadedGallery(lg, true)
+                return
+            }
+        }
+
+        val targetId = if (galleryId > 0) galleryId else parseGalleryIdFromUri(deepLinkUri)
+        if (targetId <= 0) {
+            _uiState.update { it.copy(error = appContext.getString(R.string.no_entry_found), isLoading = false) }
+            return
+        }
+
+        val previewStatus = Queries.StatusMangaTable.getStatus(targetId)
+        val previewResume = Queries.ResumeTable.pageFromId(targetId)
+        _uiState.update {
+            it.copy(
+                previewSimple = simplePreview,
+                isLoading = true,
+                error = null,
+                statusName = previewStatus.name,
+                statusColor = previewStatus.color,
+                resumePage = previewResume,
+                isLocalFavorite = simplePreview?.let { sg -> Favorites.isFavorite(sg) } ?: it.isLocalFavorite
+            )
+        }
+        InspectorV3.galleryInspector(appContext, targetId, object : InspectorV3.DefaultInspectorResponse() {
+            override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                val g = galleries.firstOrNull() as? Gallery
+                if (g != null && g.isValid) {
+                    applyLoadedGallery(g, false)
+                } else {
+                    _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
+                }
+            }
+
+            override fun onFailure(e: Exception) {
+                super.onFailure(e)
+                val localFolder = Global.findGalleryFolder(appContext, targetId)
+                if (localFolder != null) {
+                    applyLoadedGallery(LocalGallery(localFolder), true)
+                } else {
+                    _uiState.update {
+                        it.copy(isLoading = false, error = appContext.getString(R.string.unable_to_connect_to_the_site))
+                    }
+                }
+            }
+        }).start()
+    }
+
+    private fun parseGalleryIdFromUri(uri: Uri?): Int {
+        val segments = uri?.pathSegments ?: return -1
+        if (segments.size < 2) return -1
+        return segments[1].toIntOrNull() ?: -1
+    }
+
+    fun applyLoadedGallery(gallery: GenericGallery, isLocal: Boolean) {
+        if (!isLocal && gallery is Gallery) {
+            Queries.HistoryTable.addGallery(gallery.toSimpleGallery())
+        }
+        val directory: GalleryFolder? = try {
+            when {
+                gallery is LocalGallery -> gallery.galleryFolder
+                Global.hasStoragePermission(appContext) && gallery.id > 0 -> {
+                    Global.findGalleryFolder(appContext, gallery.id)?.let { GalleryFolder(it) }
+                }
+                else -> null
+            }
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+        val status = Queries.StatusMangaTable.getStatus(gallery.id)
+        val resume = Queries.ResumeTable.pageFromId(gallery.id)
+        _uiState.update {
+            it.copy(
+                gallery = gallery,
+                previewSimple = null,
+                directory = directory,
+                isLocal = isLocal,
+                isLoading = false,
+                error = null,
+                isLocalFavorite = Favorites.isFavorite(gallery),
+                isOnlineFavorite = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true,
+                statusName = status.name,
+                statusColor = status.color,
+                resumePage = resume
+            )
+        }
+    }
+
+    fun refreshMeta() {
+        val g = _uiState.value.gallery ?: return
+        val status = Queries.StatusMangaTable.getStatus(g.id)
+        val resume = Queries.ResumeTable.pageFromId(g.id)
+        _uiState.update {
+            it.copy(
+                isLocalFavorite = Favorites.isFavorite(g),
+                statusName = status.name,
+                statusColor = status.color,
+                resumePage = resume
+            )
+        }
+    }
+
+    fun toggleLocalFavorite() {
+        val g = _uiState.value.gallery ?: return
+        if (_uiState.value.isLocalFavorite) {
+            Favorites.removeFavorite(g)
+            _uiState.update { it.copy(isLocalFavorite = false) }
+        } else if (g is Gallery) {
+            Favorites.addFavorite(g)
+            _uiState.update { it.copy(isLocalFavorite = true) }
+        }
+    }
+
+    fun toggleOnlineFavorite() {
+        val g = _uiState.value.gallery ?: return
+        val wasFav = _uiState.value.isOnlineFavorite
+        val url = String.format(Locale.US, "%sgalleries/%d/favorite", Utility.getApiBaseUrl(), g.id)
+        Global.getClient(appContext)
+            .newCall(Request.Builder().url(url).method(if (wasFav) "DELETE" else "POST", RequestBody.EMPTY).build())
+            .enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {}
+                override fun onResponse(call: Call, response: Response) {
+                    val body = response.body?.string().orEmpty()
+                    val nowFav = body.contains("true")
+                    _uiState.update { it.copy(isOnlineFavorite = nowFav) }
+                }
+            })
+    }
+
+    fun cycleColumns() {
+        val next = (_uiState.value.columnCount % 4) + 1
+        Global.updateColumnCount(appContext, next)
+        _uiState.update { it.copy(columnCount = next) }
+    }
+
+    fun setStatus(name: String?) {
+        val g = _uiState.value.gallery ?: return
+        if (name == null || name == StatusManager.DEFAULT_STATUS) {
+            Queries.StatusMangaTable.remove(g.id)
+            _uiState.update { it.copy(statusName = StatusManager.DEFAULT_STATUS, statusColor = 0) }
+        } else {
+            Queries.StatusMangaTable.insert(g, name)
+            val status = StatusManager.getByName(name)
+            _uiState.update {
+                it.copy(statusName = name, statusColor = status?.color ?: 0)
+            }
+        }
+    }
+
+    fun createAndAssignStatus(name: String, color: Int) {
+        val g = _uiState.value.gallery ?: return
+        val status = StatusManager.add(name, color)
+        Queries.StatusMangaTable.insert(g, status)
+        _uiState.update { it.copy(statusName = status.name, statusColor = status.color) }
+    }
+
+    fun switchToOnline() {
+        val g = _uiState.value.gallery ?: return
+        _uiState.update { it.copy(isLoading = true) }
+        InspectorV3.galleryInspector(appContext, g.id, object : InspectorV3.DefaultInspectorResponse() {
+            override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                val loaded = galleries.firstOrNull() as? Gallery
+                if (loaded != null) {
+                    applyLoadedGallery(loaded, false)
+                } else {
+                    _uiState.update { it.copy(isLoading = false) }
+                }
+            }
+
+            override fun onFailure(e: Exception) {
+                super.onFailure(e)
+                _uiState.update { it.copy(isLoading = false) }
+            }
+        }).start()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun GalleryDetailScreen(
+    viewModel: GalleryDetailViewModel,
+    showBackButton: Boolean,
+    onBack: () -> Unit,
+    onOpenTag: (Tag) -> Unit,
+    onOpenRelatedGallery: (Gallery) -> Unit,
+    onOpenRelatedLocal: (File) -> Unit,
+    onOpenComments: (Int) -> Unit,
+    onOpenReader: ((GenericGallery, GalleryFolder?, Int) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val state by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val configuration = LocalConfiguration.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val gridState = rememberLazyGridState()
+
+    val pageAngles = remember { mutableStateMapOf<Int, Int>() }
+    var showDownloadSheet by remember { mutableStateOf(false) }
+    var showStatusSheet by remember { mutableStateOf(false) }
+    var showCreateStatusDialog by remember { mutableStateOf(false) }
+    var pageOptionTarget by remember { mutableStateOf<Int?>(null) }
+    var shareCaptionPage by remember { mutableStateOf<Int?>(null) }
+
+    val requestStorageThenDownload = rememberStoragePermissionRequester {
+        showDownloadSheet = true
+    }
+
+    val gallery = state.gallery
+    val preview = state.previewSimple
+    val isWidePane = configuration.screenWidthDp >= 840
+
+    fun launchReader(pageOneBased: Int) {
+        if (gallery == null) return
+        if (!gallery.isLocal && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+            Toast.makeText(context, R.string.enable_network_to_continue, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val safePage = pageOneBased.coerceAtLeast(1)
+        if (onOpenReader != null) {
+            onOpenReader(gallery, state.directory, safePage)
+        } else {
+            val intent = Intent(context, ZoomActivity::class.java).apply {
+                putExtra("${context.packageName}.GALLERY", gallery)
+                putExtra("${context.packageName}.DIRECTORY", state.directory)
+                putExtra("${context.packageName}.PAGE", safePage)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    Scaffold(
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                scrollBehavior = scrollBehavior,
+                title = {
+                    Text(
+                        text = gallery?.title ?: preview?.title ?: stringResource(R.string.title_activity_gallery),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    if (showBackButton) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.prev))
+                        }
+                    }
+                },
+                actions = {
+                    if (gallery != null && gallery.isValid) {
+                        WithTooltip(stringResource(R.string.change_view)) {
+                            IconButton(onClick = { viewModel.cycleColumns() }) {
+                                Icon(Icons.Rounded.GridView, contentDescription = stringResource(R.string.change_view))
+                            }
+                        }
+                        WithTooltip(stringResource(R.string.share)) {
+                            IconButton(onClick = { Global.shareGallery(context, gallery) }) {
+                                Icon(Icons.Rounded.Share, contentDescription = stringResource(R.string.share))
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        val hasDisplayTarget = gallery != null || preview != null
+        when {
+            state.isLoading && !hasDisplayTarget -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            state.error != null && gallery == null -> {
+                EmptyStateView(
+                    title = state.error!!,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+            hasDisplayTarget -> {
+                val displayId = gallery?.id ?: preview!!.id
+                val displayTitle = gallery?.title ?: preview!!.title
+                val displayLanguage = (gallery as? Gallery)?.language ?: preview?.language ?: Language.UNKNOWN
+                val data = gallery?.galleryData
+                val isValidOnline = gallery != null && gallery.isValid && !state.isLocal
+                val hasApiKey = AuthStore.hasValidApiKey(context)
+
+                val infoAndTagsSection: @Composable (Modifier) -> Unit = { secMod ->
+                    val tagTypes = listOf(
+                        TagType.ARTIST to R.string.tag_artist_gallery,
+                        TagType.GROUP to R.string.tag_group_gallery,
+                        TagType.PARODY to R.string.tag_parody_gallery,
+                        TagType.CHARACTER to R.string.tag_character_gallery,
+                        TagType.LANGUAGE to R.string.tag_language_gallery,
+                        TagType.CATEGORY to R.string.tag_category_gallery,
+                        TagType.TAG to R.string.tag_tag_gallery
+                    )
+                    val tagsObj = data?.tags ?: preview?.tagList
+                    val orderedPairs = remember(tagsObj) {
+                        if (tagsObj == null) emptyList()
+                        else buildList {
+                            tagTypes.forEach { (type, titleRes) ->
+                                val list = tagsObj.retrieveForType(type)
+                                if (!list.isNullOrEmpty()) add(Triple(type, titleRes, list))
+                            }
+                        }
+                    }
+
+                    ElevatedCard(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        colors = CardDefaults.elevatedCardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        modifier = secMod
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(NClientMotion.snappySpring())
+                                .padding(horizontal = MdSpacing.sm, vertical = MdSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            // Top row: identical 92dp cover & layout from preview frame 0 -> loaded!
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                val coverModel: Any? = when {
+                                    state.directory?.getPage(1)?.exists() == true -> state.directory?.getPage(1)
+                                    gallery is Gallery -> gallery.thumbnail ?: gallery.cover
+                                    preview != null -> preview.thumbnail
+                                    else -> R.drawable.ic_logo
+                                }
+                                GlideAsyncImage(
+                                    model = coverModel,
+                                    contentDescription = displayTitle,
+                                    maxSizePx = 540,
+                                    modifier = Modifier
+                                        .width(92.dp)
+                                        .aspectRatio(0.72f)
+                                        .sharedGalleryCover(displayId)
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .clickable(enabled = gallery != null) { launchReader(1) }
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = displayTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                CopyToClipboardActivity.copyTextToClipboard(context, displayTitle)
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.title_copied_to_clipboard))
+                                                }
+                                            }
+                                        )
+                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (displayId > 0 && displayId != SpecialTagIds.INVALID_ID.toInt()) {
+                                            DetailMetaPill(
+                                                text = "#$displayId",
+                                                leadingIcon = Icons.Rounded.ContentCopy,
+                                                onClick = {
+                                                    CopyToClipboardActivity.copyTextToClipboard(context, displayId.toString())
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(context.getString(R.string.id_copied_to_clipboard))
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        val localizedStatus = if (state.statusName == StatusManager.DEFAULT_STATUS) {
+                                            stringResource(R.string.status_none)
+                                        } else state.statusName
+                                        DetailMetaPill(
+                                            text = localizedStatus,
+                                            badgeColor = if (state.statusColor != 0) Color(state.statusColor or 0xFF000000.toInt()) else null,
+                                            leadingIcon = if (state.statusColor == 0) Icons.Rounded.Label else null,
+                                            onClick = { if (gallery != null) showStatusSheet = true }
+                                        )
+                                        val flag = Global.getLanguageFlag(displayLanguage)
+                                        if (flag.isNotEmpty()) {
+                                            DetailMetaPill(text = flag, onClick = {})
+                                        }
+                                    }
+
+                                    if (data != null) {
+                                        Text(
+                                            text = stringResource(R.string.page_count_format, data.pageCount) +
+                                                " · " +
+                                                stringResource(R.string.favorite_count_format, data.favoriteCount),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.upload_date_format,
+                                                DateFormat.getDateFormat(context).format(data.uploadDate),
+                                                DateFormat.getTimeFormat(context).format(data.uploadDate)
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.55f)
+                                                .height(14.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Compact Action Row (reserved height from frame 0 so card never snaps)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = {
+                                        launchReader(if (state.resumePage > 0) state.resumePage else 1)
+                                    },
+                                    enabled = gallery != null,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(38.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (state.resumePage > 0) stringResource(R.string.resume_from_page, state.resumePage)
+                                        else stringResource(R.string.action_read),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+
+                                if (isValidOnline) {
+                                    val favScale by animateFloatAsState(
+                                        targetValue = if (state.isLocalFavorite) 1.12f else 1f,
+                                        animationSpec = NClientMotion.snappySpring(),
+                                        label = "favScale"
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.toggleLocalFavorite()
+                                        },
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .graphicsLayer { scaleX = favScale; scaleY = favScale }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.isLocalFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = stringResource(R.string.toggle_favorite),
+                                            tint = if (state.isLocalFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    if (hasApiKey) {
+                                        FilledTonalIconButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.toggleOnlineFavorite()
+                                            },
+                                            modifier = Modifier.size(38.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (state.isOnlineFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                                contentDescription = stringResource(R.string.toggle_online_favorite),
+                                                tint = if (state.isOnlineFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    FilledTonalIconButton(
+                                        onClick = { requestStorageThenDownload() },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Download, contentDescription = stringResource(R.string.download_gallery), modifier = Modifier.size(18.dp))
+                                    }
+
+                                    FilledTonalIconButton(
+                                        onClick = { onOpenComments(displayId) },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.Comment, contentDescription = stringResource(R.string.comments), modifier = Modifier.size(18.dp))
+                                    }
+                                } else if (gallery != null && state.isLocal && gallery.isValid) {
+                                    FilledTonalButton(
+                                        onClick = { viewModel.switchToOnline() },
+                                        modifier = Modifier.height(38.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(stringResource(R.string.go_online), style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+
+                            // Unified Tags section right inside the same card!
+                            if (orderedPairs.isNotEmpty()) {
+                                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                                var tagsExpanded by remember { mutableStateOf(false) }
+                                val totalTagCount = orderedPairs.sumOf { it.third.size }
+                                val collapsedLimit = 10
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateContentSize(NClientMotion.snappySpring()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    var remainingQuota = if (tagsExpanded) Int.MAX_VALUE else collapsedLimit
+                                    var hiddenTagCount = 0
+
+                                    orderedPairs.forEach { (_, titleRes, list) ->
+                                        if (remainingQuota <= 0) {
+                                            hiddenTagCount += list.size
+                                        } else {
+                                            val showList = if (list.size <= remainingQuota) list else {
+                                                hiddenTagCount += (list.size - remainingQuota)
+                                                list.take(remainingQuota)
+                                            }
+                                            remainingQuota -= showList.size
+
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(5.dp),
+                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(titleRes),
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                showList.forEach { tag ->
+                                                    val displayName = if (!tagsExpanded && tag.name.length > 22) {
+                                                        tag.name.take(20) + "…"
+                                                    } else tag.name
+                                                    Surface(
+                                                        shape = RoundedCornerShape(5.dp),
+                                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                            .combinedClickable(
+                                                                onClick = { onOpenTag(tag) },
+                                                                onLongClick = {
+                                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    CopyToClipboardActivity.copyTextToClipboard(context, tag.name)
+                                                                    scope.launch {
+                                                                        snackbarHostState.showSnackbar(context.getString(R.string.copied_to_clipboard))
+                                                                    }
+                                                                }
+                                                            )
+                                                    ) {
+                                                        Text(
+                                                            text = displayName,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            maxLines = 1,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (totalTagCount > collapsedLimit) {
+                                        Surface(
+                                            onClick = { tagsExpanded = !tagsExpanded },
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            modifier = Modifier.align(Alignment.End)
+                                        ) {
+                                            Text(
+                                                text = if (tagsExpanded) stringResource(R.string.collapse_tags)
+                                                else stringResource(R.string.more_tags_format, hiddenTagCount),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val pagesAndRelatedSection: @Composable (Modifier, PaddingValues) -> Unit = { gridMod, contentPadding ->
+                    val pageCols = if (isWidePane) maxOf(state.columnCount, 2) else state.columnCount
+                    val relatedList = if (gallery != null && !gallery.isLocal && gallery is Gallery && gallery.isRelatedLoaded) {
+                        gallery.related.orEmpty()
+                    } else emptyList()
+
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(pageCols),
+                        state = gridState,
+                        contentPadding = contentPadding,
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(MdSpacing.xs),
+                        modifier = gridMod
+                    ) {
+                        if (!isWidePane) {
+                            item(
+                                span = { GridItemSpan(maxLineSpan) },
+                                key = "header_info",
+                                contentType = "header_info"
+                            ) {
+                                infoAndTagsSection(Modifier.fillMaxWidth().padding(bottom = MdSpacing.sm))
+                            }
+                        }
+
+                        if (gallery == null) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "loading_bar") {
+                                androidx.compose.material3.LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = MdSpacing.xs)
+                                )
+                            }
+                            items(pageCols * 2, contentType = { "skeleton_page" }) {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(if (pageCols == 1) 0.72f else 0.75f)
+                                ) {}
+                            }
+                        } else {
+                            items(
+                                count = gallery.pageCount,
+                                key = { idx -> "page_${gallery.id}_$idx" },
+                                contentType = { "gallery_page" }
+                            ) { zeroIndex ->
+                                val oneBased = zeroIndex + 1
+                                val angle = pageAngles[oneBased] ?: 0
+                                val localFile = state.directory?.getPage(oneBased)
+                                val model: Any? = when {
+                                    localFile != null && localFile.exists() -> localFile
+                                    gallery is Gallery -> {
+                                        if (pageCols == 1) gallery.getPageUrl(zeroIndex) else gallery.getLowPage(zeroIndex)
+                                    }
+                                    else -> R.drawable.ic_logo
+                                }
+                                Card(
+                                    shape = MaterialTheme.shapes.medium,
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .combinedClickable(
+                                            onClick = { launchReader(oneBased) },
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                pageOptionTarget = oneBased
+                                            }
+                                        )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(if (pageCols == 1) 0.72f else 0.75f)
+                                    ) {
+                                        GlideAsyncImage(
+                                            model = model,
+                                            contentDescription = "Page $oneBased",
+                                            rotationDegrees = angle,
+                                            maxSizePx = if (pageCols == 1) 960 else 320,
+                                            contentScale = if (pageCols == 1) ContentScale.Fit else ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = Color.Black.copy(alpha = 0.65f),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "$oneBased",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (relatedList.isNotEmpty()) {
+                            item(
+                                span = { GridItemSpan(maxLineSpan) },
+                                key = "related_header",
+                                contentType = "related_header"
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.related),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.padding(top = MdSpacing.md, bottom = MdSpacing.xs)
+                                )
+                            }
+                            item(
+                                span = { GridItemSpan(maxLineSpan) },
+                                key = "related_carousel",
+                                contentType = "related_carousel"
+                            ) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm),
+                                    contentPadding = PaddingValues(vertical = MdSpacing.xs)
+                                ) {
+                                    items(
+                                        items = relatedList,
+                                        key = { it.id },
+                                        contentType = { "related_card" }
+                                    ) { related ->
+                                        GalleryCard(
+                                            title = related.title,
+                                            thumbnailModel = related.thumbnail,
+                                            language = related.language,
+                                            showLanguageBadge = true,
+                                            onClick = {
+                                                InspectorV3.galleryInspector(
+                                                    context,
+                                                    related.id,
+                                                    object : InspectorV3.DefaultInspectorResponse() {
+                                                        override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                                                            (galleries.firstOrNull() as? Gallery)?.let(onOpenRelatedGallery)
+                                                        }
+
+                                                        override fun onFailure(e: Exception) {
+                                                            Global.findGalleryFolder(context, related.id)?.let(onOpenRelatedLocal)
+                                                        }
+                                                    }
+                                                ).start()
+                                            },
+                                            modifier = Modifier.width(156.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isWidePane) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = innerPadding.calculateTopPadding())
+                            .padding(horizontal = MdSpacing.md),
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.md)
+                    ) {
+                        infoAndTagsSection(
+                            Modifier
+                                .weight(0.38f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(top = MdSpacing.sm, bottom = innerPadding.calculateBottomPadding() + MdSpacing.md)
+                        )
+                        pagesAndRelatedSection(
+                            Modifier
+                                .weight(0.62f)
+                                .fillMaxHeight(),
+                            PaddingValues(
+                                top = MdSpacing.sm,
+                                bottom = innerPadding.calculateBottomPadding() + MdSpacing.md
+                            )
+                        )
+                    }
+                } else {
+                    pagesAndRelatedSection(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = innerPadding.calculateTopPadding()),
+                        PaddingValues(
+                            start = MdSpacing.sm,
+                            end = MdSpacing.sm,
+                            top = MdSpacing.sm,
+                            bottom = innerPadding.calculateBottomPadding() + MdSpacing.lg
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDownloadSheet && gallery is Gallery) {
+        DownloadRangeBottomSheet(
+            totalPages = gallery.pageCount,
+            onConfirmRange = { startZero, endZero ->
+                DownloadGalleryV2.downloadRange(context, gallery, startZero, endZero)
+                scope.launch {
+                    snackbarHostState.showSnackbar(context.getString(R.string.downloading_format, gallery.title))
+                }
+            },
+            onDismiss = { showDownloadSheet = false }
+        )
+    }
+
+    if (showStatusSheet) {
+        val statusNames = remember(showStatusSheet) { StatusManager.getNames() }
+        val options = buildList {
+            add(Md3SheetChoice("__remove__", stringResource(R.string.remove_status)))
+            statusNames.forEach { name ->
+                val statusColor = StatusManager.getByName(name)?.opaqueColor() ?: Color.Gray.toArgb()
+                add(Md3SheetChoice(name, name, badgeColor = Color(statusColor)))
+            }
+        }
+        val selectedKey = if (state.statusName == StatusManager.DEFAULT_STATUS) "__remove__" else state.statusName
+        Md3ChoiceBottomSheet(
+            title = stringResource(R.string.change_status_title),
+            headerIcon = Icons.AutoMirrored.Rounded.Label,
+            selectedValue = selectedKey,
+            options = options,
+            footerContent = {
+                FilledTonalButton(
+                    onClick = {
+                        showStatusSheet = false
+                        showCreateStatusDialog = true
+                    },
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null)
+                    Spacer(Modifier.width(MdSpacing.xs))
+                    Text(stringResource(R.string.create_new_status))
+                }
+            },
+            onSelect = { choice ->
+                if (choice == "__remove__") viewModel.setStatus(null)
+                else viewModel.setStatus(choice)
+                showStatusSheet = false
+            },
+            onDismiss = { showStatusSheet = false }
+        )
+    }
+
+    if (showCreateStatusDialog) {
+        var newName by remember { mutableStateOf("") }
+        var pickedColor by remember { mutableIntStateOf(0xFFE53935.toInt()) }
+        var showColorPicker by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showCreateStatusDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = {
+                Text(
+                    text = stringResource(R.string.create_new_status),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        singleLine = true,
+                        shape = MaterialTheme.shapes.large,
+                        label = { Text(stringResource(R.string.title)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FilledTonalButton(
+                        onClick = { showColorPicker = true },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(pickedColor),
+                            modifier = Modifier.size(18.dp)
+                        ) {}
+                        Spacer(Modifier.width(MdSpacing.xs))
+                        Text(stringResource(R.string.pick_color))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(50),
+                    onClick = {
+                        val trimmed = newName.trim()
+                        when {
+                            trimmed.length < 2 -> Toast.makeText(context, R.string.name_too_short, Toast.LENGTH_SHORT).show()
+                            StatusManager.getByName(trimmed) != null -> Toast.makeText(context, R.string.duplicated_name, Toast.LENGTH_SHORT).show()
+                            else -> {
+                                viewModel.createAndAssignStatus(trimmed, pickedColor)
+                                showCreateStatusDialog = false
+                            }
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.ok))
+                }
+            },
+            dismissButton = {
+                FilledTonalButton(
+                    shape = RoundedCornerShape(50),
+                    onClick = { showCreateStatusDialog = false }
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+
+        if (showColorPicker) {
+            Md3ColorPickerDialog(
+                initialColor = pickedColor,
+                onColorSelected = {
+                    pickedColor = it
+                    showColorPicker = false
+                },
+                onDismiss = { showColorPicker = false }
+            )
+        }
+    }
+
+    pageOptionTarget?.let { oneBased ->
+        val pageActions = buildList {
+            add(Md3SheetChoice("share", stringResource(R.string.share), icon = Icons.Rounded.Share))
+            add(Md3SheetChoice("rotate", stringResource(R.string.rotate_image), icon = Icons.AutoMirrored.Rounded.RotateLeft))
+            add(Md3SheetChoice("bookmark", stringResource(R.string.bookmark_here), icon = Icons.Rounded.Bookmark))
+            if (Global.hasStoragePermission(context) && gallery != null) {
+                add(Md3SheetChoice("save", stringResource(R.string.save_page), icon = Icons.Rounded.Save))
+            }
+        }
+        Md3ChoiceBottomSheet(
+            title = stringResource(R.string.page_format, oneBased, gallery?.pageCount ?: oneBased),
+            selectedValue = null,
+            options = pageActions,
+            onSelect = { act ->
+                pageOptionTarget = null
+                when (act) {
+                    "share" -> shareCaptionPage = oneBased
+                    "rotate" -> pageAngles[oneBased] = ((pageAngles[oneBased] ?: 0) + 270) % 360
+                    "bookmark" -> gallery?.let {
+                        Queries.ResumeTable.insert(it.id, oneBased)
+                        viewModel.refreshMeta()
+                    }
+                    "save" -> if (gallery != null) {
+                        val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
+                            ?: (gallery as? Gallery)?.getPageUrl(oneBased - 1)
+                        if (fileModel != null) {
+                            scope.launch {
+                                val drawable = withContext(Dispatchers.IO) {
+                                    try {
+                                        Glide.with(context).asDrawable().load(fileModel).submit().get()
+                                    } catch (e: Exception) {
+                                        LogUtility.e("Error saving page", e)
+                                        null
+                                    }
+                                }
+                                if (drawable != null) {
+                                    val outFile = File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.jpg")
+                                    Utility.saveImage(drawable, outFile)
+                                    snackbarHostState.showSnackbar(context.getString(R.string.save_page))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { pageOptionTarget = null }
+        )
+    }
+
+    shareCaptionPage?.let { oneBased ->
+        Md3ConfirmDialog(
+            title = stringResource(R.string.send_with_title),
+            message = stringResource(R.string.caption_send_with_title),
+            icon = Icons.Rounded.Share,
+            confirmText = stringResource(R.string.yes),
+            dismissText = stringResource(R.string.no),
+            onConfirm = {
+                val g = gallery
+                shareCaptionPage = null
+                if (g != null) {
+                    val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
+                        ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
+                    if (fileModel != null) {
+                        scope.launch {
+                            val drawable = withContext(Dispatchers.IO) {
+                                try { Glide.with(context).asDrawable().load(fileModel).submit().get() } catch (_: Exception) { null }
+                            }
+                            if (drawable != null) Utility.sendImage(context, drawable, g.sharePageUrl(oneBased - 1))
+                        }
+                    }
+                }
+            },
+            onDismiss = {
+                val g = gallery
+                shareCaptionPage = null
+                if (g != null) {
+                    val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
+                        ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
+                    if (fileModel != null) {
+                        scope.launch {
+                            val drawable = withContext(Dispatchers.IO) {
+                                try { Glide.with(context).asDrawable().load(fileModel).submit().get() } catch (_: Exception) { null }
+                            }
+                            if (drawable != null) Utility.sendImage(context, drawable, null)
+                        }
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DetailMetaPill(
+    text: String,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    badgeColor: Color? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (badgeColor != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = badgeColor,
+                    modifier = Modifier.size(8.dp)
+                ) {}
+            } else if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+        }
+    }
+}

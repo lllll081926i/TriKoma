@@ -220,6 +220,10 @@ public class SimpleGallery extends GenericGallery {
         return thumbnail;
     }
 
+    public TagList getTagList() {
+        return tags;
+    }
+
     public int getMediaId() {
         return mediaId;
     }
