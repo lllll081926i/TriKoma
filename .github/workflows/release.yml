@@ -1,0 +1,78 @@
+name: Release Build & Publish
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Assemble Release APKs (v8a / v7a / universal)
+        run: ./gradlew assemblePost28Release --no-daemon
+
+      - name: Verify APK outputs
+        run: ls -lh app/build/outputs/apk/release/
+
+      - name: Publish Release with 3 APKs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          cat << 'EOF' > release_notes.md
+          ## NClientV4 ${TAG_NAME}
+
+          ### 安装包说明
+          - **NClientV4_1.0.0_arm64-v8a.apk**：适用于主流 64 位 ARM Android 设备与平板（推荐）
+          - **NClientV4_1.0.0_armeabi-v7a.apk**：适用于 32 位 ARM Android 设备
+          - **NClientV4_1.0.0_universal.apk**：全架构通用安装包
+
+          ### 核心更新
+          - **品牌更名 NClientV4 & 全界面 MD3 统一**：全量升级 Material Design 3 界面与弹窗，精简所有引导说明
+          - **原生账号密码登录**：直连最新 `/api/v2/auth/login`，内置 SHA-256 PoW 求解 + 嵌入式 Turnstile 验证，支持 User Token 自动续期；同步保留 API Key 粘贴登录并修正跳转地址为 `user/settings#apikeys`
+          - **同步最新 nhentai API v2 规范**：适配新版分页评论、黑名单 `{added/removed}` 更新及收藏返回结构
+          - **深度内存优化**：接入自定义 `NClientGlideModule`（RGB_565 解码 + 内存/磁盘上限控制），限制阅读器大图解码上限与后台回收
+          - **平板横竖屏专属优化**：平板竖屏切换侧边 NavigationRail，横屏启用大屏永久双栏、双栏设置与自适应网格列数
+          - **书架多维度排序**：本地收藏、本地下载、状态分类支持 9~11 种排序方式与升降序切换
+          - **共享封面圆角与全局动画**：修复详情页返回时封面圆角变方形问题，升级斜向扫光骨架屏、页间过渡与隐私锁屏/屏保界面
+          EOF
+          sed -i "s/\${TAG_NAME}/${TAG_NAME}/g" release_notes.md
+
+          if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
+            gh release upload "${TAG_NAME}" \
+              app/build/outputs/apk/release/NClientV4_*_arm64-v8a.apk \
+              app/build/outputs/apk/release/NClientV4_*_armeabi-v7a.apk \
+              app/build/outputs/apk/release/NClientV4_*_universal.apk \
+              --clobber
+            gh release edit "${TAG_NAME}" --title "NClientV4 ${TAG_NAME}" --notes-file release_notes.md
+          else
+            gh release create "${TAG_NAME}" \
+              app/build/outputs/apk/release/NClientV4_*_arm64-v8a.apk \
+              app/build/outputs/apk/release/NClientV4_*_armeabi-v7a.apk \
+              app/build/outputs/apk/release/NClientV4_*_universal.apk \
+              --title "NClientV4 ${TAG_NAME}" \
+              --notes-file release_notes.md
+          fi

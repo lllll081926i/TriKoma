@@ -109,13 +109,33 @@ fun CommentScreen(
             try {
                 Global.getClient(context).newCall(Request.Builder().url(url).build()).execute().use { resp ->
                     val body = resp.body
-                    if (body != null) {
+                    if (resp.isSuccessful && body != null) {
                         JsonReader(InputStreamReader(body.byteStream())).use { reader ->
-                            if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                                reader.beginArray()
-                                while (reader.hasNext()) {
-                                    result.add(Comment(reader))
+                            when (reader.peek()) {
+                                JsonToken.BEGIN_ARRAY -> {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        result.add(Comment(reader))
+                                    }
+                                    reader.endArray()
                                 }
+                                JsonToken.BEGIN_OBJECT -> {
+                                    // 2026-05-21 新版 v2 分页结构: { "result": [...], "num_pages": N, "per_page": 50, "total": T }
+                                    reader.beginObject()
+                                    while (reader.hasNext()) {
+                                        if (reader.nextName() == "result" && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                            reader.beginArray()
+                                            while (reader.hasNext()) {
+                                                result.add(Comment(reader))
+                                            }
+                                            reader.endArray()
+                                        } else {
+                                            reader.skipValue()
+                                        }
+                                    }
+                                    reader.endObject()
+                                }
+                                else -> Unit
                             }
                         }
                     }

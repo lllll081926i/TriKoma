@@ -380,7 +380,9 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                             return
                         }
                         val body = resp.body?.string().orEmpty()
-                        val nowFav = body.contains("true")
+                        val nowFav = runCatching {
+                            org.json.JSONObject(body).optBoolean("favorited", !wasFav)
+                        }.getOrElse { !wasFav }
                         _uiState.update { it.copy(isOnlineFavorite = nowFav) }
                     }
                 }

@@ -25,6 +25,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -382,11 +383,22 @@ fun NClientTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
+        val recentsBgArgb = animatedScheme.background.toArgb()
         SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val activity = view.context as? Activity ?: return@SideEffect
+            val window = activity.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
+            window.decorView.setBackgroundColor(recentsBgArgb)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val desc = android.app.ActivityManager.TaskDescription.Builder()
+                    .setLabel(activity.getString(R.string.app_name))
+                    .setPrimaryColor(recentsBgArgb)
+                    .setBackgroundColor(recentsBgArgb)
+                    .build()
+                activity.setTaskDescription(desc)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
             }

@@ -680,10 +680,15 @@ fun SettingsScreen(
                                         defaultVal = true,
                                         onChanged = { enabled ->
                                             Global.initFromShared(context)
-                                            val window = (context as? android.app.Activity)?.window
-                                            if (window != null) {
-                                                if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                            val act = context as? android.app.Activity
+                                            if (act != null) {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    act.setRecentsScreenshotEnabled(!enabled)
+                                                    act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                                } else {
+                                                    if (enabled) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                                    else act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                                }
                                             }
                                             prefVersion++
                                         }

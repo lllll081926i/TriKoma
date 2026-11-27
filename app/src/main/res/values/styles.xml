@@ -5,7 +5,11 @@
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryVariant">@color/primaryColorVariant</item>
         <item name="colorAccent">@color/colorAccent</item>
-        <item name="android:windowSplashScreenBackground" tools:targetApi="31">#191113</item>
+        <item name="android:windowBackground">@color/app_window_bg</item>
+        <item name="android:colorBackground">@color/app_window_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/app_window_bg</item>
         <item name="navHeaderGradient">@drawable/side_nav_bar</item>
     </style>
 

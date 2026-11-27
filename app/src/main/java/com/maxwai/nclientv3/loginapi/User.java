@@ -56,10 +56,20 @@ public class User {
 
                 @Override
                 public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-                    JsonReader json = new JsonReader(response.body().charStream());
-                    User user = new User(json);
-                    Login.updateUser(user);
-                    if (createUser != null) createUser.onCreateUser(Login.getUser());
+                    try (response) {
+                        if (!response.isSuccessful() || response.body() == null) {
+                            if (createUser != null) createUser.onCreateUser(null);
+                            return;
+                        }
+                        try {
+                            JsonReader json = new JsonReader(response.body().charStream());
+                            User user = new User(json);
+                            Login.updateUser(user);
+                            if (createUser != null) createUser.onCreateUser(Login.getUser());
+                        } catch (Exception ignored) {
+                            if (createUser != null) createUser.onCreateUser(null);
+                        }
+                    }
                 }
             });
     }

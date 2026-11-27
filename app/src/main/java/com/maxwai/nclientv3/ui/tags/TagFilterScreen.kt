@@ -321,7 +321,12 @@ private fun TagFilterPage(
             }
             scope.launch(Dispatchers.IO) {
                 val url = "${Utility.getApiBaseUrl()}blacklist"
-                val json = "{\"tags\":[{\"id\":${tag.id},\"name\":\"${tag.name}\"}]}"
+                val alreadyBlacklisted = Login.isOnlineTags(tag)
+                val json = if (alreadyBlacklisted) {
+                    "{\"added\":[],\"removed\":[${tag.id}]}"
+                } else {
+                    "{\"added\":[${tag.id}],\"removed\":[]}"
+                }
                 val req = Request.Builder()
                     .url(url)
                     .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -329,7 +334,7 @@ private fun TagFilterPage(
                 try {
                     Global.getClient(context).newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) {
-                            if (Login.isOnlineTags(tag)) Login.removeOnlineTag(tag) else Login.addOnlineTag(tag)
+                            if (alreadyBlacklisted) Login.removeOnlineTag(tag) else Login.addOnlineTag(tag)
                             withContext(Dispatchers.Main) { onTagUpdated() }
                         } else {
                             withContext(Dispatchers.Main) {
