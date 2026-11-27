@@ -156,6 +156,7 @@ fun GalleryCard(
                 .fillMaxWidth()
                 .aspectRatio(0.72f)
                 .then(sharedCoverModifier)
+                .clip(MaterialTheme.shapes.large)
         ) {
             GlideAsyncImage(
                 model = thumbnailModel,
@@ -425,6 +426,7 @@ fun WaterfallGalleryCard(
                     .fillMaxWidth()
                     .aspectRatio(targetRatio)
                     .then(sharedCoverModifier)
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             ) {
                 GlideAsyncImage(
                     model = thumbnailModel,
@@ -627,8 +629,8 @@ fun RichListGalleryCard(
                 modifier = Modifier
                     .width(92.dp)
                     .aspectRatio(0.71f)
-                    .clip(MaterialTheme.shapes.medium)
                     .then(sharedCoverModifier)
+                    .clip(MaterialTheme.shapes.medium)
             ) {
                 GlideAsyncImage(
                     model = thumbnailModel,

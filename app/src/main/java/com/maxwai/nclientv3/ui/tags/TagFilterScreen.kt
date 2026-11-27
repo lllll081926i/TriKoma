@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
@@ -175,7 +177,8 @@ fun TagFilterScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
+                .imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             PrimaryScrollableTabRow(
                 selectedTabIndex = pagerState.currentPage,
@@ -195,6 +198,7 @@ fun TagFilterScreen(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 760.dp)
                     .padding(horizontal = MdSpacing.md, vertical = MdSpacing.sm),
                 placeholder = { Text(stringResource(R.string.search)) },
                 singleLine = true,
@@ -211,7 +215,9 @@ fun TagFilterScreen(
 
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp)
             ) { pageIndex ->
                 val tab = tabs[pageIndex]
                 TagFilterPage(

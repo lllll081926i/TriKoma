@@ -9,8 +9,18 @@ import androidx.activity.viewModels
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -22,11 +32,15 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +52,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
@@ -46,12 +61,16 @@ import androidx.compose.material3.DismissibleNavigationDrawer
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
@@ -91,6 +110,8 @@ import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.ui.browse.BrowseScreen
 import com.maxwai.nclientv3.ui.browse.BrowseViewModel
 import com.maxwai.nclientv3.ui.comments.CommentScreen
+import com.maxwai.nclientv3.ui.components.AppUpdateDialogHost
+import com.maxwai.nclientv3.ui.components.AppUpdateManager
 import com.maxwai.nclientv3.ui.components.FloatingIslandTabBar
 import com.maxwai.nclientv3.ui.components.IslandTabItem
 import com.maxwai.nclientv3.ui.components.LocalNClientSharedTransitionScope
@@ -137,8 +158,6 @@ class MainActivity : GeneralActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-
         if (savedInstanceState == null) {
             browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
             checkForUpdatesIfNeeded()
@@ -215,7 +234,7 @@ class MainActivity : GeneralActivity() {
 
     private fun checkForUpdatesIfNeeded() {
         if (Global.shouldCheckForUpdates(this)) {
-            VersionChecker(this, true)
+            AppUpdateManager.checkForUpdates(this, silent = true)
         }
     }
 }
@@ -247,10 +266,14 @@ private fun NClientAdaptiveApp(
     val navigator = remember(navState) { Navigator(navState) }
 
     val currentRoute = navState.currentStack.lastOrNull() ?: navState.topLevelRoute
+    val isTabletOrMedium = configuration.screenWidthDp >= 600
+    val isDesktopOrLargeTablet = configuration.screenWidthDp >= 1024
+    val useNavigationRail = isTabletOrMedium && !isDesktopOrLargeTablet && currentRoute !is NClientRoute.ReaderRoute
+
     val isCoreIslandRoute = currentRoute in topKeys
     var islandScrollVisible by remember { mutableStateOf(true) }
-    val showIslandBar = isCoreIslandRoute && islandScrollVisible
-    val islandReserveDp = if (isCoreIslandRoute) 80.dp else 0.dp
+    val showIslandBar = !isTabletOrMedium && isCoreIslandRoute && islandScrollVisible
+    val islandReserveDp = if (!isTabletOrMedium && isCoreIslandRoute) 80.dp else 0.dp
 
     var isTabSwitching by remember { mutableStateOf(false) }
 
@@ -263,7 +286,6 @@ private fun NClientAdaptiveApp(
         }
     }
 
-    val isDesktopOrLargeTablet = configuration.screenWidthDp >= 1024
     val drawerState = rememberDrawerState(
         initialValue = if (isDesktopOrLargeTablet) DrawerValue.Open else DrawerValue.Closed
     )
@@ -379,7 +401,7 @@ private fun NClientAdaptiveApp(
                 BrowseScreen(
                     viewModel = routeViewModel,
                     showBackButton = key.transferKey != null || navState.currentStack.size > 1,
-                    showDrawerButton = key.transferKey == null && navState.currentStack.size <= 1,
+                    showDrawerButton = !useNavigationRail && key.transferKey == null && navState.currentStack.size <= 1,
                     onOpenDrawer = toggleDrawer,
                     onBack = { navigator.goBack() },
                     onOpenSearch = { navigator.navigate(NClientRoute.SearchRoute) },
@@ -399,7 +421,7 @@ private fun NClientAdaptiveApp(
             ) {
                 FavoritesScreen(
                     showBackButton = false,
-                    showDrawerButton = true,
+                    showDrawerButton = !useNavigationRail,
                     onOpenDrawer = toggleDrawer,
                     onBack = { navigator.goBack() },
                     onOpenGallery = openGallery,
@@ -417,7 +439,7 @@ private fun NClientAdaptiveApp(
             ) {
                 DownloadsScreen(
                     showBackButton = false,
-                    showDrawerButton = true,
+                    showDrawerButton = !useNavigationRail,
                     onOpenDrawer = toggleDrawer,
                     onBack = { navigator.goBack() },
                     onOpenLocalGallery = { local ->
@@ -656,9 +678,37 @@ private fun NClientAdaptiveApp(
         }
     }
 
+    var isWindowBlurred by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (Global.hideMultitask()) isWindowBlurred = true
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isWindowBlurred = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val drawerSheetContent: @Composable () -> Unit = {
         HomeDrawerContent(
             currentRoute = currentRoute,
+            showTopTabs = isDesktopOrLargeTablet,
+            selectedIslandIndex = selectedIslandIndex,
+            islandItems = islandItems,
+            onSelectIsland = { idx ->
+                val target = ISLAND_ROUTES[idx]
+                if (navState.topLevelRoute != target) {
+                    isTabSwitching = true
+                    navigator.navigate(target)
+                }
+            },
             onNavigate = navigateFromDrawer
         )
     }
@@ -669,70 +719,150 @@ private fun NClientAdaptiveApp(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            SharedTransitionLayout {
-                CompositionLocalProvider(LocalNClientSharedTransitionScope provides this) {
-                    NavDisplay(
-                        entries = entries,
-                        onBack = {
-                            if (currentRoute in topKeys) isTabSwitching = true
-                            navigator.goBack()
-                        },
-                        sceneStrategies = listOf(sceneStrategy),
-                        transitionSpec = {
-                            if (isTabSwitching) {
-                                (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
-                                    scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                    fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
-                            } else {
-                                (slideInHorizontally(NClientMotion.snappySpring()) { it / 7 } +
-                                    fadeIn(NClientMotion.enterTween())) togetherWith
-                                    (slideOutHorizontally(NClientMotion.snappySpring()) { -it / 14 } +
-                                        fadeOut(NClientMotion.exitTween()))
+            Row(modifier = Modifier.fillMaxSize()) {
+                // 平板竖屏 / 中等横屏（600dp ~ 1023dp）：MD3 侧边 NavigationRail 替代底部悬浮岛
+                AnimatedVisibility(
+                    visible = useNavigationRail,
+                    enter = slideInHorizontally(NClientMotion.snappySpring()) { -it } + fadeIn(NClientMotion.quickTween()),
+                    exit = slideOutHorizontally(NClientMotion.snappySpring()) { -it } + fadeOut(NClientMotion.quickTween())
+                ) {
+                    Row(modifier = Modifier.fillMaxHeight()) {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            header = {
+                                IconButton(
+                                    onClick = toggleDrawer,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Menu,
+                                        contentDescription = stringResource(R.string.navigation_drawer_open)
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                        ) {
+                            Spacer(Modifier.height(MdSpacing.sm))
+                            islandItems.forEachIndexed { idx, tab ->
+                                val selected = isCoreIslandRoute && selectedIslandIndex == idx
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = {
+                                        val target = ISLAND_ROUTES[idx]
+                                        if (navState.topLevelRoute != target || !isCoreIslandRoute) {
+                                            isTabSwitching = true
+                                            navigator.navigate(target)
+                                        }
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                    label = { Text(tab.label, maxLines = 1) }
+                                )
                             }
-                        },
-                        popTransitionSpec = {
-                            if (isTabSwitching) {
-                                (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
-                                    scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                    fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
-                            } else {
-                                (slideInHorizontally(NClientMotion.snappySpring()) { -it / 12 } +
-                                    fadeIn(NClientMotion.enterTween())) togetherWith
-                                    (slideOutHorizontally(NClientMotion.snappySpring()) { it / 6 } +
-                                        fadeOut(NClientMotion.exitTween()))
-                            }
-                        },
-                        predictivePopTransitionSpec = {
-                            if (isTabSwitching) {
-                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
-                            } else {
-                                (fadeIn(NClientMotion.enterTween()) +
-                                    scaleIn(initialScale = 0.95f, animationSpec = NClientMotion.snappySpring())) togetherWith
-                                    (slideOutHorizontally(NClientMotion.snappySpring()) { it / 5 } +
-                                        fadeOut(NClientMotion.exitTween()))
-                            }
+                            Spacer(Modifier.weight(1f))
+                            NavigationRailItem(
+                                selected = currentRoute == NClientRoute.SearchRoute,
+                                onClick = { navigator.navigate(NClientRoute.SearchRoute) },
+                                icon = { Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.search)) },
+                                label = { Text(stringResource(R.string.search), maxLines = 1) }
+                            )
+                            NavigationRailItem(
+                                selected = currentRoute == NClientRoute.SettingsRoute || currentRoute is NClientRoute.SettingsSubRoute,
+                                onClick = { navigator.navigate(NClientRoute.SettingsRoute) },
+                                icon = { Icon(Icons.Rounded.Settings, contentDescription = stringResource(R.string.settings)) },
+                                label = { Text(stringResource(R.string.settings), maxLines = 1) }
+                            )
+                            Spacer(Modifier.height(MdSpacing.sm))
                         }
+                        VerticalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    SharedTransitionLayout {
+                        CompositionLocalProvider(LocalNClientSharedTransitionScope provides this) {
+                            NavDisplay(
+                                entries = entries,
+                                onBack = {
+                                    if (currentRoute in topKeys) isTabSwitching = true
+                                    navigator.goBack()
+                                },
+                                sceneStrategies = listOf(sceneStrategy),
+                                transitionSpec = {
+                                    if (isTabSwitching) {
+                                        (fadeIn(tween(210, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                            fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
+                                    } else {
+                                        (fadeIn(tween(240, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            slideInHorizontally(tween(300, easing = NClientMotion.EmphasizedDecelerate)) { it / 14 }) togetherWith
+                                            (fadeOut(tween(170, easing = NClientMotion.EmphasizedAccelerate)) +
+                                                slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { -it / 22 })
+                                    }
+                                },
+                                popTransitionSpec = {
+                                    if (isTabSwitching) {
+                                        (fadeIn(tween(210, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                            fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
+                                    } else {
+                                        (fadeIn(tween(240, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            slideInHorizontally(tween(300, easing = NClientMotion.EmphasizedDecelerate)) { -it / 18 }) togetherWith
+                                            (fadeOut(tween(170, easing = NClientMotion.EmphasizedAccelerate)) +
+                                                slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { it / 12 })
+                                    }
+                                },
+                                predictivePopTransitionSpec = {
+                                    if (isTabSwitching) {
+                                        fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                    } else {
+                                        (fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            scaleIn(initialScale = 0.96f, animationSpec = tween(240, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { it / 8 } +
+                                                fadeOut(tween(160, easing = NClientMotion.EmphasizedAccelerate)))
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // 手机端：底部悬浮岛导航栏（平板端由左侧 NavigationRail / Drawer 承接，不遮挡大屏内容）
+                    FloatingIslandTabBar(
+                        items = islandItems,
+                        selectedIndex = selectedIslandIndex,
+                        visible = showIslandBar,
+                        onSelect = { idx ->
+                            val target = ISLAND_ROUTES[idx]
+                            if (navState.topLevelRoute != target) {
+                                isTabSwitching = true
+                                navigator.navigate(target)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = MdSpacing.sm)
                     )
                 }
             }
 
-            // Centered Floating Island Tab Bar (icon on top, concise 2-char label below)
-            FloatingIslandTabBar(
-                items = islandItems,
-                selectedIndex = selectedIslandIndex,
-                visible = showIslandBar,
-                onSelect = { idx ->
-                    val target = ISLAND_ROUTES[idx]
-                    if (navState.topLevelRoute != target) {
-                        isTabSwitching = true
-                        navigator.navigate(target)
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = MdSpacing.sm)
-            )
+            // 全局 MD3 应用更新弹窗宿主
+            AppUpdateDialogHost()
+
+            // 美化版后台隐私保护屏保（切换多任务或暂离前台时平滑浮现，替代纯黑生硬遮挡）
+            AnimatedVisibility(
+                visible = isWindowBlurred && Global.hideMultitask(),
+                enter = fadeIn(NClientMotion.quickTween()),
+                exit = fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                PrivacyShieldOverlay()
+            }
         }
     }
 
@@ -771,6 +901,10 @@ private fun NClientAdaptiveApp(
 @Composable
 private fun HomeDrawerContent(
     currentRoute: NavKey,
+    showTopTabs: Boolean = false,
+    selectedIslandIndex: Int = 0,
+    islandItems: List<IslandTabItem> = emptyList(),
+    onSelectIsland: (Int) -> Unit = {},
     onNavigate: (NClientRoute) -> Unit
 ) {
     val bmCount by produceState(initialValue = 0, currentRoute) {
@@ -783,9 +917,8 @@ private fun HomeDrawerContent(
             .verticalScroll(rememberScrollState())
             .padding(vertical = MdSpacing.md)
     ) {
-        // Plain-text clean title without box, icon, "DEBUG" suffix, or theme button
         Text(
-            text = "NClientV3",
+            text = "NClientV4",
             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -794,6 +927,20 @@ private fun HomeDrawerContent(
         )
 
         Spacer(Modifier.height(MdSpacing.xs))
+
+        // 大屏横屏（>=1024dp）永久侧栏直接承载核心三大主频道，一站式切换
+        if (showTopTabs && islandItems.isNotEmpty()) {
+            islandItems.forEachIndexed { idx, item ->
+                NavigationDrawerItem(
+                    icon = { Icon(item.icon, contentDescription = null) },
+                    label = { Text(item.label, maxLines = 1) },
+                    selected = currentRoute in ISLAND_ROUTES && selectedIslandIndex == idx,
+                    onClick = { onSelectIsland(idx) },
+                    modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(horizontal = MdSpacing.md, vertical = MdSpacing.xs))
+        }
 
         NavigationDrawerItem(
             icon = { Icon(Icons.Rounded.Shuffle, contentDescription = null) },
@@ -841,5 +988,65 @@ private fun HomeDrawerContent(
             onClick = { onNavigate(NClientRoute.SettingsRoute) },
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
         )
+    }
+}
+
+@Composable
+private fun PrivacyShieldOverlay() {
+    val bgBrush = Brush.verticalGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.surfaceContainerLowest,
+            MaterialTheme.colorScheme.background,
+            MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+            modifier = Modifier.padding(MdSpacing.xl)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 36.dp, vertical = 32.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(MdSpacing.md))
+                Text(
+                    text = "NClientV4",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.privacy_shield_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

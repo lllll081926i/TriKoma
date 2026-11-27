@@ -64,7 +64,7 @@
     <string name="full_circle" translatable="false">◉</string>
     <string name="key_mobile_usage" translatable="false">mobile_usage</string>
     <string name="key_wifi_usage" translatable="false">wifi_usage</string>
-    <string name="app_version_format" formatted="true" translatable="false">NClientV3 %s</string>
+    <string name="app_version_format" formatted="true" translatable="false">NClientV4 %s</string>
     <string name="hashtag" translatable="false">#</string>
     <string name="page_format" formatted="true" translatable="false">%d/%d</string>
     <string name="percentage_format" formatted="true" translatable="false">%d%%</string>
@@ -111,11 +111,11 @@
     <string name="setting_api_key_summary_missing">Create an API key on the website account settings page, then paste it into the app.</string>
     <string name="setting_api_key_summary_valid">Saved and validated. Open this entry if you want to replace or remove it.</string>
     <string name="setting_api_key_summary_invalid">A saved API key exists, but it is no longer valid. Open this entry to replace or remove it.</string>
-    <string name="login_api_key_intro_title">Use an API key</string>
-    <string name="login_api_key_intro_message">The nhentai site now uses API keys for app access. To log in, open the account settings page in your browser, create an API key there, then come back and paste the key value here.</string>
-    <string name="login_open_api_key_page">Open API key page</string>
-    <string name="login_api_key_input_title">Paste your API key</string>
-    <string name="login_api_key_input_message">The key is validated against the v2 API before it is saved.</string>
+    <string name="login_api_key_intro_title">API Key Login</string>
+    <string name="login_api_key_intro_message">Generate an API key in account settings, then paste it below.</string>
+    <string name="login_open_api_key_page">Get API Key</string>
+    <string name="login_api_key_input_title">API Key</string>
+    <string name="login_api_key_input_message">Verified online before saving.</string>
     <string name="login_api_key_hint">API key</string>
     <string name="login_validate_and_save">Validate and save</string>
     <string name="login_api_key_saved">API key saved</string>
@@ -417,8 +417,10 @@
     <string name="send_image_error">Error creating Image to send</string>
     <string name="unlock">Unlock</string>
     <string name="auth_error">Authentication error</string>
-    <string name="auth_title">Biometric login for NClient</string>
-    <string name="auth_subtitle">Log in using your biometric credential</string>
+    <string name="auth_title">NClientV4</string>
+    <string name="auth_subtitle">Verify identity to continue</string>
+    <string name="privacy_shield_title">Privacy Protection Active</string>
+    <string name="privacy_shield_subtitle">Content hidden while switching apps</string>
 
     <string name="nav_discover">Discover</string>
     <string name="explore">Explore</string>
@@ -426,7 +428,7 @@
     <string name="dynamic_color_summary">Adapt app colors to your system wallpaper (Android 12+)</string>
     <string name="theme_black">AMOLED Black</string>
     <string name="notification_permission_title">Notification permission needed</string>
-    <string name="notification_permission_rationale">Notifications let NClientV3 show live download progress and completed exports.</string>
+    <string name="notification_permission_rationale">Notifications let NClientV4 show live download progress and completed exports.</string>
     <string name="open_app_settings">App settings</string>
     <string name="selected_count_format">%d selected</string>
     <string name="select_all">Select all</string>
@@ -486,4 +488,22 @@
     <string name="reader_mode_ltr">LTR</string>
     <string name="reader_mode_rtl">RTL</string>
     <string name="reader_mode_vertical">Scroll</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_changelog_label">What\'s new</string>
+    <string name="update_version_transition">v%1$s → %2$s</string>
+    <string name="update_open_release_page">Open Release</string>
+    <string name="update_download_install">Download &amp; Install</string>
+    <string name="update_later">Later</string>
+    <string name="update_retry_download">Retry download</string>
+    <string name="update_no_notes">No release notes provided.</string>
+    <string name="sort_by_added_time">Added time</string>
+    <string name="sort_by_upload_date">Upload date</string>
+    <string name="sort_by_favorites_count">Favorites count</string>
+    <string name="sort_by_gallery_id">Gallery ID</string>
+    <string name="sort_by_reading_progress">Reading progress</string>
+    <string name="sort_by_language">Language</string>
+    <string name="sort_by_folder_size">Folder size</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="sort_descending">Descending</string>
 </resources>

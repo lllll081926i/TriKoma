@@ -75,6 +75,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -131,6 +134,7 @@ import com.maxwai.nclientv3.ui.components.TrackScrollDirection
 import com.maxwai.nclientv3.ui.components.WithTooltip
 import com.maxwai.nclientv3.ui.components.computeAdaptiveColumns
 import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
+import com.maxwai.nclientv3.ui.components.sharedGalleryCover
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
@@ -171,9 +175,12 @@ fun DownloadsScreen(
 
     val localGalleries = remember { mutableStateListOf<LocalGallery>() }
     val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
+    val folderSizes = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
+    val resumePages = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val activeDownloaders = remember { mutableStateListOf<GalleryDownloaderV2>() }
     var isScanning by remember { mutableStateOf(false) }
     var sortType by remember { mutableStateOf(Global.getLocalSortType()) }
+    var randomSeed by remember { mutableIntStateOf(0) }
     var downloadTick by remember { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
@@ -214,31 +221,48 @@ fun DownloadsScreen(
         onDispose { DownloadQueue.removeObserver(observer) }
     }
 
-    // Scan folder on IO dispatcher 并同步预加载状态色，避免滚动卡片时主线程查库
+    // Scan folder on IO dispatcher 并同步预加载状态色、目录占用与阅读进度，避免滚动卡片时主线程查库或 I/O
     LaunchedEffect(currentFolder, reloadNonce) {
         isScanning = true
-        val (scanned, colors) = withContext(Dispatchers.IO) {
+        val scanResult = withContext(Dispatchers.IO) {
             Global.initStorage(context)
             val targetDir = currentFolder ?: Global.DOWNLOADFOLDER
             val result = ArrayList<LocalGallery>()
             val colorMap = HashMap<Int, Int>()
+            val sizeMap = HashMap<String, Long>()
+            val resumeMap = HashMap<Int, Int>()
             targetDir?.listFiles()?.forEach { file ->
                 if (file.isDirectory) {
                     val lg = LocalGallery(file)
                     if (lg.isValid) {
                         result.add(lg)
+                        sizeMap[file.absolutePath] = file.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
                         if (lg.id > 0) {
                             colorMap[lg.id] = Queries.StatusMangaTable.getStatus(lg.id).color
+                            resumeMap[lg.id] = Queries.ResumeTable.pageFromId(lg.id)
                         }
                     }
                 }
             }
-            result to colorMap
+            listOf(result, colorMap, sizeMap, resumeMap)
         }
+        @Suppress("UNCHECKED_CAST")
+        val scanned = scanResult[0] as List<LocalGallery>
+        @Suppress("UNCHECKED_CAST")
+        val colors = scanResult[1] as Map<Int, Int>
+        @Suppress("UNCHECKED_CAST")
+        val sizes = scanResult[2] as Map<String, Long>
+        @Suppress("UNCHECKED_CAST")
+        val resumes = scanResult[3] as Map<Int, Int>
+
         localGalleries.clear()
         localGalleries.addAll(scanned)
         statusColors.clear()
         statusColors.putAll(colors)
+        folderSizes.clear()
+        folderSizes.putAll(sizes)
+        resumePages.clear()
+        resumePages.putAll(resumes)
         activeDownloaders.clear()
         activeDownloaders.addAll(DownloadQueue.getDownloaders().toList())
         isScanning = false
@@ -250,7 +274,7 @@ fun DownloadsScreen(
         activeDownloaders.addAll(DownloadQueue.getDownloaders().toList())
     }
 
-    val sortedFilteredGalleries by remember(localGalleries.size, searchQuery, sortType, reloadNonce) {
+    val sortedFilteredGalleries by remember(localGalleries.size, searchQuery, sortType, randomSeed, reloadNonce) {
         derivedStateOf {
             val q = searchQuery.trim().lowercase(Locale.US)
             val filtered = if (q.isEmpty()) localGalleries.toList() else {
@@ -261,15 +285,21 @@ fun DownloadsScreen(
                 LocalSortType.Type.PAGE_COUNT -> compareBy { it.pageCount }
                 LocalSortType.Type.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
                 LocalSortType.Type.ARTIST -> compareBy(String.CASE_INSENSITIVE_ORDER) {
-                    it.galleryData?.tags?.retrieveForType(TagType.ARTIST)?.firstOrNull()?.name ?: ""
+                    it.galleryData?.tags?.retrieveForType(TagType.ARTIST)?.firstOrNull()?.name ?: "\uFFFF"
                 }
                 LocalSortType.Type.GROUP -> compareBy(String.CASE_INSENSITIVE_ORDER) {
-                    it.galleryData?.tags?.retrieveForType(TagType.GROUP)?.firstOrNull()?.name ?: ""
+                    it.galleryData?.tags?.retrieveForType(TagType.GROUP)?.firstOrNull()?.name ?: "\uFFFF"
                 }
-                LocalSortType.Type.RANDOM -> compareBy { it.directory.hashCode() xor sortType.hashCode() }
+                LocalSortType.Type.ID -> compareBy { it.id }
+                LocalSortType.Type.FOLDER_SIZE -> compareBy { folderSizes[it.directory.absolutePath] ?: 0L }
+                LocalSortType.Type.READING_PROGRESS -> compareBy<LocalGallery> { lg ->
+                    val p = resumePages[lg.id] ?: -1
+                    if (p <= 0 || lg.pageCount <= 0) -1f else p.toFloat() / lg.pageCount.toFloat()
+                }.thenBy { resumePages[it.id] ?: -1 }
+                LocalSortType.Type.RANDOM -> compareBy { (it.directory.hashCode() * 2654435761L) xor randomSeed.toLong() }
             }
             val sorted = filtered.sortedWith(comparator)
-            if (sortType.descending) sorted.reversed() else sorted
+            if (sortType.descending && sortType.type != LocalSortType.Type.RANDOM) sorted.reversed() else sorted
         }
     }
 
@@ -622,8 +652,12 @@ fun DownloadsScreen(
             currentSort = sortType,
             onSelect = { newSort ->
                 sortType = newSort
+                if (newSort.type == LocalSortType.Type.RANDOM) {
+                    randomSeed = (System.nanoTime() and 0x7FFFFFFF).toInt()
+                }
                 Global.setLocalSortType(context, newSort)
                 showSortSheet = false
+                scope.launch { gridState.animateScrollToItem(0) }
             },
             onDismiss = { showSortSheet = false }
         )
@@ -829,6 +863,14 @@ private fun LocalGalleryGridCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.72f)
+                        .then(
+                            if (gallery.id > 0) {
+                                Modifier.sharedGalleryCover(
+                                    galleryId = gallery.id,
+                                    clipShape = MaterialTheme.shapes.large
+                                )
+                            } else Modifier
+                        )
                         .clip(MaterialTheme.shapes.large)
                 ) {
                     GlideAsyncImage(
@@ -899,76 +941,113 @@ private fun LocalSortSheet(
     onSelect: (LocalSortType) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
     var descending by remember { mutableStateOf(currentSort.descending) }
     var selectedType by remember { mutableStateOf(currentSort.type) }
 
     val labels = mapOf(
-        LocalSortType.Type.TITLE to stringResource(R.string.sort_by_title),
         LocalSortType.Type.DATE to stringResource(R.string.download_date),
+        LocalSortType.Type.TITLE to stringResource(R.string.sort_by_title),
         LocalSortType.Type.PAGE_COUNT to stringResource(R.string.page_count),
+        LocalSortType.Type.FOLDER_SIZE to stringResource(R.string.sort_by_folder_size),
+        LocalSortType.Type.READING_PROGRESS to stringResource(R.string.sort_by_reading_progress),
         LocalSortType.Type.ARTIST to stringResource(R.string.artist),
         LocalSortType.Type.GROUP to stringResource(R.string.group),
+        LocalSortType.Type.ID to stringResource(R.string.sort_by_gallery_id),
         LocalSortType.Type.RANDOM to stringResource(R.string.random)
+    )
+    val orderedTypes = listOf(
+        LocalSortType.Type.DATE,
+        LocalSortType.Type.TITLE,
+        LocalSortType.Type.PAGE_COUNT,
+        LocalSortType.Type.FOLDER_SIZE,
+        LocalSortType.Type.READING_PROGRESS,
+        LocalSortType.Type.ARTIST,
+        LocalSortType.Type.GROUP,
+        LocalSortType.Type.ID,
+        LocalSortType.Type.RANDOM
     )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = MdSpacing.md)
                 .padding(bottom = MdSpacing.xl),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
         ) {
             Text(
                 text = stringResource(R.string.sort_select_type),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.padding(horizontal = MdSpacing.sm, vertical = MdSpacing.xs)
             )
-            Surface(
-                onClick = { descending = !descending },
-                shape = MaterialTheme.shapes.large,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = MdSpacing.md, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(stringResource(R.string.descending_order), style = MaterialTheme.typography.bodyLarge)
-                    Checkbox(checked = descending, onCheckedChange = { descending = it })
-                }
-            }
-            LocalSortType.Type.entries.forEach { t ->
-                val selected = selectedType == t
-                Surface(
-                    onClick = { selectedType = t },
-                    shape = MaterialTheme.shapes.large,
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = MdSpacing.md, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            if (selectedType != LocalSortType.Type.RANDOM) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = descending,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            descending = true
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                     ) {
-                        RadioButton(selected = selected, onClick = null)
-                        Spacer(Modifier.width(MdSpacing.xs))
-                        Text(
-                            text = labels[t] ?: t.name,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        )
+                        Text(stringResource(R.string.sort_descending))
+                    }
+                    SegmentedButton(
+                        selected = !descending,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            descending = false
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                    ) {
+                        Text(stringResource(R.string.sort_ascending))
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(MdSpacing.xs))
+            androidx.compose.foundation.lazy.LazyColumn(
+                modifier = Modifier.height(340.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(orderedTypes.size, key = { orderedTypes[it].name }) { idx ->
+                    val t = orderedTypes[idx]
+                    val selected = selectedType == t
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        label = "localSortBg"
+                    )
+                    Surface(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedType = t
+                        },
+                        shape = MaterialTheme.shapes.large,
+                        color = bg
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MdSpacing.md, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Spacer(Modifier.width(MdSpacing.xs))
+                            Text(
+                                text = labels[t] ?: t.name,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
             Button(
                 onClick = { onSelect(LocalSortType(selectedType, descending)) },
                 modifier = Modifier.fillMaxWidth(),

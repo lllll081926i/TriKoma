@@ -72,7 +72,7 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             versionNameSuffix = "-release"
-            resValue("string", "app_name", "NClientV3")
+            resValue("string", "app_name", "NClientV4")
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -82,7 +82,7 @@ android {
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            resValue("string", "app_name", "NClientV3 Debug")
+            resValue("string", "app_name", "NClientV4 Debug")
         }
         create("RelWithDebInfo") {
             initWith(buildTypes["release"])
@@ -251,7 +251,7 @@ abstract class CreateRenamedApk : DefaultTask() {
                 .firstOrNull { it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI }
                 ?.identifier
             val abiTag = abiFilter ?: "universal"
-            val newName = "NClientV3_${versionName.get()}_${abiTag}${suffix.get()}.apk"
+            val newName = "NClientV4_${versionName.get()}_${abiTag}${suffix.get()}.apk"
             val newFile = apkFolder.asFile.get().resolve(newName)
             val srcFile = File(element.outputFile)
             if (srcFile.exists() && srcFile != newFile) {

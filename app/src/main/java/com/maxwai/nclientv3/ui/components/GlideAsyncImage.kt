@@ -7,7 +7,15 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Animatable as ComposeAnimatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,13 +69,17 @@ import java.io.File
  * never relayout repeatedly when scrolling back or switching layout modes.
  */
 object CoverAspectRatioCache {
-    private val cache = LruCache<String, Float>(600)
+    private val cache = LruCache<String, Float>(400)
 
     fun get(model: Any?): Float? = model?.toString()?.let { cache.get(it) }
 
     fun put(model: Any?, ratio: Float) {
         val key = model?.toString() ?: return
         cache.put(key, ratio)
+    }
+
+    fun clear() {
+        cache.evictAll()
     }
 }
 
@@ -83,8 +95,8 @@ private sealed interface GlideLoadState {
 
 /**
  * Memory-safe, zero-jank Compose image component backed by Glide 5 + OkHttp3.
- * Uses unified bitmap sizing (540px default) so Waterfall / Grid / Detail share L1 memory cache hits,
- * skips fade-in for memory-cache hits while smoothly crossfading network/disk loads,
+ * Uses unified bitmap sizing (480px default) + RGB_565 decoding so Waterfall / Grid / Detail share L1 memory cache hits
+ * with ~50% lower RAM footprint, skips fade-in for memory-cache hits while smoothly crossfading network/disk loads,
  * supports tap-to-retry on failures, and clears Glide targets immediately on disposal.
  */
 @Composable
@@ -94,7 +106,7 @@ fun GlideAsyncImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     rotationDegrees: Int = 0,
-    maxSizePx: Int = 540,
+    maxSizePx: Int = 480,
     respectDataPolicy: Boolean = true,
     priority: Priority = Priority.NORMAL,
     allowErrorRetry: Boolean = false,
@@ -209,6 +221,10 @@ fun GlideAsyncImage(
         builder.into(target)
 
         onDispose {
+            val prev = state as? GlideLoadState.Success
+            if (prev?.drawable is GifDrawable) {
+                prev.drawable.stop()
+            }
             state = GlideLoadState.Loading
             try {
                 requestManager.clear(target)
@@ -305,7 +321,31 @@ fun GlideAsyncImage(
 
 @Composable
 fun ShimmerPlaceholder(modifier: Modifier = Modifier) {
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
+    val transition = rememberInfiniteTransition(label = "placeholderSweep")
+    val progress by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "placeholderOffset"
+    )
     Box(
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        modifier = modifier.drawWithCache {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            onDrawBehind {
+                val startX = w * progress
+                val brush = Brush.linearGradient(
+                    colors = listOf(baseColor, highlightColor, baseColor),
+                    start = Offset(startX - w * 0.45f, 0f),
+                    end = Offset(startX + w * 0.45f, h * 0.65f)
+                )
+                drawRect(brush = brush)
+            }
+        }
     )
 }

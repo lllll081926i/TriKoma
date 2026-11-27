@@ -3,6 +3,7 @@ package com.maxwai.nclientv3.ui.components
 import android.app.Activity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.animateColorAsState
@@ -86,8 +87,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -111,19 +114,33 @@ import kotlin.math.abs
 @OptIn(ExperimentalSharedTransitionApi::class)
 val LocalNClientSharedTransitionScope = compositionLocalOf<SharedTransitionScope?> { null }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
+private val CoverSharedBoundsTransform = BoundsTransform { _, _ ->
+    tween(
+        durationMillis = 360,
+        easing = NClientMotion.EmphasizedEasing
+    )
+}
+
 /**
- * Attaches a Navigation 3 shared-element transition to gallery covers when rendered inside
- * [LocalNClientSharedTransitionScope] (one-shot Home -> Detail -> Reader hero continuity).
+ * 为漫画封面挂载 Navigation 3 共享元素过渡：
+ * 1. 使用 `clipInOverlayDuringTransition` 在 overlay 飞行阶段持续保持圆角裁切，彻底杜绝返回时圆角变方形闪烁；
+ * 2. 统一采用 `CoverSharedBoundsTransform`（Emphasized 曲线）让封面缩放位移顺滑连贯。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun Modifier.sharedGalleryCover(galleryId: Int): Modifier {
+fun Modifier.sharedGalleryCover(
+    galleryId: Int,
+    clipShape: Shape = RoundedCornerShape(12.dp)
+): Modifier {
     val sharedScope = LocalNClientSharedTransitionScope.current ?: return this
     val animScope = LocalNavAnimatedContentScope.current
     return with(sharedScope) {
         this@sharedGalleryCover.sharedElement(
             sharedContentState = rememberSharedContentState(key = "cover_$galleryId"),
-            animatedVisibilityScope = animScope
+            animatedVisibilityScope = animScope,
+            boundsTransform = CoverSharedBoundsTransform,
+            clipInOverlayDuringTransition = OverlayClip(clipShape)
         )
     }
 }
@@ -393,43 +410,165 @@ fun LazyGridState.isScrollingUp(): Boolean {
 }
 
 /**
- * Animated MD3 Shimmer skeleton grid sharing a single pulse ticker across all placeholder cells.
+ * 全局共享单 Ticker 的斜向微光骨架屏占位（支持瀑布流、网格与详情列表三种形态），
+ * 全屏仅维护一个 InfiniteTransition 驱动 GPU Brush 绘制，既灵动顺滑又不增加重组负担。
  */
 @Composable
 fun GallerySkeletonGrid(
     columns: Int,
     contentPadding: PaddingValues,
+    isListMode: Boolean = false,
+    isStaggered: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val base = MaterialTheme.colorScheme.surfaceContainerHigh
-    val pulse = rememberInfiniteTransition(label = "skeletonPulse")
-    val shimmerAlpha by pulse.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.92f,
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
+    val transition = rememberInfiniteTransition(label = "skeletonSweep")
+    val progress by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "skeletonAlpha"
+        label = "skeletonSweepOffset"
     )
 
+    val shimmerModifier = Modifier.drawWithCache {
+        val w = size.width.coerceAtLeast(1f)
+        val h = size.height.coerceAtLeast(1f)
+        onDrawBehind {
+            val startX = w * progress
+            val brush = Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(startX - w * 0.45f, 0f),
+                end = Offset(startX + w * 0.45f, h * 0.65f)
+            )
+            drawRect(brush = brush)
+        }
+    }
+
     LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
+        columns = GridCells.Fixed(columns.coerceAtLeast(1)),
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
         verticalArrangement = Arrangement.spacedBy(MdSpacing.xs),
         userScrollEnabled = false,
         modifier = modifier.fillMaxSize()
     ) {
-        items(columns * 3) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.72f)
-                    .clip(MaterialTheme.shapes.large)
-                    .graphicsLayer { alpha = shimmerAlpha }
-                    .background(base)
-            )
+        items(if (isListMode) 8 else columns * 4) { idx ->
+            if (isListMode) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(MdSpacing.sm),
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(92.dp)
+                                .aspectRatio(0.71f)
+                                .clip(MaterialTheme.shapes.medium)
+                                .then(shimmerModifier)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.35f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.92f)
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.68f)
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                repeat(3) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(52.dp)
+                                            .height(18.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .then(shimmerModifier)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isStaggered) {
+                val ratio = when (idx % 4) {
+                    0 -> 0.68f
+                    1 -> 0.78f
+                    2 -> 0.72f
+                    else -> 0.64f
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(ratio)
+                                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                                .then(shimmerModifier)
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MdSpacing.sm, vertical = MdSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.85f)
+                                    .height(12.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.55f)
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .then(shimmerModifier)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(0.72f)
+                        .clip(MaterialTheme.shapes.large)
+                        .then(shimmerModifier)
+                )
+            }
         }
     }
 }
@@ -697,7 +836,7 @@ fun rememberFoldingFeature(): FoldingFeature? {
 }
 
 /**
- * Computes responsive grid column counts while respecting user column preferences on phones/landscape.
+ * Computes responsive grid column counts across phone portrait/landscape and tablet portrait/landscape widths.
  */
 fun computeAdaptiveColumns(
     windowWidthDp: Int,
@@ -709,7 +848,8 @@ fun computeAdaptiveColumns(
     val safeLand = landscapePref.coerceIn(2, 6)
     return when {
         windowWidthDp >= 1200 -> maxOf(5, safeLand)
-        windowWidthDp >= 840 -> maxOf(4, safeLand)
+        windowWidthDp >= 960 -> maxOf(4, safeLand)
+        windowWidthDp >= 720 -> if (isLandscape) maxOf(4, safeLand) else maxOf(3, safePort)
         windowWidthDp >= 600 -> maxOf(3, if (isLandscape) safeLand else safePort)
         isLandscape -> safeLand
         else -> safePort

@@ -32,8 +32,8 @@ import okhttp3.Request;
 import okhttp3.Response;
 
 public class VersionChecker {
-    private static final String RELEASE_API_URL = "https://api.github.com/repos/maxwai/NClientV3/releases";
-    private static final String LATEST_RELEASE_URL = "https://github.com/maxwai/NClientV3/releases/latest";
+    private static final String RELEASE_API_URL = "https://api.github.com/repos/lllll081926i/NClientV4/releases";
+    private static final String LATEST_RELEASE_URL = "https://github.com/lllll081926i/NClientV4/releases/latest";
     private static String latest = null;
     private final AppCompatActivity context;
     private String downloadUrl;
@@ -164,7 +164,8 @@ public class VersionChecker {
         if (finalBody == null) return;
         finalBody = finalBody
             .replace("\r\n", "\n")//Remove ugly newline
-            .replace("NClientV3 " + latestVersion, "")//remove version header
+            .replace("NClientV4 " + latestVersion, "")//remove version header
+            .replace("NClientV3 " + latestVersion, "")//remove legacy version header
             .replaceAll("(\\s*\n\\s*)+", "\n")//remove multiple newline
             .replaceAll("\\(.*\\)", "").trim();//remove things between ()
         LogUtility.d("Evaluated: " + finalBody);
@@ -189,7 +190,7 @@ public class VersionChecker {
     }
 
     private void downloadVersion(String latestVersion) {
-        final File f = new File(Global.UPDATEFOLDER, "NClientV3_" + latestVersion + ".apk");
+        final File f = new File(Global.UPDATEFOLDER, "NClientV4_" + latestVersion + ".apk");
         if (f.exists()) {
             if (context.getSharedPreferences("Settings", 0).getBoolean("downloaded", false)) {
                 installApp(f);

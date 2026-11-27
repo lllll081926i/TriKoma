@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -216,8 +217,15 @@ fun ApiKeyScreen(
                 .padding(innerPadding)
                 .imePadding()
                 .padding(horizontal = MdSpacing.md),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp),
+                verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+            ) {
             if (isValidating) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -317,15 +325,22 @@ fun ApiKeyScreen(
                                     .padding(MdSpacing.md),
                                 verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.login_api_key_input_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                                Text(
-                                    text = stringResource(R.string.login_api_key_input_message),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.login_api_key_input_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.login_api_key_input_message),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                                 OutlinedTextField(
                                     value = apiKeyInput,
                                     onValueChange = { apiKeyInput = it },
@@ -361,7 +376,7 @@ fun ApiKeyScreen(
                                         shape = RoundedCornerShape(50),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(stringResource(R.string.login_validate_and_save))
+                                        Text(stringResource(R.string.login_validate_and_save), maxLines = 1)
                                     }
 
                                     if (hasKey) {
@@ -381,9 +396,9 @@ fun ApiKeyScreen(
                                                 }
                                             }
                                         ) {
-                                            Icon(Icons.Rounded.Delete, contentDescription = null)
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text(stringResource(R.string.remove_api_key))
+                                            Text(stringResource(R.string.remove_api_key), maxLines = 1)
                                         }
                                     }
                                 }
@@ -397,7 +412,7 @@ fun ApiKeyScreen(
                                         shape = RoundedCornerShape(50),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(stringResource(R.string.login_open_api_key_page))
+                                        Text(stringResource(R.string.login_open_api_key_page), maxLines = 1)
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -408,7 +423,7 @@ fun ApiKeyScreen(
                                     ) {
                                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(stringResource(R.string.open_in_external_browser))
+                                        Text(stringResource(R.string.open_in_external_browser), maxLines = 1)
                                     }
                                 }
                             }
@@ -466,7 +481,7 @@ fun ApiKeyScreen(
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(stringResource(R.string.login_open_api_key_page))
+                                Text(stringResource(R.string.login_open_api_key_page), maxLines = 1)
                             }
                             Button(
                                 onClick = {
@@ -476,11 +491,12 @@ fun ApiKeyScreen(
                                 shape = RoundedCornerShape(50),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text(stringResource(R.string.paste_from_clipboard))
+                                Text(stringResource(R.string.paste_from_clipboard), maxLines = 1)
                             }
                         }
                     }
                 }
+            }
             }
         }
     }

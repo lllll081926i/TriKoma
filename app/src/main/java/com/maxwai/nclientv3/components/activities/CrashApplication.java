@@ -80,6 +80,9 @@ public class CrashApplication extends Application {
         super.onTrimMemory(level);
         try {
             Glide.get(this).trimMemory(level);
+            if (level >= TRIM_MEMORY_UI_HIDDEN) {
+                com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(level >= TRIM_MEMORY_MODERATE);
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -89,6 +92,8 @@ public class CrashApplication extends Application {
         super.onLowMemory();
         try {
             Glide.get(this).clearMemory();
+            com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(true);
+            com.maxwai.nclientv3.ui.components.CoverAspectRatioCache.INSTANCE.clear();
         } catch (Throwable ignored) {
         }
     }

@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -189,6 +190,14 @@ fun ZoomReaderScreen(
     var showJumpDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
     var sliderDragPage by remember { mutableStateOf<Int?>(null) }
+    var statusBannerText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(statusBannerText) {
+        if (statusBannerText != null) {
+            kotlinx.coroutines.delay(1600)
+            statusBannerText = null
+        }
+    }
 
     val isRtl = directionMode == ReaderDirectionMode.RTL
     val isVertical = directionMode == ReaderDirectionMode.VERTICAL
@@ -325,7 +334,7 @@ fun ZoomReaderScreen(
             ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
             ReaderDirectionMode.VERTICAL -> R.string.reader_mode_vertical
         }
-        Toast.makeText(context, context.getString(R.string.change_scroll_type) + ": " + context.getString(toastRes), Toast.LENGTH_SHORT).show()
+        statusBannerText = context.getString(R.string.change_scroll_type) + ": " + context.getString(toastRes)
         scope.launch {
             if (next == ReaderDirectionMode.VERTICAL) {
                 listState.scrollToItem(prevPage.coerceIn(0, pageCount - 1))
@@ -342,14 +351,20 @@ fun ZoomReaderScreen(
         }
     }
 
-    // Forward lookahead preloading driven by Settings ("offscreen_limit", 1..20 pages ahead)
+    // Forward lookahead preloading driven by Settings ("offscreen_limit", clamped to memory-safe bounds)
     val appContext = remember(context) { context.applicationContext }
-    val screenWidthPx = remember(context) { context.resources.displayMetrics.widthPixels.coerceAtLeast(720) }
+    val screenWidthPx = remember(context) {
+        context.resources.displayMetrics.widthPixels.coerceIn(720, 1440)
+    }
+    val maxPageDecodePx = remember(context) {
+        val dm = context.resources.displayMetrics
+        maxOf(dm.widthPixels, dm.heightPixels).coerceIn(1280, 2048)
+    }
     val preloadedPages = remember(gallery.id, isVertical) { HashSet<Int>() }
     LaunchedEffect(currentPageIndex, gallery.id, isVertical) {
         if (gallery.isLocal || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
         val onlineGallery = gallery as? Gallery ?: return@LaunchedEffect
-        val lookahead = Global.getOffscreenLimit().coerceIn(1, 20)
+        val lookahead = Global.getOffscreenLimit().coerceIn(1, 8)
         val current = currentPageIndex
         withContext(Dispatchers.IO) {
             val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext
@@ -361,16 +376,30 @@ fun ZoomReaderScreen(
                 if (!localExists) {
                     val pageUrl = onlineGallery.getPageUrl(targetPage) ?: continue
                     try {
-                        val req = rm.load(pageUrl).apply(RequestOptions().priority(Priority.LOW))
+                        val req = rm.load(pageUrl).apply(
+                            RequestOptions()
+                                .priority(Priority.LOW)
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        )
                         if (isVertical) {
-                            req.override(screenWidthPx, Target.SIZE_ORIGINAL).preload()
+                            req.override(screenWidthPx, maxPageDecodePx).preload()
                         } else {
-                            req.preload()
+                            req.override(maxPageDecodePx, maxPageDecodePx).preload()
                         }
                     } catch (_: Throwable) {
                         preloadedPages.remove(targetPage)
                     }
                 }
+            }
+        }
+    }
+
+    // 离开阅读器时释放当前活跃的大图缓存压力，确保回到列表后内存快速回落
+    DisposableEffect(gallery.id) {
+        onDispose {
+            try {
+                Glide.get(appContext).trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
+            } catch (_: Throwable) {
             }
         }
     }
@@ -449,6 +478,7 @@ fun ZoomReaderScreen(
                     state = listState,
                     contentPadding = PaddingValues(0.dp),
                     verticalArrangement = Arrangement.spacedBy(0.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -718,7 +748,7 @@ fun ZoomReaderScreen(
                             scope.launch(Dispatchers.IO) {
                                 Queries.ResumeTable.insert(gallery.id, pageToSave)
                             }
-                            Toast.makeText(context, R.string.bookmark_here, Toast.LENGTH_SHORT).show()
+                            statusBannerText = context.getString(R.string.bookmark_here)
                         },
                         modifier = Modifier.size(32.dp)
                     ) {
@@ -739,7 +769,7 @@ fun ZoomReaderScreen(
                                     if (d != null) {
                                         val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.jpg")
                                         withContext(Dispatchers.IO) { Utility.saveImage(d, out) }
-                                        Toast.makeText(context, R.string.save_page, Toast.LENGTH_SHORT).show()
+                                        statusBannerText = context.getString(R.string.save_page)
                                     }
                                 }
                             },
@@ -811,7 +841,7 @@ fun ZoomReaderScreen(
         } else {
             pageContent(Modifier.fillMaxSize())
 
-            // Floating MD3 Opaque Top HUD
+            // Floating MD3 Opaque Top HUD (大屏居中限宽，避免拉伸过宽)
             AnimatedVisibility(
                 visible = isHudVisible,
                 enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(NClientMotion.enterTween()),
@@ -821,10 +851,10 @@ fun ZoomReaderScreen(
                     .statusBarsPadding()
                     .padding(horizontal = MdSpacing.sm, vertical = 6.dp)
             ) {
-                topActionsBar(Modifier.fillMaxWidth())
+                topActionsBar(Modifier.fillMaxWidth().widthIn(max = 680.dp))
             }
 
-            // Floating MD3 Opaque Bottom Island Dock
+            // Floating MD3 Opaque Bottom Island Dock (大屏居中胶囊)
             AnimatedVisibility(
                 visible = isHudVisible,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(NClientMotion.enterTween()),
@@ -834,7 +864,32 @@ fun ZoomReaderScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = MdSpacing.sm, vertical = 6.dp)
             ) {
-                controlsBar(Modifier.fillMaxWidth())
+                controlsBar(Modifier.fillMaxWidth().widthIn(max = 680.dp))
+            }
+
+            // MD3 轻量悬浮反馈胶囊（替代原生 Toast，动画丝滑贴合阅读器视觉）
+            AnimatedVisibility(
+                visible = statusBannerText != null,
+                enter = slideInVertically(initialOffsetY = { -it / 2 }, animationSpec = NClientMotion.expressiveSpring()) +
+                    fadeIn(NClientMotion.quickTween()),
+                exit = slideOutVertically(targetOffsetY = { -it / 2 }) + fadeOut(NClientMotion.quickTween()),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 60.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
+                    shadowElevation = 6.dp
+                ) {
+                    Text(
+                        text = statusBannerText.orEmpty(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             // 拖动进度条时在屏幕上居中弹出实时页码预览气泡
@@ -936,7 +991,10 @@ private fun WebtoonStripPage(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val screenWidthPx = remember(context) { context.resources.displayMetrics.widthPixels.coerceAtLeast(720) }
+    val screenWidthPx = remember(context) {
+        context.resources.displayMetrics.widthPixels.coerceIn(720, 1440)
+    }
+    val maxStripHeightPx = remember(screenWidthPx) { (screenWidthPx * 3).coerceAtMost(4096) }
 
     val model: Any? = when {
         pageFile != null && pageFile.exists() -> pageFile as File
@@ -991,7 +1049,7 @@ private fun WebtoonStripPage(
         }
 
         var builder = rm.load(model)
-            .override(screenWidthPx, Target.SIZE_ORIGINAL)
+            .override(screenWidthPx, maxStripHeightPx)
             .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
             .priority(if (isCurrentPage) Priority.IMMEDIATE else Priority.NORMAL)
             .dontAnimate()
@@ -1002,6 +1060,8 @@ private fun WebtoonStripPage(
         builder.into(target)
 
         onDispose {
+            val prev = loadedDrawable
+            if (prev is GifDrawable) prev.stop()
             loadedDrawable = null
             try { rm.clear(target) } catch (_: Throwable) {}
         }
@@ -1010,6 +1070,7 @@ private fun WebtoonStripPage(
     Box(
         modifier = Modifier
             .fillMaxWidth()
+            .widthIn(max = 860.dp)
             .aspectRatio(aspectRatio)
             .background(Color.Black),
         contentAlignment = Alignment.Center
@@ -1190,7 +1251,10 @@ private fun ReaderPhotoPage(
                     }
                 }
                 holder.activeTarget = target
+                val dm = appContext.resources.displayMetrics
+                val maxDecode = maxOf(dm.widthPixels, dm.heightPixels).coerceIn(1280, 2048)
                 val req = rm.load(model)
+                    .override(maxDecode, maxDecode)
                     .apply(RequestOptions().fitCenter().priority(priority))
                     .error(R.drawable.ic_refresh)
                     .listener(object : RequestListener<Drawable> {

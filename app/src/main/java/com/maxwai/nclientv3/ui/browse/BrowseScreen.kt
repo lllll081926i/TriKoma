@@ -347,7 +347,11 @@ fun BrowseScreen(
     val columns = when (state.layoutMode) {
         HomeLayoutMode.WATERFALL -> baseCols
         HomeLayoutMode.COMPACT_GRID -> if (configuration.screenWidthDp >= 600) baseCols + 1 else maxOf(baseCols, 2)
-        HomeLayoutMode.RICH_LIST -> if (configuration.screenWidthDp >= 840) 2 else 1
+        HomeLayoutMode.RICH_LIST -> when {
+            configuration.screenWidthDp >= 1100 -> 3
+            configuration.screenWidthDp >= 720 -> 2
+            else -> 1
+        }
     }
 
     val isFiltered = state.sortType != SortType.RECENT_ALL_TIME ||
@@ -701,7 +705,7 @@ fun BrowseScreen(
                     else -> state.layoutMode.name
                 }
 
-                // Smooth fade + gentle upward slide on layout, sort, or language transitions (skip initial frame)
+                // 切换布局/排序/语言/加载态时平滑淡入微上浮
                 val contentAlpha = remember { Animatable(1f) }
                 val contentOffsetY = remember { Animatable(0f) }
                 var hasAnimatedOnce by remember { mutableStateOf(false) }
@@ -710,10 +714,10 @@ fun BrowseScreen(
                         hasAnimatedOnce = true
                         return@LaunchedEffect
                     }
-                    contentAlpha.snapTo(0.45f)
-                    contentOffsetY.snapTo(20f)
-                    launch { contentAlpha.animateTo(1f, tween(durationMillis = 200, easing = NClientMotion.EmphasizedDecelerate)) }
-                    launch { contentOffsetY.animateTo(0f, tween(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate)) }
+                    contentAlpha.snapTo(0.25f)
+                    contentOffsetY.snapTo(18f)
+                    launch { contentAlpha.animateTo(1f, tween(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate)) }
+                    launch { contentOffsetY.animateTo(0f, tween(durationMillis = 250, easing = NClientMotion.EmphasizedDecelerate)) }
                 }
 
                 // 预先计算每条作品是否命中屏蔽标签，避免 Lazy 列表滚动时在 Item 组合期间重复扫描字符串
@@ -743,8 +747,10 @@ fun BrowseScreen(
                     when (contentKey) {
                         "skeleton" -> {
                             GallerySkeletonGrid(
-                                columns = if (state.layoutMode == HomeLayoutMode.RICH_LIST) 1 else columns,
-                                contentPadding = listContentPadding
+                                columns = columns,
+                                contentPadding = listContentPadding,
+                                isListMode = state.layoutMode == HomeLayoutMode.RICH_LIST,
+                                isStaggered = state.layoutMode == HomeLayoutMode.WATERFALL
                             )
                         }
                         "empty" -> {
@@ -783,7 +789,10 @@ fun BrowseScreen(
                                         statusColorInt = state.statusColors[item.id] ?: 0,
                                         hasIgnoredTags = item.id in ignoredGalleryIds,
                                         showLanguageBadge = showLangBadge,
-                                        sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
+                                        sharedCoverModifier = Modifier.sharedGalleryCover(
+                                            galleryId = item.id,
+                                            clipShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                                        ),
                                         onClick = { openGalleryItem(item) }
                                     )
                                 }
@@ -826,7 +835,10 @@ fun BrowseScreen(
                                         tagList = item.tagList,
                                         statusColorInt = state.statusColors[item.id] ?: 0,
                                         hasIgnoredTags = item.id in ignoredGalleryIds,
-                                        sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
+                                        sharedCoverModifier = Modifier.sharedGalleryCover(
+                                            galleryId = item.id,
+                                            clipShape = MaterialTheme.shapes.medium
+                                        ),
                                         onClick = { openGalleryItem(item) }
                                     )
                                 }
@@ -861,7 +873,10 @@ fun BrowseScreen(
                                         statusColorInt = state.statusColors[item.id] ?: 0,
                                         hasIgnoredTags = item.id in ignoredGalleryIds,
                                         showLanguageBadge = showLangBadge,
-                                        sharedCoverModifier = Modifier.sharedGalleryCover(item.id),
+                                        sharedCoverModifier = Modifier.sharedGalleryCover(
+                                            galleryId = item.id,
+                                            clipShape = MaterialTheme.shapes.large
+                                        ),
                                         onClick = { openGalleryItem(item) }
                                     )
                                 }

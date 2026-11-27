@@ -106,7 +106,7 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val isExpanded = configuration.screenWidthDp >= 840
+    val isExpanded = configuration.screenWidthDp >= 720
 
     var query by rememberSaveable { mutableStateOf("") }
     var advancedEnabled by rememberSaveable { mutableStateOf(false) }

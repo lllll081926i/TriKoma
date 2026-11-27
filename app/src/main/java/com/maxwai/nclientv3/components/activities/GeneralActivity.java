@@ -54,14 +54,22 @@ public abstract class GeneralActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
-        if (Global.hideMultitask())
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        syncPrivacyProtectionFlag();
         Global.initActivity(this);
+    }
+
+    protected void syncPrivacyProtectionFlag() {
+        if (Global.hideMultitask()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        syncPrivacyProtectionFlag();
         lastActivity = new WeakReference<>(this);
         if (!isFastScrollerApplied) {
             isFastScrollerApplied = true;

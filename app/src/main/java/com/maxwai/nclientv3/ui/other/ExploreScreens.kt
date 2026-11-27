@@ -131,6 +131,9 @@ import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Favorites
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
+import com.maxwai.nclientv3.ui.components.BookshelfSortOption
+import com.maxwai.nclientv3.ui.components.BookshelfSortSheet
+import com.maxwai.nclientv3.ui.components.BookshelfSortSpec
 import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.GalleryCard
 import com.maxwai.nclientv3.ui.components.GlideAsyncImage
@@ -138,6 +141,8 @@ import com.maxwai.nclientv3.ui.components.Md3ColorPickerDialog
 import com.maxwai.nclientv3.ui.components.Md3ConfirmDialog
 import com.maxwai.nclientv3.ui.components.WithTooltip
 import com.maxwai.nclientv3.ui.components.computeAdaptiveColumns
+import com.maxwai.nclientv3.ui.components.sharedGalleryCover
+import com.maxwai.nclientv3.ui.components.sortGalleryBookshelf
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
@@ -1054,8 +1059,16 @@ fun StatusViewerScreen(
         initialStatusName?.let { name -> statuses.indexOfFirst { it.name == name } }?.takeIf { it >= 0 } ?: 0
     }
     val pagerState = rememberPagerState(initialPage = startIdx, pageCount = { statuses.size.coerceAtLeast(1) })
+    val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var sortByTitle by rememberSaveable { mutableStateOf(false) }
+    var sortSpec by remember {
+        val savedOpt = prefs.getString("status_sort_option", BookshelfSortOption.ADDED_TIME.name)
+            ?.let { runCatching { BookshelfSortOption.valueOf(it) }.getOrNull() }
+            ?: BookshelfSortOption.ADDED_TIME
+        val savedDesc = prefs.getBoolean("status_sort_desc", true)
+        mutableStateOf(BookshelfSortSpec(savedOpt, savedDesc))
+    }
+    var showSortSheet by remember { mutableStateOf(false) }
 
     val colCount = computeAdaptiveColumns(
         windowWidthDp = configuration.screenWidthDp,
@@ -1069,7 +1082,16 @@ fun StatusViewerScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.view_statuses)) },
+                title = {
+                    Column {
+                        Text(stringResource(R.string.view_statuses))
+                        Text(
+                            text = stringResource(sortSpec.option.labelRes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 navigationIcon = {
                     if (showBackButton) {
                         IconButton(onClick = onBack) {
@@ -1078,9 +1100,9 @@ fun StatusViewerScreen(
                     }
                 },
                 actions = {
-                    WithTooltip(if (sortByTitle) stringResource(R.string.sort_by_latest) else stringResource(R.string.sort_by_title)) {
-                        IconButton(onClick = { sortByTitle = !sortByTitle }) {
-                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null)
+                    WithTooltip(stringResource(R.string.sort_select_type)) {
+                        IconButton(onClick = { showSortSheet = true }) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.sort_select_type))
                         }
                     }
                     WithTooltip(stringResource(R.string.manage_statuses)) {
@@ -1149,30 +1171,39 @@ fun StatusViewerScreen(
                 ) { page ->
                     val status = statuses[page]
                     val pageGalleries = remember(status.name) { mutableStateListOf<Gallery>() }
+                    val resumePages = remember(status.name) { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
                     var loading by remember(status.name) { mutableStateOf(true) }
 
-                    LaunchedEffect(status.name, searchQuery, sortByTitle) {
+                    LaunchedEffect(status.name, searchQuery) {
                         if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
                         loading = true
-                        val loaded = withContext(Dispatchers.IO) {
+                        val (loaded, resumes) = withContext(Dispatchers.IO) {
                             val list = ArrayList<Gallery>()
-                            Queries.StatusMangaTable.getGalleryOfStatus(status.name, searchQuery, sortByTitle)?.use { cur ->
+                            Queries.StatusMangaTable.getGalleryOfStatus(status.name, searchQuery, false)?.use { cur ->
                                 if (cur.moveToFirst()) {
                                     do {
                                         Queries.GalleryTable.cursorToGallery(context, cur)?.let(list::add)
                                     } while (cur.moveToNext())
                                 }
                             }
-                            list
+                            val rMap = HashMap<Int, Int>(list.size)
+                            list.forEach { g -> rMap[g.id] = Queries.ResumeTable.pageFromId(g.id) }
+                            list to rMap
                         }
                         pageGalleries.clear()
                         pageGalleries.addAll(loaded)
+                        resumePages.clear()
+                        resumePages.putAll(resumes)
                         loading = false
+                    }
+
+                    val sortedPageGalleries = remember(pageGalleries.size, sortSpec, resumePages.size) {
+                        sortGalleryBookshelf(pageGalleries.toList(), sortSpec, resumePages)
                     }
 
                     if (loading && pageGalleries.isEmpty()) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else if (pageGalleries.isEmpty()) {
+                    } else if (sortedPageGalleries.isEmpty()) {
                         EmptyStateView(
                             icon = Icons.Rounded.Label,
                             title = stringResource(R.string.no_entry_found)
@@ -1185,16 +1216,25 @@ fun StatusViewerScreen(
                             verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(pageGalleries, key = { "st_${status.name}_${it.id}" }) { g ->
+                            items(sortedPageGalleries, key = { "st_${status.name}_${it.id}" }) { g ->
                                 GalleryCard(
                                     title = g.title,
                                     thumbnailModel = g.thumbnail,
                                     language = g.language,
                                     pageCount = g.pageCount,
                                     statusColorInt = status.color,
-                                    hasIgnoredTags = g.hasIgnoredTags(emptySet()),
+                                    hasIgnoredTags = false,
                                     showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
-                                    onClick = { onOpenGallery(g) }
+                                    sharedCoverModifier = Modifier.sharedGalleryCover(
+                                        galleryId = g.id,
+                                        clipShape = MaterialTheme.shapes.large
+                                    ),
+                                    onClick = { onOpenGallery(g) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = NClientMotion.quickTween(),
+                                        fadeOutSpec = NClientMotion.exitTween(),
+                                        placementSpec = NClientMotion.snappySpring()
+                                    )
                                 )
                             }
                         }
@@ -1202,6 +1242,21 @@ fun StatusViewerScreen(
                 }
             }
         }
+    }
+
+    if (showSortSheet) {
+        BookshelfSortSheet(
+            current = sortSpec,
+            onApply = { next ->
+                sortSpec = next
+                prefs.edit()
+                    .putString("status_sort_option", next.option.name)
+                    .putBoolean("status_sort_desc", next.descending)
+                    .apply()
+                showSortSheet = false
+            },
+            onDismiss = { showSortSheet = false }
+        )
     }
 }
 

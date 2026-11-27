@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import com.maxwai.nclientv3.components.activities.GeneralActivity
+import com.maxwai.nclientv3.ui.components.AppUpdateDialogHost
 import com.maxwai.nclientv3.ui.settings.SettingsScreen
 import com.maxwai.nclientv3.ui.settings.SettingsSection
 import com.maxwai.nclientv3.ui.theme.NClientTheme
@@ -29,6 +30,7 @@ class SettingsActivity : GeneralActivity() {
                     onOpenApiKey = { startActivity(Intent(this, ApiKeyActivity::class.java)) },
                     onOpenStatuses = { startActivity(Intent(this, StatusManagerActivity::class.java)) }
                 )
+                AppUpdateDialogHost()
             }
         }
     }

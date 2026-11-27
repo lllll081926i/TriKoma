@@ -486,12 +486,16 @@ fun GalleryDetailScreen(
 
     val gallery = state.gallery
     val preview = state.previewSimple
-    val isWidePane = configuration.screenWidthDp >= 840
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val isWidePane = configuration.screenWidthDp >= 720
+    val isUltraWide = configuration.screenWidthDp >= 1024
 
     fun launchReader(pageOneBased: Int) {
         if (gallery == null) return
         if (!gallery.isLocal && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
-            Toast.makeText(context, R.string.enable_network_to_continue, Toast.LENGTH_SHORT).show()
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.enable_network_to_continue))
+            }
             return
         }
         val safePage = pageOneBased.coerceAtLeast(1)
@@ -657,7 +661,10 @@ fun GalleryDetailScreen(
                                     modifier = Modifier
                                         .width(92.dp)
                                         .aspectRatio(0.72f)
-                                        .sharedGalleryCover(displayId)
+                                        .sharedGalleryCover(
+                                            galleryId = displayId,
+                                            clipShape = MaterialTheme.shapes.medium
+                                        )
                                         .clip(MaterialTheme.shapes.medium)
                                         .clickable(enabled = gallery != null) { launchReader(1) }
                                 )
@@ -946,7 +953,11 @@ fun GalleryDetailScreen(
                 }
 
                 val pagesAndRelatedSection: @Composable (Modifier, PaddingValues) -> Unit = { gridMod, contentPadding ->
-                    val pageCols = if (isWidePane) maxOf(state.columnCount, 2) else state.columnCount
+                    val pageCols = when {
+                        isUltraWide -> maxOf(state.columnCount, if (isLandscape) 4 else 3)
+                        isWidePane -> maxOf(state.columnCount, if (isLandscape) 3 else 2)
+                        else -> state.columnCount
+                    }
                     val relatedList = if (gallery != null && !gallery.isLocal && gallery is Gallery && gallery.isRelatedLoaded) {
                         gallery.related.orEmpty()
                     } else emptyList()
@@ -977,14 +988,13 @@ fun GalleryDetailScreen(
                                         .padding(vertical = MdSpacing.xs)
                                 )
                             }
-                            items(pageCols * 2, contentType = { "skeleton_page" }) {
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            items(pageCols * 3, contentType = { "skeleton_page" }) {
+                                com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(if (pageCols == 1) 0.72f else 0.75f)
-                                ) {}
+                                        .clip(MaterialTheme.shapes.medium)
+                                )
                             }
                         } else {
                             items(
@@ -1115,6 +1125,7 @@ fun GalleryDetailScreen(
                 }
 
                 if (isWidePane) {
+                    val leftWeight = if (isUltraWide) 0.34f else if (isLandscape) 0.38f else 0.42f
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1124,14 +1135,14 @@ fun GalleryDetailScreen(
                     ) {
                         infoAndTagsSection(
                             Modifier
-                                .weight(0.38f)
+                                .weight(leftWeight)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
                                 .padding(top = MdSpacing.sm, bottom = innerPadding.calculateBottomPadding() + MdSpacing.md)
                         )
                         pagesAndRelatedSection(
                             Modifier
-                                .weight(0.62f)
+                                .weight(1f - leftWeight)
                                 .fillMaxHeight(),
                             PaddingValues(
                                 top = MdSpacing.sm,
@@ -1253,8 +1264,12 @@ fun GalleryDetailScreen(
                     onClick = {
                         val trimmed = newName.trim()
                         when {
-                            trimmed.length < 2 -> Toast.makeText(context, R.string.name_too_short, Toast.LENGTH_SHORT).show()
-                            StatusManager.getByName(trimmed) != null -> Toast.makeText(context, R.string.duplicated_name, Toast.LENGTH_SHORT).show()
+                            trimmed.length < 2 -> scope.launch {
+                                snackbarHostState.showSnackbar(context.getString(R.string.name_too_short))
+                            }
+                            StatusManager.getByName(trimmed) != null -> scope.launch {
+                                snackbarHostState.showSnackbar(context.getString(R.string.duplicated_name))
+                            }
                             else -> {
                                 viewModel.createAndAssignStatus(trimmed, pickedColor)
                                 showCreateStatusDialog = false

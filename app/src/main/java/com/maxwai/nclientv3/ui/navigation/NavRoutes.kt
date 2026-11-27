@@ -109,12 +109,26 @@ data class SearchNavPayload(
  * so Navigation 3 keys stay lightweight and @Serializable.
  */
 object NavTransferCache {
-    private val galleries = LruCache<String, GenericGallery>(40)
-    private val folders = LruCache<String, GalleryFolder>(20)
-    private val inspectors = LruCache<String, InspectorV3>(16)
-    private val tags = LruCache<String, Tag>(16)
-    private val searchPayloads = LruCache<String, SearchNavPayload>(16)
+    private val galleries = LruCache<String, GenericGallery>(24)
+    private val folders = LruCache<String, GalleryFolder>(12)
+    private val inspectors = LruCache<String, InspectorV3>(10)
+    private val tags = LruCache<String, Tag>(12)
+    private val searchPayloads = LruCache<String, SearchNavPayload>(10)
     private var counter = 0L
+
+    fun trim(aggressive: Boolean) {
+        if (aggressive) {
+            galleries.trimToSize(6)
+            folders.trimToSize(4)
+            inspectors.trimToSize(4)
+            tags.trimToSize(4)
+            searchPayloads.trimToSize(4)
+        } else {
+            galleries.trimToSize(12)
+            folders.trimToSize(6)
+            inspectors.trimToSize(6)
+        }
+    }
 
     @Synchronized
     private fun nextKey(prefix: String): String = "${prefix}_${++counter}"

@@ -81,6 +81,9 @@ import com.maxwai.nclientv3.async.database.Queries
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Global
+import com.maxwai.nclientv3.ui.components.BookshelfSortOption
+import com.maxwai.nclientv3.ui.components.BookshelfSortSheet
+import com.maxwai.nclientv3.ui.components.BookshelfSortSpec
 import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.GalleryCard
 import com.maxwai.nclientv3.ui.components.GallerySkeletonGrid
@@ -91,6 +94,7 @@ import com.maxwai.nclientv3.ui.components.WithTooltip
 import com.maxwai.nclientv3.ui.components.computeAdaptiveColumns
 import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
 import com.maxwai.nclientv3.ui.components.sharedGalleryCover
+import com.maxwai.nclientv3.ui.components.sortGalleryBookshelf
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
@@ -120,10 +124,18 @@ fun FavoritesScreen(
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     TrackScrollDirection(gridState, onScrollDirectionChanged)
 
+    val prefs = remember { context.getSharedPreferences("Settings", android.content.Context.MODE_PRIVATE) }
     var isOnlineTab by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
-    var sortByTitle by rememberSaveable { mutableStateOf(false) }
+    var sortSpec by remember {
+        val savedOpt = prefs.getString("fav_sort_option", BookshelfSortOption.ADDED_TIME.name)
+            ?.let { runCatching { BookshelfSortOption.valueOf(it) }.getOrNull() }
+            ?: BookshelfSortOption.ADDED_TIME
+        val savedDesc = prefs.getBoolean("fav_sort_desc", true)
+        mutableStateOf(BookshelfSortSpec(savedOpt, savedDesc))
+    }
+    var showSortSheet by remember { mutableStateOf(false) }
     var totalCount by remember { mutableIntStateOf(0) }
     var loadedCount by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
@@ -133,6 +145,7 @@ fun FavoritesScreen(
     val galleries = remember { mutableStateListOf<Gallery>() }
     val onlineGalleries = remember { mutableStateListOf<SimpleGallery>() }
     val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
+    val resumePages = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     var onlinePage by remember { mutableIntStateOf(1) }
     var onlinePageCount by remember { mutableIntStateOf(1) }
     var isLoadingMoreOnline by remember { mutableStateOf(false) }
@@ -149,17 +162,23 @@ fun FavoritesScreen(
         }
     )
 
+    // 针对需要全量排序的非默认排序维度一次性加载全部匹配项，保证跨页排序准确
+    val needsFullLoadForSort = sortSpec.option != BookshelfSortOption.ADDED_TIME &&
+        !(sortSpec.option == BookshelfSortOption.TITLE && !sortSpec.descending)
+
     suspend fun loadLocalPage(reset: Boolean) {
         if (isLoading) return
         isLoading = true
         val offset = if (reset) 0 else loadedCount
-        val (count, chunk, colors) = withContext(Dispatchers.IO) {
+        val fetchLimit = if (needsFullLoadForSort) Int.MAX_VALUE else pageSize
+        val dbSortByTitle = sortSpec.option == BookshelfSortOption.TITLE && !sortSpec.descending
+        val (count, chunk, colors, resumes) = withContext(Dispatchers.IO) {
             val total = Queries.FavoriteTable.countFavorite(searchQuery.ifBlank { null })
             val items = ArrayList<Gallery>()
             Queries.FavoriteTable.getAllFavoriteGalleriesCursor(
                 searchQuery,
-                sortByTitle,
-                pageSize,
+                dbSortByTitle,
+                fetchLimit,
                 offset
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -170,18 +189,42 @@ fun FavoritesScreen(
                 }
             }
             val colorMap = HashMap<Int, Int>(items.size)
-            items.forEach { g -> colorMap[g.id] = Queries.StatusMangaTable.getStatus(g.id).color }
-            Triple(total, items, colorMap)
+            val resumeMap = HashMap<Int, Int>(items.size)
+            items.forEach { g ->
+                colorMap[g.id] = Queries.StatusMangaTable.getStatus(g.id).color
+                resumeMap[g.id] = Queries.ResumeTable.pageFromId(g.id)
+            }
+            object {
+                val totalCount = total
+                val itemsList = items
+                val colorRes = colorMap
+                val resumeRes = resumeMap
+            }.let { listOf(it.totalCount, it.itemsList, it.colorRes, it.resumeRes) }
         }
+        val typedCount = count as Int
+        @Suppress("UNCHECKED_CAST")
+        val typedChunk = chunk as List<Gallery>
+        @Suppress("UNCHECKED_CAST")
+        val typedColors = colors as Map<Int, Int>
+        @Suppress("UNCHECKED_CAST")
+        val typedResumes = resumes as Map<Int, Int>
+
         if (reset) {
             galleries.clear()
             loadedCount = 0
         }
-        galleries.addAll(chunk)
-        statusColors.putAll(colors)
-        loadedCount += chunk.size
-        totalCount = count
+        galleries.addAll(typedChunk)
+        statusColors.putAll(typedColors)
+        resumePages.putAll(typedResumes)
+        loadedCount += typedChunk.size
+        totalCount = typedCount
         isLoading = false
+    }
+
+    val displayedLocalGalleries by remember(sortSpec) {
+        derivedStateOf {
+            sortGalleryBookshelf(galleries.toList(), sortSpec, resumePages)
+        }
     }
 
     fun loadOnlinePage(page: Int, reset: Boolean) {
@@ -240,7 +283,7 @@ fun FavoritesScreen(
         inspector.start()
     }
 
-    LaunchedEffect(isOnlineTab, searchQuery, sortByTitle, reloadNonce) {
+    LaunchedEffect(isOnlineTab, searchQuery, sortSpec.option, sortSpec.descending, reloadNonce) {
         if (searchQuery.isNotBlank()) {
             kotlinx.coroutines.delay(220)
         }
@@ -316,9 +359,12 @@ fun FavoritesScreen(
                         )
                         if (!isOnlineTab) {
                             Text(
-                                text = stringResource(R.string.galleries_count_format, totalCount),
+                                text = stringResource(R.string.galleries_count_format, totalCount) +
+                                    " · " + stringResource(sortSpec.option.labelRes),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -331,9 +377,9 @@ fun FavoritesScreen(
                         }
                     }
                     if (!isOnlineTab) {
-                        WithTooltip(if (sortByTitle) stringResource(R.string.sort_by_latest) else stringResource(R.string.sort_by_title)) {
-                            IconButton(onClick = { sortByTitle = !sortByTitle }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null)
+                        WithTooltip(stringResource(R.string.sort_select_type)) {
+                            IconButton(onClick = { showSortSheet = true }) {
+                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.sort_select_type))
                             }
                         }
                         WithTooltip(stringResource(R.string.random_manga)) {
@@ -478,7 +524,10 @@ fun FavoritesScreen(
                                     statusColorInt = statusColor,
                                     hasIgnoredTags = false,
                                     showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
-                                    sharedCoverModifier = Modifier.sharedGalleryCover(sg.id),
+                                    sharedCoverModifier = Modifier.sharedGalleryCover(
+                                        galleryId = sg.id,
+                                        clipShape = MaterialTheme.shapes.large
+                                    ),
                                     onClick = {
                                         if (onOpenSimpleGallery != null) {
                                             onOpenSimpleGallery(sg)
@@ -507,7 +556,7 @@ fun FavoritesScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
-                                items = galleries,
+                                items = displayedLocalGalleries,
                                 key = { "fav_${it.id}" },
                                 contentType = { "favorite_card" }
                             ) { gallery ->
@@ -520,8 +569,16 @@ fun FavoritesScreen(
                                     statusColorInt = statusColor,
                                     hasIgnoredTags = false,
                                     showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
-                                    sharedCoverModifier = Modifier.sharedGalleryCover(gallery.id),
-                                    onClick = { onOpenGallery(gallery) }
+                                    sharedCoverModifier = Modifier.sharedGalleryCover(
+                                        galleryId = gallery.id,
+                                        clipShape = MaterialTheme.shapes.large
+                                    ),
+                                    onClick = { onOpenGallery(gallery) },
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = NClientMotion.quickTween(),
+                                        fadeOutSpec = NClientMotion.exitTween(),
+                                        placementSpec = NClientMotion.snappySpring()
+                                    )
                                 )
                             }
                         }
@@ -529,6 +586,22 @@ fun FavoritesScreen(
                 }
             }
         }
+    }
+
+    if (showSortSheet) {
+        BookshelfSortSheet(
+            current = sortSpec,
+            onApply = { next ->
+                sortSpec = next
+                prefs.edit()
+                    .putString("fav_sort_option", next.option.name)
+                    .putBoolean("fav_sort_desc", next.descending)
+                    .apply()
+                showSortSheet = false
+                scope.launch { gridState.animateScrollToItem(0) }
+            },
+            onDismiss = { showSortSheet = false }
+        )
     }
 
     if (showDownloadAllDialog) {

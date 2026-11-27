@@ -32,12 +32,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -104,6 +107,8 @@ import com.maxwai.nclientv3.components.launcher.LauncherReal
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
+import com.maxwai.nclientv3.ui.components.AppUpdateDialogHost
+import com.maxwai.nclientv3.ui.components.AppUpdateManager
 import com.maxwai.nclientv3.ui.components.Md3ChoiceBottomSheet
 import com.maxwai.nclientv3.ui.components.Md3InputDialog
 import com.maxwai.nclientv3.ui.components.Md3SheetChoice
@@ -138,14 +143,19 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val isTabletDualPane = configuration.screenWidthDp >= 720
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
 
     var activeSection by rememberSaveable(section) { mutableStateOf(section) }
+    var tabletSelectedSection by rememberSaveable {
+        mutableStateOf(if (section == SettingsSection.MAIN) SettingsSection.APPEARANCE else section)
+    }
     var predictiveProgress by remember { mutableFloatStateOf(0f) }
 
-    PredictiveBackHandler(enabled = activeSection != SettingsSection.MAIN) { flow ->
+    PredictiveBackHandler(enabled = !isTabletDualPane && activeSection != SettingsSection.MAIN) { flow ->
         try {
             flow.collect { event ->
                 predictiveProgress = event.progress
@@ -235,7 +245,7 @@ fun SettingsScreen(
         }
     }
 
-    val topTitle = when (activeSection) {
+    val topTitle = when (if (isTabletDualPane) SettingsSection.MAIN else activeSection) {
         SettingsSection.MAIN -> stringResource(R.string.settings)
         SettingsSection.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
         SettingsSection.READER -> stringResource(R.string.settings_cat_reader)
@@ -256,9 +266,9 @@ fun SettingsScreen(
             TopAppBar(
                 title = { Text(topTitle) },
                 navigationIcon = {
-                    if (activeSection != SettingsSection.MAIN || showBackButton) {
+                    if ((!isTabletDualPane && activeSection != SettingsSection.MAIN) || showBackButton) {
                         IconButton(onClick = {
-                            if (activeSection != SettingsSection.MAIN) {
+                            if (!isTabletDualPane && activeSection != SettingsSection.MAIN) {
                                 activeSection = SettingsSection.MAIN
                             } else {
                                 onBack()
@@ -271,84 +281,71 @@ fun SettingsScreen(
             )
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            AnimatedContent(
-                targetState = activeSection,
-                transitionSpec = {
-                    if (targetState != SettingsSection.MAIN) {
-                        (slideInHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeIn()) togetherWith
-                            fadeOut(NClientMotion.exitTween())
-                    } else {
-                        (fadeIn(NClientMotion.enterTween()) + scaleIn(initialScale = 0.96f)) togetherWith
-                            (slideOutHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeOut())
-                    }
-                },
-                label = "settingsLevelTransition"
-            ) { currentSection ->
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 760.dp),
-                    contentPadding = PaddingValues(
-                        start = MdSpacing.md,
-                        end = MdSpacing.md,
-                        top = MdSpacing.sm,
-                        bottom = MdSpacing.xl * 2
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(MdSpacing.md)
-                ) {
-                    when (currentSection) {
-                        SettingsSection.MAIN -> {
-                            // 1. Account & Login
-                            item {
-                                val hasValidKey = remember(prefVersion) { AuthStore.hasValidApiKey(context) }
-                                val userName = remember(prefVersion) {
-                                    if (Login.isLogged() && Login.getUser() != null) Login.getUser().username else null
-                                }
-                                SettingsCardContainer {
-                                    SingleRowNavigationItem(
-                                        icon = Icons.Rounded.Key,
-                                        title = stringResource(R.string.setting_api_key_title),
-                                        trailingValue = userName ?: stringResource(
-                                            if (hasValidKey) R.string.signed_in_status else R.string.not_logged_in
-                                        ),
-                                        onClick = onOpenApiKey,
-                                        showDivider = false
-                                    )
-                                }
+        val renderSectionList: @Composable (SettingsSection, Modifier) -> Unit = { currentSection, listMod ->
+            LazyColumn(
+                modifier = listMod,
+                contentPadding = PaddingValues(
+                    start = MdSpacing.md,
+                    end = MdSpacing.md,
+                    top = MdSpacing.sm,
+                    bottom = MdSpacing.xl * 2
+                ),
+                verticalArrangement = Arrangement.spacedBy(MdSpacing.md)
+            ) {
+                when (currentSection) {
+                    SettingsSection.MAIN -> {
+                        // 1. Account & Login
+                        item {
+                            val hasValidKey = remember(prefVersion) { AuthStore.hasValidApiKey(context) }
+                            val userName = remember(prefVersion) {
+                                if (Login.isLogged() && Login.getUser() != null) Login.getUser().username else null
                             }
+                            SettingsCardContainer {
+                                SingleRowNavigationItem(
+                                    icon = Icons.Rounded.Key,
+                                    title = stringResource(R.string.setting_api_key_title),
+                                    trailingValue = userName ?: stringResource(
+                                        if (hasValidKey) R.string.signed_in_status else R.string.not_logged_in
+                                    ),
+                                    onClick = onOpenApiKey,
+                                    showDivider = false
+                                )
+                            }
+                        }
 
-                            // 2. Level-1 Categories (clean 1 row per category)
-                            item {
-                                SettingsCardContainer {
-                                    SingleRowNavigationItem(
-                                        icon = Icons.Rounded.Palette,
-                                        title = stringResource(R.string.settings_cat_appearance),
-                                        onClick = { activeSection = SettingsSection.APPEARANCE }
-                                    )
-                                    SingleRowNavigationItem(
-                                        icon = Icons.AutoMirrored.Rounded.MenuBook,
-                                        title = stringResource(R.string.settings_cat_reader),
-                                        onClick = { activeSection = SettingsSection.READER }
-                                    )
-                                    SingleRowNavigationItem(
-                                        icon = Icons.Rounded.Folder,
-                                        title = stringResource(R.string.settings_cat_storage),
-                                        onClick = { activeSection = SettingsSection.STORAGE }
-                                    )
-                                    SingleRowNavigationItem(
-                                        icon = Icons.Rounded.Security,
-                                        title = stringResource(R.string.settings_cat_privacy),
-                                        onClick = { activeSection = SettingsSection.PRIVACY },
-                                        showDivider = false
-                                    )
-                                }
+                        // 2. Level-1 Categories
+                        item {
+                            val onPickCat: (SettingsSection) -> Unit = { sec ->
+                                if (isTabletDualPane) tabletSelectedSection = sec else activeSection = sec
                             }
+                            SettingsCardContainer {
+                                SingleRowNavigationItem(
+                                    icon = Icons.Rounded.Palette,
+                                    title = stringResource(R.string.settings_cat_appearance),
+                                    selected = isTabletDualPane && tabletSelectedSection == SettingsSection.APPEARANCE,
+                                    onClick = { onPickCat(SettingsSection.APPEARANCE) }
+                                )
+                                SingleRowNavigationItem(
+                                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                                    title = stringResource(R.string.settings_cat_reader),
+                                    selected = isTabletDualPane && tabletSelectedSection == SettingsSection.READER,
+                                    onClick = { onPickCat(SettingsSection.READER) }
+                                )
+                                SingleRowNavigationItem(
+                                    icon = Icons.Rounded.Folder,
+                                    title = stringResource(R.string.settings_cat_storage),
+                                    selected = isTabletDualPane && tabletSelectedSection == SettingsSection.STORAGE,
+                                    onClick = { onPickCat(SettingsSection.STORAGE) }
+                                )
+                                SingleRowNavigationItem(
+                                    icon = Icons.Rounded.Security,
+                                    title = stringResource(R.string.settings_cat_privacy),
+                                    selected = isTabletDualPane && tabletSelectedSection == SettingsSection.PRIVACY,
+                                    onClick = { onPickCat(SettingsSection.PRIVACY) },
+                                    showDivider = false
+                                )
+                            }
+                        }
 
             // 3. Data & About (few concise items directly in main level)
                             item {
@@ -412,7 +409,12 @@ fun SettingsScreen(
                                         title = stringResource(R.string.check_for_updates),
                                         value = stringResource(R.string.app_version_format, versionStr),
                                         onClick = {
-                                            (context as? AppCompatActivity)?.let { VersionChecker(it, false) }
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(context.getString(R.string.update_checking))
+                                            }
+                                            AppUpdateManager.checkForUpdates(context, silent = false) { msg ->
+                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
                                         }
                                     )
                                     SingleRowValueItem(
@@ -421,7 +423,7 @@ fun SettingsScreen(
                                         value = null,
                                         onClick = {
                                             context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/maxwai/NClientV3/issues/new"))
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lllll081926i/NClientV4/issues/new"))
                                             )
                                         },
                                         showDivider = false
@@ -676,7 +678,15 @@ fun SettingsScreen(
                                         title = stringResource(R.string.title_hide_multitasking),
                                         key = stringResource(R.string.preference_key_hide_multitasking),
                                         defaultVal = true,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        onChanged = { enabled ->
+                                            Global.initFromShared(context)
+                                            val window = (context as? android.app.Activity)?.window
+                                            if (window != null) {
+                                                if (enabled) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                            }
+                                            prefVersion++
+                                        }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.disguise_app_in_drawer),
@@ -720,6 +730,65 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+        }
+
+        if (isTabletDualPane) {
+            // 平板横/竖大屏双栏设置：左侧主导航与数据操作，右侧即时切换对应子分类详情
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = MdSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+            ) {
+                renderSectionList(
+                    SettingsSection.MAIN,
+                    Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight()
+                )
+                AnimatedContent(
+                    targetState = tabletSelectedSection,
+                    transitionSpec = {
+                        (fadeIn(NClientMotion.enterTween()) +
+                            slideInHorizontally(NClientMotion.snappySpring()) { it / 12 }) togetherWith
+                            fadeOut(NClientMotion.exitTween())
+                    },
+                    modifier = Modifier
+                        .weight(0.58f)
+                        .fillMaxHeight(),
+                    label = "tabletSettingsDetail"
+                ) { detailSec ->
+                    renderSectionList(detailSec, Modifier.fillMaxSize())
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                AnimatedContent(
+                    targetState = activeSection,
+                    transitionSpec = {
+                        if (targetState != SettingsSection.MAIN) {
+                            (slideInHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeIn()) togetherWith
+                                fadeOut(NClientMotion.exitTween())
+                        } else {
+                            (fadeIn(NClientMotion.enterTween()) + scaleIn(initialScale = 0.96f)) togetherWith
+                                (slideOutHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeOut())
+                        }
+                    },
+                    label = "settingsLevelTransition"
+                ) { currentSection ->
+                    renderSectionList(
+                        currentSection,
+                        Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 760.dp)
+                    )
                 }
             }
         }
@@ -896,12 +965,30 @@ private fun SingleRowNavigationItem(
     icon: ImageVector,
     title: String,
     trailingValue: String? = null,
+    selected: Boolean = false,
     onClick: () -> Unit,
     showDivider: Boolean = true
 ) {
     ListItem(
-        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        colors = androidx.compose.material3.ListItemDefaults.colors(
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+            else androidx.compose.ui.graphics.Color.Transparent
+        ),
+        leadingContent = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.primary
+            )
+        },
+        headlineContent = {
+            Text(
+                title,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
         trailingContent = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

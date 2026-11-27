@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +39,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -88,6 +92,7 @@ fun CommentScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val comments = remember { mutableStateListOf<Comment>() }
     var isLoading by remember { mutableStateOf(true) }
     var commentDraft by remember { mutableStateOf("") }
@@ -134,6 +139,7 @@ fun CommentScreen(
             .fillMaxSize()
             .imePadding(),
         contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.comments)) },
@@ -171,11 +177,11 @@ fun CommentScreen(
                             enabled = false,
                             onClick = {
                                 if (commentDraft.length < MIN_COMMENT_LENGTH) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.minimum_comment_length, MIN_COMMENT_LENGTH),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.minimum_comment_length, MIN_COMMENT_LENGTH)
+                                        )
+                                    }
                                     return@IconButton
                                 }
                                 val payload = StringWriter().use { sw ->
@@ -217,10 +223,16 @@ fun CommentScreen(
                     icon = Icons.AutoMirrored.Rounded.Comment
                 )
             } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
                 LazyColumn(
                     contentPadding = PaddingValues(MdSpacing.md),
                     verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 760.dp)
                 ) {
                     items(
                         items = comments,
@@ -303,6 +315,7 @@ fun CommentScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
