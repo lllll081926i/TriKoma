@@ -11,7 +11,9 @@ An unofficial NHentai Android client, rewritten on **Material Design 3** and **J
 
 ## What is different from NClientV3
 
-This fork keeps the original API layer and replaces the whole presentation stack.
+This fork keeps the original API layer and replaces the whole presentation stack. It is a standalone
+repository, not a GitHub fork: the upstream history is preserved, so `git fetch upstream` and
+`git merge upstream/main` still apply upstream changes.
 
 | Area | NClientV3 | NClientV4 |
 | --- | --- | --- |
@@ -110,8 +112,29 @@ keyAlias=...
 storeFile=release.jks
 ```
 
-The file is git-ignored. When it is absent, release variants fall back to the debug signing key,
-so local builds never fail.
+This file is git-ignored and overrides the bundled key when present.
+
+### Signing
+
+The repository ships a fixed release key at `release.jks`, and `app/build.gradle.kts` reads it
+automatically when `keystore.properties` is absent. Local builds, CI builds, and the APKs published
+on the releases page therefore share one certificate:
+
+```text
+SHA-256  71eeaa5046966d90d64f82d2633762e70e97c46fa4fdefe6d690bf5b1c31f5ad
+SHA-1    11fdebffdbaa896963a8180204611acb429011d8
+Alias    nclientv4
+```
+
+Consequences:
+
+- A locally built APK can be installed over the published one and vice versa.
+- Anyone can rebuild a byte-identical-signature package; this project does not rely on the key for
+  authenticity.
+- Keep `keystore.properties` out of version control if you swap in your own key.
+
+> Versions up to `v1.0.1` were signed with a throwaway debug key, so upgrading from those builds to
+> `v1.0.2` or later requires one uninstall. Every release after `v1.0.2` upgrades in place.
 
 Outputs land in `app/build/outputs/apk/` and are renamed to
 `NClientV4_<version>_<abi>[_<variant>].apk`.

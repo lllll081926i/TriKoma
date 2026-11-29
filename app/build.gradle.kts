@@ -17,9 +17,14 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// 仓库内置的发布签名。任何人与 CI 都用同一把密钥，保证构建件与云端构件的签名一致。
+// 如根目录存在 keystore.properties，则优先使用外部密钥（便于高级用户替换）。
+val bundledKeystore: File = rootProject.file("release.jks")
+val useBundledKeystore = !keystorePropertiesFile.exists() && bundledKeystore.exists()
+
 val majorVersion = 1
 val minorVersion = 0
-val patchVersion = 1
+val patchVersion = 2
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
@@ -31,6 +36,13 @@ android {
                 keyPassword = keystoreProperties["keyPassword"] as String
                 storeFile = file(keystoreProperties["storeFile"] as String)
                 storePassword = keystoreProperties["storePassword"] as String
+            }
+        } else if (useBundledKeystore) {
+            create("release") {
+                keyAlias = "nclientv4"
+                keyPassword = "NClientV4Release2026"
+                storeFile = bundledKeystore
+                storePassword = "NClientV4Release2026"
             }
         }
     }
@@ -73,7 +85,7 @@ android {
             isShrinkResources = true
             versionNameSuffix = "-release"
             resValue("string", "app_name", "NClientV4")
-            signingConfig = if (keystorePropertiesFile.exists()) {
+            signingConfig = if (keystorePropertiesFile.exists() || useBundledKeystore) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
