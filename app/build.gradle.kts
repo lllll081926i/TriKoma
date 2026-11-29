@@ -69,8 +69,8 @@ android {
     }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             versionNameSuffix = "-release"
             resValue("string", "app_name", "NClientV4")
             signingConfig = if (keystorePropertiesFile.exists()) {
