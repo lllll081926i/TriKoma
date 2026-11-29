@@ -8,6 +8,8 @@ import android.util.JsonReader;
 import android.util.JsonToken;
 
 import java.io.IOException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Date;
 
 public class Comment implements Parcelable {
@@ -32,16 +34,37 @@ public class Comment implements Parcelable {
         while (reader.peek() != JsonToken.END_OBJECT) {
             switch (reader.nextName()) {
                 case "id":
-                    id = reader.nextInt();
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        id = reader.nextInt();
+                    }
                     break;
                 case "post_date":
-                    postDate = new Date(reader.nextLong() * 1000);
+                    JsonToken token = reader.peek();
+                    if (token == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else if (token == JsonToken.NUMBER) {
+                        postDate = new Date(reader.nextLong() * 1000L);
+                    } else if (token == JsonToken.STRING) {
+                        postDate = parseDateString(reader.nextString());
+                    } else {
+                        reader.skipValue();
+                    }
                     break;
                 case "body":
-                    body = reader.nextString();
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        body = reader.nextString();
+                    }
                     break;
                 case "poster":
-                    poster = new User(reader);
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        poster = new User(reader);
+                    }
                     break;
                 default:
                     reader.skipValue();
@@ -49,6 +72,25 @@ public class Comment implements Parcelable {
             }
         }
         reader.endObject();
+    }
+
+    private static Date parseDateString(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        try {
+            return new Date(Long.parseLong(raw) * 1000L);
+        } catch (NumberFormatException ignored) {
+        }
+        try {
+            return Date.from(Instant.parse(raw));
+        } catch (Exception ignored) {
+        }
+        try {
+            return Date.from(OffsetDateTime.parse(raw).toInstant());
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     protected Comment(Parcel in) {
@@ -72,7 +114,7 @@ public class Comment implements Parcelable {
         dest.writeInt(id);
         dest.writeParcelable(poster, flags);
         dest.writeString(body);
-        dest.writeLong(postDate.getTime());
+        dest.writeLong(postDate != null ? postDate.getTime() : 0L);
     }
 
     public int getId() {
@@ -84,18 +126,18 @@ public class Comment implements Parcelable {
     }
 
     public String getComment() {
-        return body;
+        return body != null ? body : "";
     }
 
     public int getPosterId() {
-        return poster.getId();
+        return poster != null ? poster.getId() : -1;
     }
 
     public String getUsername() {
-        return poster.getUsername();
+        return poster != null ? poster.getUsername() : "Anonymous";
     }
 
     public Uri getAvatarUrl() {
-        return poster.getAvatarUrl();
+        return poster != null ? poster.getAvatarUrl() : null;
     }
 }

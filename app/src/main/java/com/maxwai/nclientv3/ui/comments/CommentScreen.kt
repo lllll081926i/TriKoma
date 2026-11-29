@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -23,7 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -155,9 +154,7 @@ fun CommentScreen(
     }
 
     Scaffold(
-        modifier = modifier
-            .fillMaxSize()
-            .imePadding(),
+        modifier = modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -254,11 +251,11 @@ fun CommentScreen(
                         .fillMaxSize()
                         .widthIn(max = 760.dp)
                 ) {
-                    items(
+                    itemsIndexed(
                         items = comments,
-                        key = { it.id },
-                        contentType = { "comment_card" }
-                    ) { comment ->
+                        key = { index, item -> "${item.id}_$index" },
+                        contentType = { _, _ -> "comment_card" }
+                    ) { _, comment ->
                         var expanded by remember(comment.id) { mutableStateOf(false) }
                         ElevatedCard(
                             shape = MaterialTheme.shapes.large,
@@ -302,14 +299,17 @@ fun CommentScreen(
                                     Spacer(Modifier.width(MdSpacing.sm))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = comment.username,
+                                            text = comment.username ?: "Anonymous",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                         )
-                                        Text(
-                                            text = dateFormat.format(comment.postDate),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        val postDateText = comment.postDate?.let { dateFormat.format(it).toString() }.orEmpty()
+                                        if (postDateText.isNotEmpty()) {
+                                            Text(
+                                                text = postDateText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                     if (comment.posterId == currentUserId && currentUserId != -1) {
                                         IconButton(onClick = {
@@ -327,7 +327,7 @@ fun CommentScreen(
                                     }
                                 }
                                 Text(
-                                    text = comment.comment,
+                                    text = comment.comment.orEmpty(),
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = if (expanded) 100 else 6,
                                     overflow = TextOverflow.Ellipsis

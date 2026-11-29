@@ -20,6 +20,9 @@ class RandomActivity : GeneralActivity() {
                             putExtra("$packageName.GALLERY", g)
                         }
                         startActivity(i)
+                    },
+                    onOpenApiKey = {
+                        startActivity(Intent(this, ApiKeyActivity::class.java))
                     }
                 )
             }

@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -110,6 +109,7 @@ import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.loginapi.LoadTags
 import com.maxwai.nclientv3.loginapi.User
 import com.maxwai.nclientv3.settings.AuthStore
+import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
 import com.maxwai.nclientv3.ui.theme.MdSpacing
@@ -325,6 +325,7 @@ fun ApiKeyScreen(
                     passwordInput = ""
                     captchaToken = null
                     statusTick++
+                    CloudFavoritesStore.clearSessionOverrides()
                     onAuthChanged()
                     snackbarHostState.showSnackbar(context.getString(R.string.login_success))
                 }
@@ -386,6 +387,7 @@ fun ApiKeyScreen(
                 }
                 clipboardCandidate = null
                 statusTick++
+                CloudFavoritesStore.clearSessionOverrides()
                 onAuthChanged()
                 snackbarHostState.showSnackbar(context.getString(R.string.login_api_key_saved))
             } else if (code == -1) {
@@ -407,6 +409,7 @@ fun ApiKeyScreen(
         apiKeyInput = ""
         passwordInput = ""
         statusTick++
+        CloudFavoritesStore.clearSessionOverrides()
         onAuthChanged()
         if (wasUserToken && authHeader != null) {
             scope.launch(Dispatchers.IO) {
@@ -447,15 +450,15 @@ fun ApiKeyScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = MdSpacing.md),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = 720.dp),
+                    .widthIn(max = 720.dp)
+                    .fillMaxWidth()
+                    .padding(top = MdSpacing.xs, bottom = MdSpacing.md),
                 verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
             ) {
                 AnimatedVisibility(visible = isBusy) {
@@ -561,15 +564,13 @@ fun ApiKeyScreen(
                     transitionSpec = {
                         fadeIn(NClientMotion.enterTween()) togetherWith fadeOut(NClientMotion.exitTween())
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     label = "nativeLoginTabs"
                 ) { tab ->
                     if (tab == 0) {
                         // 原生 MD3 账号密码登录（自动解 PoW + 嵌入式 Turnstile 人机验证）
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
                         ) {
                             ElevatedCard(
@@ -740,9 +741,7 @@ fun ApiKeyScreen(
                     } else {
                         // 极简 API Key 登录（直达 user/settings#apikeys，不再跳 api-docs/）
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
                         ) {
                             AnimatedVisibility(

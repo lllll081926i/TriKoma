@@ -48,12 +48,14 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Label
@@ -88,6 +90,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -95,6 +98,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -128,9 +132,11 @@ import com.maxwai.nclientv3.components.classes.History
 import com.maxwai.nclientv3.components.status.Status
 import com.maxwai.nclientv3.components.status.StatusManager
 import com.maxwai.nclientv3.settings.AuthStore
-import com.maxwai.nclientv3.settings.Favorites
+import com.maxwai.nclientv3.settings.CloudFavoriteResult
+import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
+import com.maxwai.nclientv3.ui.favorites.FavoriteFolderPickerSheet
 import com.maxwai.nclientv3.ui.components.BookshelfSortOption
 import com.maxwai.nclientv3.ui.components.BookshelfSortSheet
 import com.maxwai.nclientv3.ui.components.BookshelfSortSpec
@@ -328,6 +334,7 @@ fun RandomScreen(
     showBackButton: Boolean,
     onBack: () -> Unit,
     onOpenGallery: (Gallery) -> Unit,
+    onOpenApiKey: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -335,9 +342,12 @@ fun RandomScreen(
     val isExpanded = configuration.screenWidthDp >= 700
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
 
     var currentGallery by remember { mutableStateOf<Gallery?>(null) }
     var isFavorite by remember { mutableStateOf(false) }
+    var hasFolders by remember { mutableStateOf(false) }
+    var showFolderPicker by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var censorRevealed by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -348,6 +358,12 @@ fun RandomScreen(
         label = "shuffleSpin"
     )
 
+    LaunchedEffect(cloudSyncVersion, currentGallery?.id) {
+        val g = currentGallery ?: return@LaunchedEffect
+        isFavorite = CloudFavoritesStore.resolvedFavoriteState(g.id, g.isOnlineFavorite)
+        hasFolders = CloudFavoritesStore.getGalleryFolderIds(g.id).isNotEmpty()
+    }
+
     LaunchedEffect(shuffleTrigger) {
         isLoading = true
         censorRevealed = false
@@ -357,10 +373,11 @@ fun RandomScreen(
             object : InspectorV3.DefaultInspectorResponse() {
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
                     val g = galleries.firstOrNull() as? Gallery
-                    val fav = g != null && Favorites.isFavorite(g)
+                    val fav = g != null && CloudFavoritesStore.resolvedFavoriteState(g.id, g.isOnlineFavorite)
                     scope.launch(Dispatchers.Main) {
                         currentGallery = g
                         isFavorite = fav
+                        hasFolders = if (g != null) CloudFavoritesStore.getGalleryFolderIds(g.id).isNotEmpty() else false
                         isLoading = false
                     }
                 }
@@ -505,18 +522,53 @@ fun RandomScreen(
                             }
                             FilledTonalButton(
                                 onClick = {
-                                    isFavorite = if (isFavorite) {
-                                        Favorites.removeFavorite(g)
-                                        false
-                                    } else {
-                                        Favorites.addFavorite(g)
-                                        true
+                                    val targetFav = !isFavorite
+                                    isFavorite = targetFav
+                                    scope.launch {
+                                        when (val res = CloudFavoritesStore.setCloudFavorite(context, g.id, targetFav)) {
+                                            is CloudFavoriteResult.Success -> {
+                                                isFavorite = res.favorited
+                                                if (res.favorited) {
+                                                    val act = snackbarHostState.showSnackbar(
+                                                        message = context.getString(R.string.added_to_cloud_favorites),
+                                                        actionLabel = context.getString(R.string.fav_folder_organize)
+                                                    )
+                                                    if (act == SnackbarResult.ActionPerformed) {
+                                                        showFolderPicker = true
+                                                    }
+                                                } else {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                                                }
+                                            }
+                                            CloudFavoriteResult.NotLoggedIn -> {
+                                                isFavorite = !targetFav
+                                                val act = snackbarHostState.showSnackbar(
+                                                    message = context.getString(R.string.login_required_online_fav),
+                                                    actionLabel = context.getString(R.string.sign_in_now)
+                                                )
+                                                if (act == SnackbarResult.ActionPerformed) {
+                                                    onOpenApiKey()
+                                                }
+                                            }
+                                            else -> {
+                                                isFavorite = !targetFav
+                                                snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                            }
+                                        }
                                     }
                                 }
                             ) {
                                 Icon(
                                     imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    contentDescription = stringResource(R.string.toggle_favorite)
+                                    contentDescription = stringResource(R.string.online_favorites)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = { showFolderPicker = true }
+                            ) {
+                                Icon(
+                                    imageVector = if (hasFolders) Icons.Rounded.Folder else Icons.Rounded.CreateNewFolder,
+                                    contentDescription = stringResource(R.string.fav_folder_select_title)
                                 )
                             }
                         }
@@ -566,6 +618,20 @@ fun RandomScreen(
                 }
             }
             }
+        }
+    }
+
+    currentGallery?.let { activeGallery ->
+        if (showFolderPicker) {
+            FavoriteFolderPickerSheet(
+                gallery = activeGallery,
+                isCloudFavorited = isFavorite,
+                showRemoveCloudFavorite = isFavorite,
+                onCloudFavorited = { nowFav -> isFavorite = nowFav },
+                onRequireLogin = onOpenApiKey,
+                onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                onDismiss = { showFolderPicker = false }
+            )
         }
     }
 }

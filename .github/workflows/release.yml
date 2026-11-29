@@ -42,24 +42,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          cat << 'EOF' > release_notes.md
+          VERSION_NO_V="${TAG_NAME#v}"
+          cat << EOF > release_notes.md
           ## NClientV4 ${TAG_NAME}
 
           ### 安装包说明
-          - **NClientV4_1.0.0_arm64-v8a.apk**：适用于主流 64 位 ARM Android 设备与平板（推荐）
-          - **NClientV4_1.0.0_armeabi-v7a.apk**：适用于 32 位 ARM Android 设备
-          - **NClientV4_1.0.0_universal.apk**：全架构通用安装包
+          - **NClientV4_${VERSION_NO_V}_arm64-v8a.apk**：适用于主流 64 位 ARM Android 设备与平板（推荐）
+          - **NClientV4_${VERSION_NO_V}_armeabi-v7a.apk**：适用于 32 位 ARM Android 设备
+          - **NClientV4_${VERSION_NO_V}_universal.apk**：全架构通用安装包
 
-          ### 核心更新
-          - **品牌更名 NClientV4 & 全界面 MD3 统一**：全量升级 Material Design 3 界面与弹窗，精简所有引导说明
-          - **原生账号密码登录**：直连最新 `/api/v2/auth/login`，内置 SHA-256 PoW 求解 + 嵌入式 Turnstile 验证，支持 User Token 自动续期；同步保留 API Key 粘贴登录并修正跳转地址为 `user/settings#apikeys`
-          - **同步最新 nhentai API v2 规范**：适配新版分页评论、黑名单 `{added/removed}` 更新及收藏返回结构
-          - **深度内存优化**：接入自定义 `NClientGlideModule`（RGB_565 解码 + 内存/磁盘上限控制），限制阅读器大图解码上限与后台回收
-          - **平板横竖屏专属优化**：平板竖屏切换侧边 NavigationRail，横屏启用大屏永久双栏、双栏设置与自适应网格列数
-          - **书架多维度排序**：本地收藏、本地下载、状态分类支持 9~11 种排序方式与升降序切换
-          - **共享封面圆角与全局动画**：修复详情页返回时封面圆角变方形问题，升级斜向扫光骨架屏、页间过渡与隐私锁屏/屏保界面
+          ### 本次更新 (${TAG_NAME})
+          - **全面切换纯云端收藏 & 自定义收藏夹**：移除本地收藏拆分，详情页与随机页收藏操作全部直连云端 \`/api/v2/galleries/{id}/favorite\`；收藏页改为纯云端收藏并支持自定义彩色收藏夹创建、编辑、归类与按文件夹筛选
+          - **修复登录页输入法遮挡/折叠**：移除重复 \`imePadding\` 并将登录表单重构为统一外层滚动容器，弹出软键盘时账号/密码及 API Key 输入框始终完整可见
+          - **修复打开评论区闪退**：修正评论发布者 JSON \`username\` 字段解析错位引发的空指针崩溃，完善时间戳/空字段容错及 Compose 列表键安全性
           EOF
-          sed -i "s/\${TAG_NAME}/${TAG_NAME}/g" release_notes.md
 
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" \

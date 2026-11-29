@@ -26,6 +26,9 @@ class FavoriteActivity : GeneralActivity() {
                             putExtra("$packageName.FAVORITE", true)
                         }
                         startActivity(i)
+                    },
+                    onOpenApiKey = {
+                        startActivity(Intent(this, ApiKeyActivity::class.java))
                     }
                 )
             }

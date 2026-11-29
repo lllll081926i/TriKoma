@@ -6,6 +6,7 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -18,6 +19,7 @@ import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.api.components.Tag;
 import com.maxwai.nclientv3.api.components.TagList;
 import com.maxwai.nclientv3.api.enums.ApiRequestType;
+import com.maxwai.nclientv3.api.enums.Language;
 import com.maxwai.nclientv3.api.enums.TagStatus;
 import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.api.enums.TitleType;
@@ -36,8 +38,12 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 @SuppressLint("Range")
 public class Queries {
@@ -1083,6 +1089,210 @@ public class Queries {
             values.put(COLOR, newStatus.color);
             db.update(TABLE_NAME, values, NAME + "=?", new String[]{oldStatus.name});
             StatusMangaTable.update(oldStatus, newStatus);
+        }
+    }
+
+    public static class FavoriteFolderTable {
+        public static final String FOLDER_TABLE = "FavoriteFolder";
+        public static final String ITEM_TABLE = "FavoriteFolderItem";
+
+        static final String CREATE_FOLDER_TABLE = "CREATE TABLE IF NOT EXISTS `FavoriteFolder` (" +
+            "`id` INTEGER PRIMARY KEY AUTOINCREMENT, " +
+            "`name` TEXT NOT NULL UNIQUE, " +
+            "`color` INT NOT NULL, " +
+            "`created_at` INT NOT NULL" +
+            ");";
+
+        static final String CREATE_ITEM_TABLE = "CREATE TABLE IF NOT EXISTS `FavoriteFolderItem` (" +
+            "`gallery_id` INT NOT NULL, " +
+            "`folder_id` INTEGER NOT NULL, " +
+            "`title` TEXT NOT NULL DEFAULT '', " +
+            "`media_id` INT NOT NULL DEFAULT 0, " +
+            "`thumbnail` TEXT NOT NULL DEFAULT '', " +
+            "`language` INT NOT NULL DEFAULT 0, " +
+            "`added_at` INT NOT NULL, " +
+            "PRIMARY KEY(`gallery_id`, `folder_id`), " +
+            "FOREIGN KEY(`folder_id`) REFERENCES `FavoriteFolder`(`id`) ON UPDATE CASCADE ON DELETE CASCADE" +
+            ");";
+
+        public static final class FolderRecord {
+            public final long id;
+            public final String name;
+            public final int color;
+            public final int count;
+
+            public FolderRecord(long id, String name, int color, int count) {
+                this.id = id;
+                this.name = name;
+                this.color = color;
+                this.count = count;
+            }
+        }
+
+        private static void ensureTablesExist() {
+            if (db == null || !db.isOpen()) return;
+            db.execSQL(CREATE_FOLDER_TABLE);
+            db.execSQL(CREATE_ITEM_TABLE);
+        }
+
+        public static List<FolderRecord> getAllFolders() {
+            ensureTablesExist();
+            List<FolderRecord> list = new ArrayList<>();
+            if (db == null || !db.isOpen()) return list;
+            String query = "SELECT f.id, f.name, f.color, COUNT(i.gallery_id) AS item_count " +
+                "FROM " + FOLDER_TABLE + " f LEFT JOIN " + ITEM_TABLE + " i ON f.id = i.folder_id " +
+                "GROUP BY f.id ORDER BY f.created_at ASC, f.id ASC";
+            try (Cursor c = db.rawQuery(query, null)) {
+                if (c.moveToFirst()) {
+                    do {
+                        list.add(new FolderRecord(
+                            c.getLong(0),
+                            c.getString(1),
+                            c.getInt(2),
+                            c.getInt(3)
+                        ));
+                    } while (c.moveToNext());
+                }
+            }
+            return list;
+        }
+
+        public static long createFolder(@NonNull String name, int color) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen()) return -1L;
+            String trimmed = name.trim();
+            if (trimmed.isEmpty()) return -1L;
+            ContentValues values = new ContentValues(3);
+            values.put("name", trimmed);
+            values.put("color", color);
+            values.put("created_at", System.currentTimeMillis());
+            return db.insertWithOnConflict(FOLDER_TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE);
+        }
+
+        public static boolean renameFolder(long folderId, @NonNull String newName, int color) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen()) return false;
+            String trimmed = newName.trim();
+            if (trimmed.isEmpty()) return false;
+            ContentValues values = new ContentValues(2);
+            values.put("name", trimmed);
+            values.put("color", color);
+            try {
+                return db.update(FOLDER_TABLE, values, "id=?", new String[]{String.valueOf(folderId)}) > 0;
+            } catch (Exception e) {
+                LogUtility.w("Rename folder conflict", e);
+                return false;
+            }
+        }
+
+        public static void deleteFolder(long folderId) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen()) return;
+            db.delete(ITEM_TABLE, "folder_id=?", new String[]{String.valueOf(folderId)});
+            db.delete(FOLDER_TABLE, "id=?", new String[]{String.valueOf(folderId)});
+        }
+
+        public static List<Long> getFolderIdsForGallery(int galleryId) {
+            ensureTablesExist();
+            List<Long> ids = new ArrayList<>();
+            if (db == null || !db.isOpen() || galleryId <= 0) return ids;
+            try (Cursor c = db.rawQuery("SELECT folder_id FROM " + ITEM_TABLE + " WHERE gallery_id=?", new String[]{String.valueOf(galleryId)})) {
+                if (c.moveToFirst()) {
+                    do {
+                        ids.add(c.getLong(0));
+                    } while (c.moveToNext());
+                }
+            }
+            return ids;
+        }
+
+        public static Map<Integer, Set<Long>> getAllGalleryFolderMap() {
+            ensureTablesExist();
+            Map<Integer, Set<Long>> map = new HashMap<>();
+            if (db == null || !db.isOpen()) return map;
+            try (Cursor c = db.rawQuery("SELECT gallery_id, folder_id FROM " + ITEM_TABLE, null)) {
+                if (c.moveToFirst()) {
+                    do {
+                        int gid = c.getInt(0);
+                        long fid = c.getLong(1);
+                        map.computeIfAbsent(gid, k -> new HashSet<>()).add(fid);
+                    } while (c.moveToNext());
+                }
+            }
+            return map;
+        }
+
+        public static void setGalleryInFolder(
+            int galleryId,
+            long folderId,
+            boolean inFolder,
+            @Nullable String title,
+            int mediaId,
+            @Nullable String thumbnail,
+            int languageOrdinal
+        ) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen() || galleryId <= 0) return;
+            if (!inFolder) {
+                db.delete(ITEM_TABLE, "gallery_id=? AND folder_id=?", new String[]{String.valueOf(galleryId), String.valueOf(folderId)});
+                return;
+            }
+            ContentValues values = new ContentValues(7);
+            values.put("gallery_id", galleryId);
+            values.put("folder_id", folderId);
+            values.put("title", title != null ? title : ("#" + galleryId));
+            values.put("media_id", mediaId);
+            values.put("thumbnail", thumbnail != null ? thumbnail : "");
+            values.put("language", languageOrdinal);
+            values.put("added_at", System.currentTimeMillis());
+            db.insertWithOnConflict(ITEM_TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+
+        public static void refreshGallerySnapshot(
+            int galleryId,
+            @NonNull String title,
+            int mediaId,
+            @NonNull String thumbnail,
+            int languageOrdinal
+        ) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen() || galleryId <= 0) return;
+            ContentValues values = new ContentValues(4);
+            values.put("title", title);
+            values.put("media_id", mediaId);
+            values.put("thumbnail", thumbnail);
+            values.put("language", languageOrdinal);
+            db.update(ITEM_TABLE, values, "gallery_id=?", new String[]{String.valueOf(galleryId)});
+        }
+
+        public static void removeGalleryFromAllFolders(int galleryId) {
+            ensureTablesExist();
+            if (db == null || !db.isOpen() || galleryId <= 0) return;
+            db.delete(ITEM_TABLE, "gallery_id=?", new String[]{String.valueOf(galleryId)});
+        }
+
+        public static List<SimpleGallery> getFolderGalleries(long folderId) {
+            ensureTablesExist();
+            List<SimpleGallery> items = new ArrayList<>();
+            if (db == null || !db.isOpen()) return items;
+            Language[] langs = Language.values();
+            String query = "SELECT gallery_id, title, media_id, thumbnail, language FROM " + ITEM_TABLE +
+                " WHERE folder_id=? ORDER BY added_at DESC";
+            try (Cursor c = db.rawQuery(query, new String[]{String.valueOf(folderId)})) {
+                if (c.moveToFirst()) {
+                    do {
+                        int gid = c.getInt(0);
+                        String title = c.getString(1);
+                        int mediaId = c.getInt(2);
+                        String thumb = c.getString(3);
+                        int langIdx = c.getInt(4);
+                        Language lang = (langIdx >= 0 && langIdx < langs.length) ? langs[langIdx] : Language.UNKNOWN;
+                        Uri thumbUri = thumb != null && !thumb.isEmpty() ? Uri.parse(thumb) : Uri.EMPTY;
+                        items.add(new SimpleGallery(title != null ? title : ("#" + gid), gid, mediaId, thumbUri, lang, new TagList()));
+                    } while (c.moveToNext());
+                }
+            }
+            return items;
         }
     }
 }

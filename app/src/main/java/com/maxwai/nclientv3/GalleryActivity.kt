@@ -76,6 +76,9 @@ class GalleryActivity : GeneralActivity() {
                             putExtra("$packageName.GALLERYID", id)
                         }
                         startActivity(i)
+                    },
+                    onOpenApiKey = {
+                        startActivity(Intent(this@GalleryActivity, ApiKeyActivity::class.java))
                     }
                 )
             }

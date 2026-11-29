@@ -31,13 +31,25 @@ public class User implements Parcelable {
         while (reader.peek() != JsonToken.END_OBJECT) {
             switch (reader.nextName()) {
                 case "id":
-                    id = reader.nextInt();
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        id = reader.nextInt();
+                    }
                     break;
-                case "post_date":
-                    username = reader.nextString();
+                case "username":
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        username = reader.nextString();
+                    }
                     break;
                 case "avatar_url":
-                    avatarUrl = reader.nextString();
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        avatarUrl = reader.nextString();
+                    }
                     break;
                 default:
                     reader.skipValue();
@@ -70,10 +82,17 @@ public class User implements Parcelable {
     }
 
     public Uri getAvatarUrl() {
-        return Uri.parse(String.format(Locale.US, "https://i.%s/%s", Utility.getHost(), avatarUrl));
+        if (avatarUrl == null || avatarUrl.isEmpty()) {
+            return null;
+        }
+        if (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) {
+            return Uri.parse(avatarUrl);
+        }
+        String normalized = avatarUrl.startsWith("/") ? avatarUrl.substring(1) : avatarUrl;
+        return Uri.parse(String.format(Locale.US, "https://i.%s/%s", Utility.getHost(), normalized));
     }
 
     public String getUsername() {
-        return username;
+        return username != null ? username : "Anonymous";
     }
 }

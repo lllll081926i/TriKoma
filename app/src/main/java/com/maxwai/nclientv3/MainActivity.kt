@@ -426,6 +426,9 @@ private fun NClientAdaptiveApp(
                     onBack = { navigator.goBack() },
                     onOpenGallery = openGallery,
                     onOpenSimpleGallery = openSimpleGallery,
+                    onOpenGalleryById = { gid ->
+                        navigator.navigate(NClientRoute.GalleryDetailRoute(galleryId = gid))
+                    },
                     onOpenOnlineFavorites = openOnlineFavorites,
                     onOpenApiKey = { navigator.navigate(NClientRoute.ApiKeyRoute) },
                     onScrollDirectionChanged = { scrollingUp -> islandScrollVisible = scrollingUp },
@@ -527,6 +530,7 @@ private fun NClientAdaptiveApp(
                     onOpenRelatedGallery = openGallery,
                     onOpenRelatedLocal = openLocalFolder,
                     onOpenComments = { id -> navigator.navigate(NClientRoute.CommentsRoute(id)) },
+                    onOpenApiKey = { navigator.navigate(NClientRoute.ApiKeyRoute) },
                     onOpenReader = { gal, dir, pageOneBased ->
                         val gKey = NavTransferCache.putGallery(gal)
                         val fKey = dir?.let { NavTransferCache.putFolder(it) }
@@ -602,7 +606,8 @@ private fun NClientAdaptiveApp(
                 RandomScreen(
                     showBackButton = true,
                     onBack = { navigator.goBack() },
-                    onOpenGallery = openGallery
+                    onOpenGallery = openGallery,
+                    onOpenApiKey = { navigator.navigate(NClientRoute.ApiKeyRoute) }
                 )
             }
 

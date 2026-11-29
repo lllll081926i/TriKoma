@@ -60,9 +60,11 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Public
@@ -93,6 +95,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -144,8 +147,10 @@ import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2
 import com.maxwai.nclientv3.components.status.StatusManager
 import com.maxwai.nclientv3.files.GalleryFolder
 import com.maxwai.nclientv3.settings.AuthStore
-import com.maxwai.nclientv3.settings.Favorites
+import com.maxwai.nclientv3.settings.CloudFavoriteResult
+import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
+import com.maxwai.nclientv3.ui.favorites.FavoriteFolderPickerSheet
 import com.maxwai.nclientv3.ui.components.DownloadRangeBottomSheet
 import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.GalleryCard
@@ -185,8 +190,8 @@ data class GalleryDetailUiState(
     val isLocal: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null,
-    val isLocalFavorite: Boolean = false,
-    val isOnlineFavorite: Boolean = false,
+    val isCloudFavorite: Boolean = false,
+    val assignedFolders: List<Queries.FavoriteFolderTable.FolderRecord> = emptyList(),
     val statusName: String = StatusManager.DEFAULT_STATUS,
     val statusColor: Int = 0,
     val resumePage: Int = -1,
@@ -217,7 +222,16 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
 
         val cached = NavTransferCache.getGallery(transferKey)
         if (cached != null && cached !is SimpleGallery) {
-            applyLoadedGallery(cached, isLocal || cached is LocalGallery)
+            val cachedIsLocal = isLocal || cached is LocalGallery
+            applyLoadedGallery(cached, cachedIsLocal)
+            if (!cachedIsLocal && cached.id > 0 && AuthStore.hasValidApiKey(appContext)) {
+                viewModelScope.launch {
+                    val synced = CloudFavoritesStore.syncCloudFavoriteState(appContext, cached.id)
+                    if (synced != null) {
+                        _uiState.update { it.copy(isCloudFavorite = synced) }
+                    }
+                }
+            }
             return
         }
         val simplePreview = cached as? SimpleGallery
@@ -252,14 +266,16 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             val previewStatus = Queries.StatusMangaTable.getStatus(targetId)
             val previewResume = Queries.ResumeTable.pageFromId(targetId)
-            val isLocalFav = simplePreview?.let { sg -> Favorites.isFavorite(sg) } ?: false
+            val previewFolders = loadAssignedFolders(targetId)
+            val isPreviewCloudFav = CloudFavoritesStore.resolvedFavoriteState(targetId, false)
             _uiState.update {
                 if (it.gallery != null) it
                 else it.copy(
                     statusName = previewStatus.name,
                     statusColor = previewStatus.color,
                     resumePage = previewResume,
-                    isLocalFavorite = isLocalFav
+                    isCloudFavorite = isPreviewCloudFav,
+                    assignedFolders = previewFolders
                 )
             }
         }
@@ -267,6 +283,7 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
             override fun onSuccess(galleries: MutableList<GenericGallery>) {
                 val g = galleries.firstOrNull() as? Gallery
                 if (g != null && g.isValid) {
+                    CloudFavoritesStore.recordKnownState(g.id, g.isOnlineFavorite)
                     applyLoadedGallery(g, false)
                 } else {
                     _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
@@ -312,7 +329,9 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
 
             val status = Queries.StatusMangaTable.getStatus(gallery.id)
             val resume = Queries.ResumeTable.pageFromId(gallery.id)
-            val isLocalFav = Favorites.isFavorite(gallery)
+            val serverFav = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true
+            val isCloudFav = CloudFavoritesStore.resolvedFavoriteState(gallery.id, serverFav)
+            val assignedFolders = loadAssignedFolders(gallery.id)
             _uiState.update {
                 it.copy(
                     gallery = gallery,
@@ -321,14 +340,21 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                     isLocal = isLocal,
                     isLoading = false,
                     error = null,
-                    isLocalFavorite = isLocalFav,
-                    isOnlineFavorite = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true,
+                    isCloudFavorite = isCloudFav,
+                    assignedFolders = assignedFolders,
                     statusName = status.name,
                     statusColor = status.color,
                     resumePage = resume
                 )
             }
         }
+    }
+
+    private fun loadAssignedFolders(galleryId: Int): List<Queries.FavoriteFolderTable.FolderRecord> {
+        if (galleryId <= 0) return emptyList()
+        val ids = Queries.FavoriteFolderTable.getFolderIdsForGallery(galleryId).toSet()
+        if (ids.isEmpty()) return emptyList()
+        return Queries.FavoriteFolderTable.getAllFolders().filter { it.id in ids }
     }
 
     fun refreshMeta() {
@@ -336,10 +362,13 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             val status = Queries.StatusMangaTable.getStatus(g.id)
             val resume = Queries.ResumeTable.pageFromId(g.id)
-            val isLocalFav = Favorites.isFavorite(g)
+            val serverFav = !_uiState.value.isLocal && (g as? Gallery)?.isOnlineFavorite == true
+            val isCloudFav = CloudFavoritesStore.resolvedFavoriteState(g.id, serverFav)
+            val assignedFolders = loadAssignedFolders(g.id)
             _uiState.update {
                 it.copy(
-                    isLocalFavorite = isLocalFav,
+                    isCloudFavorite = isCloudFav,
+                    assignedFolders = assignedFolders,
                     statusName = status.name,
                     statusColor = status.color,
                     resumePage = resume
@@ -348,45 +377,33 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun toggleLocalFavorite() {
+    fun toggleCloudFavorite(
+        onNotLoggedIn: () -> Unit,
+        onAdded: () -> Unit,
+        onRemoved: () -> Unit,
+        onError: () -> Unit
+    ) {
         val g = _uiState.value.gallery ?: return
-        val currentlyFav = _uiState.value.isLocalFavorite
-        if (currentlyFav) {
-            _uiState.update { it.copy(isLocalFavorite = false) }
-            viewModelScope.launch(Dispatchers.IO) { Favorites.removeFavorite(g) }
-        } else if (g is Gallery) {
-            _uiState.update { it.copy(isLocalFavorite = true) }
-            viewModelScope.launch(Dispatchers.IO) { Favorites.addFavorite(g) }
+        val wasFav = _uiState.value.isCloudFavorite
+        val targetFav = !wasFav
+        _uiState.update { it.copy(isCloudFavorite = targetFav) }
+        viewModelScope.launch {
+            when (val res = CloudFavoritesStore.setCloudFavorite(appContext, g.id, targetFav)) {
+                is CloudFavoriteResult.Success -> {
+                    val folders = withContext(Dispatchers.IO) { loadAssignedFolders(g.id) }
+                    _uiState.update { it.copy(isCloudFavorite = res.favorited, assignedFolders = folders) }
+                    if (res.favorited) onAdded() else onRemoved()
+                }
+                CloudFavoriteResult.NotLoggedIn -> {
+                    _uiState.update { it.copy(isCloudFavorite = wasFav) }
+                    onNotLoggedIn()
+                }
+                else -> {
+                    _uiState.update { it.copy(isCloudFavorite = wasFav) }
+                    onError()
+                }
+            }
         }
-    }
-
-    fun toggleOnlineFavorite(onError: (() -> Unit)? = null) {
-        val g = _uiState.value.gallery ?: return
-        val wasFav = _uiState.value.isOnlineFavorite
-        _uiState.update { it.copy(isOnlineFavorite = !wasFav) }
-        val url = String.format(Locale.US, "%sgalleries/%d/favorite", Utility.getApiBaseUrl(), g.id)
-        Global.getClient(appContext)
-            .newCall(Request.Builder().url(url).method(if (wasFav) "DELETE" else "POST", RequestBody.EMPTY).build())
-            .enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    _uiState.update { it.copy(isOnlineFavorite = wasFav) }
-                    onError?.invoke()
-                }
-                override fun onResponse(call: Call, response: Response) {
-                    response.use { resp ->
-                        if (!resp.isSuccessful) {
-                            _uiState.update { it.copy(isOnlineFavorite = wasFav) }
-                            onError?.invoke()
-                            return
-                        }
-                        val body = resp.body?.string().orEmpty()
-                        val nowFav = runCatching {
-                            org.json.JSONObject(body).optBoolean("favorited", !wasFav)
-                        }.getOrElse { !wasFav }
-                        _uiState.update { it.copy(isOnlineFavorite = nowFav) }
-                    }
-                }
-            })
     }
 
     fun cycleColumns() {
@@ -463,10 +480,12 @@ fun GalleryDetailScreen(
     onOpenRelatedGallery: (Gallery) -> Unit,
     onOpenRelatedLocal: (File) -> Unit,
     onOpenComments: (Int) -> Unit,
+    onOpenApiKey: () -> Unit = {},
     onOpenReader: ((GenericGallery, GalleryFolder?, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
+    val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
@@ -478,9 +497,14 @@ fun GalleryDetailScreen(
     val pageAngles = remember { mutableStateMapOf<Int, Int>() }
     var showDownloadSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
+    var showFolderPickerSheet by remember { mutableStateOf(false) }
     var showCreateStatusDialog by remember { mutableStateOf(false) }
     var pageOptionTarget by remember { mutableStateOf<Int?>(null) }
     var shareCaptionPage by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(cloudSyncVersion) {
+        viewModel.refreshMeta()
+    }
 
     val requestStorageThenDownload = rememberStoragePermissionRequester {
         showDownloadSheet = true
@@ -608,7 +632,6 @@ fun GalleryDetailScreen(
                 val displayLanguage = (gallery as? Gallery)?.language ?: preview?.language ?: Language.UNKNOWN
                 val data = gallery?.galleryData
                 val isValidOnline = gallery != null && gallery.isValid && !state.isLocal
-                val hasApiKey = AuthStore.hasValidApiKey(context)
 
                 val infoAndTagsSection: @Composable (Modifier) -> Unit = { secMod ->
                     val tagTypes = listOf(
@@ -717,6 +740,19 @@ fun GalleryDetailScreen(
                                             leadingIcon = if (state.statusColor == 0) Icons.Rounded.Label else null,
                                             onClick = { if (gallery != null) showStatusSheet = true }
                                         )
+                                        if (state.assignedFolders.isNotEmpty()) {
+                                            val firstFolder = state.assignedFolders.first()
+                                            val folderLabel = if (state.assignedFolders.size == 1) {
+                                                firstFolder.name
+                                            } else {
+                                                "${firstFolder.name} +${state.assignedFolders.size - 1}"
+                                            }
+                                            DetailMetaPill(
+                                                text = folderLabel,
+                                                badgeColor = Color(firstFolder.color or 0xFF000000.toInt()),
+                                                onClick = { if (isValidOnline) showFolderPickerSheet = true }
+                                            )
+                                        }
                                         val flag = Global.getLanguageFlag(displayLanguage)
                                         if (flag.isNotEmpty()) {
                                             DetailMetaPill(text = flag, onClick = {})
@@ -781,56 +817,73 @@ fun GalleryDetailScreen(
 
                                 if (isValidOnline) {
                                     val favScale by animateFloatAsState(
-                                        targetValue = if (state.isLocalFavorite) 1.12f else 1f,
+                                        targetValue = if (state.isCloudFavorite) 1.12f else 1f,
                                         animationSpec = NClientMotion.snappySpring(),
                                         label = "favScale"
                                     )
                                     FilledTonalIconButton(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            viewModel.toggleLocalFavorite()
+                                            viewModel.toggleCloudFavorite(
+                                                onNotLoggedIn = {
+                                                    scope.launch {
+                                                        val res = snackbarHostState.showSnackbar(
+                                                            message = context.getString(R.string.login_required_online_fav),
+                                                            actionLabel = context.getString(R.string.sign_in_now)
+                                                        )
+                                                        if (res == SnackbarResult.ActionPerformed) {
+                                                            onOpenApiKey()
+                                                        }
+                                                    }
+                                                },
+                                                onAdded = {
+                                                    scope.launch {
+                                                        val res = snackbarHostState.showSnackbar(
+                                                            message = context.getString(R.string.added_to_cloud_favorites),
+                                                            actionLabel = context.getString(R.string.fav_folder_organize)
+                                                        )
+                                                        if (res == SnackbarResult.ActionPerformed) {
+                                                            showFolderPickerSheet = true
+                                                        }
+                                                    }
+                                                },
+                                                onRemoved = {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                                                    }
+                                                },
+                                                onError = {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                    }
+                                                }
+                                            )
                                         },
                                         modifier = Modifier
                                             .size(38.dp)
                                             .graphicsLayer { scaleX = favScale; scaleY = favScale }
                                     ) {
                                         Icon(
-                                            imageVector = if (state.isLocalFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                            contentDescription = stringResource(R.string.toggle_favorite),
-                                            tint = if (state.isLocalFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            imageVector = if (state.isCloudFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                            contentDescription = stringResource(R.string.online_favorites),
+                                            tint = if (state.isCloudFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
 
-                                    if (hasApiKey) {
-                                        val onlineFavScale by animateFloatAsState(
-                                            targetValue = if (state.isOnlineFavorite) 1.12f else 1f,
-                                            animationSpec = NClientMotion.snappySpring(),
-                                            label = "onlineFavScale"
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showFolderPickerSheet = true
+                                        },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.assignedFolders.isNotEmpty()) Icons.Rounded.Folder else Icons.Rounded.CreateNewFolder,
+                                            contentDescription = stringResource(R.string.fav_folder_select_title),
+                                            tint = if (state.assignedFolders.isNotEmpty()) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        FilledTonalIconButton(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.toggleOnlineFavorite {
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .graphicsLayer {
-                                                    scaleX = onlineFavScale
-                                                    scaleY = onlineFavScale
-                                                }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (state.isOnlineFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                                                contentDescription = stringResource(R.string.toggle_online_favorite),
-                                                tint = if (state.isOnlineFavorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
                                     }
 
                                     FilledTonalIconButton(
@@ -1179,6 +1232,31 @@ fun GalleryDetailScreen(
                 }
             },
             onDismiss = { showDownloadSheet = false }
+        )
+    }
+
+    if (showFolderPickerSheet && gallery != null && !state.isLocal && gallery.isValid) {
+        FavoriteFolderPickerSheet(
+            gallery = gallery,
+            isCloudFavorited = state.isCloudFavorite,
+            showRemoveCloudFavorite = state.isCloudFavorite,
+            onCloudFavorited = { viewModel.refreshMeta() },
+            onRequireLogin = {
+                scope.launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = context.getString(R.string.login_required_online_fav),
+                        actionLabel = context.getString(R.string.sign_in_now)
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        onOpenApiKey()
+                    }
+                }
+            },
+            onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            onDismiss = {
+                showFolderPickerSheet = false
+                viewModel.refreshMeta()
+            }
         )
     }
 

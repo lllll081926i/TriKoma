@@ -63,13 +63,13 @@ public class SimpleGallery extends GenericGallery {
         thumbnail = Uri.parse(c.getString(c.getColumnIndex(Queries.HistoryTable.THUMB)));
     }
 
-    private SimpleGallery(String title, int id, int mediaId, Uri thumbnail, Language language, TagList tags) {
+    public SimpleGallery(String title, int id, int mediaId, Uri thumbnail, Language language, TagList tags) {
         this.title = title;
         this.id = id;
         this.mediaId = mediaId;
         this.thumbnail = thumbnail;
-        this.language = language;
-        this.tags = tags;
+        this.language = language != null ? language : Language.UNKNOWN;
+        this.tags = tags != null ? tags : new TagList();
     }
 
     public SimpleGallery(Gallery gallery) {

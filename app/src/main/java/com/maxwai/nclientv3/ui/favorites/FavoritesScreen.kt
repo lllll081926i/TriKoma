@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,59 +20,83 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.api.InspectorV3
 import com.maxwai.nclientv3.api.SimpleGallery
@@ -78,28 +104,32 @@ import com.maxwai.nclientv3.api.components.Gallery
 import com.maxwai.nclientv3.api.components.GenericGallery
 import com.maxwai.nclientv3.api.enums.Language
 import com.maxwai.nclientv3.async.database.Queries
-import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2
 import com.maxwai.nclientv3.settings.AuthStore
+import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
-import com.maxwai.nclientv3.ui.components.BookshelfSortOption
-import com.maxwai.nclientv3.ui.components.BookshelfSortSheet
-import com.maxwai.nclientv3.ui.components.BookshelfSortSpec
 import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.GalleryCard
 import com.maxwai.nclientv3.ui.components.GallerySkeletonGrid
-import com.maxwai.nclientv3.ui.components.Md3ConfirmDialog
 import com.maxwai.nclientv3.ui.components.ScrollToTopFab
 import com.maxwai.nclientv3.ui.components.TrackScrollDirection
 import com.maxwai.nclientv3.ui.components.WithTooltip
 import com.maxwai.nclientv3.ui.components.computeAdaptiveColumns
-import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
 import com.maxwai.nclientv3.ui.components.sharedGalleryCover
-import com.maxwai.nclientv3.ui.components.sortGalleryBookshelf
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val FILTER_ALL = -1L
+private const val FILTER_UNCATEGORIZED = -2L
+
+private enum class CloudFavSortOption(val labelRes: Int) {
+    CLOUD_DEFAULT(R.string.fav_cloud_sort_default),
+    TITLE_ASC(R.string.sort_by_title),
+    GALLERY_ID_DESC(R.string.sort_by_gallery_id),
+    RANDOM(R.string.random)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,7 +140,8 @@ fun FavoritesScreen(
     onOpenDrawer: () -> Unit = {},
     onOpenGallery: (Gallery) -> Unit,
     onOpenSimpleGallery: ((SimpleGallery) -> Unit)? = null,
-    onOpenOnlineFavorites: () -> Unit,
+    onOpenGalleryById: ((Int) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onOpenOnlineFavorites: () -> Unit = {},
     onOpenApiKey: () -> Unit = {},
     onScrollDirectionChanged: (Boolean) -> Unit = {},
     bottomOverlayPadding: Dp = 0.dp,
@@ -118,6 +149,8 @@ fun FavoritesScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val gridState = rememberLazyGridState()
@@ -125,123 +158,89 @@ fun FavoritesScreen(
     TrackScrollDirection(gridState, onScrollDirectionChanged)
 
     val prefs = remember { context.getSharedPreferences("Settings", android.content.Context.MODE_PRIVATE) }
-    var isOnlineTab by rememberSaveable { mutableStateOf(false) }
+    val syncVersion by CloudFavoritesStore.syncVersion.collectAsState()
+    val stateOverrides by CloudFavoritesStore.stateOverrides.collectAsState()
+
+    var selectedFolderId by rememberSaveable { mutableLongStateOf(FILTER_ALL) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
-    var sortSpec by remember {
-        val savedOpt = prefs.getString("fav_sort_option", BookshelfSortOption.ADDED_TIME.name)
-            ?.let { runCatching { BookshelfSortOption.valueOf(it) }.getOrNull() }
-            ?: BookshelfSortOption.ADDED_TIME
-        val savedDesc = prefs.getBoolean("fav_sort_desc", true)
-        mutableStateOf(BookshelfSortSpec(savedOpt, savedDesc))
+    var sortOption by remember {
+        val saved = prefs.getString("cloud_fav_sort", CloudFavSortOption.CLOUD_DEFAULT.name)
+            ?.let { runCatching { CloudFavSortOption.valueOf(it) }.getOrNull() }
+            ?: CloudFavSortOption.CLOUD_DEFAULT
+        mutableStateOf(saved)
     }
+    var randomSeed by remember { mutableIntStateOf(0) }
     var showSortSheet by remember { mutableStateOf(false) }
-    var totalCount by remember { mutableIntStateOf(0) }
-    var loadedCount by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(false) }
-    var showDownloadAllDialog by remember { mutableStateOf(false) }
+    var showManageFoldersSheet by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var pickerTarget by remember { mutableStateOf<SimpleGallery?>(null) }
+
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var resumeNonce by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(false) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var cloudError by remember { mutableStateOf<String?>(null) }
+    var cloudPage by remember { mutableIntStateOf(1) }
+    var cloudPageCount by remember { mutableIntStateOf(1) }
+    var activeInspector by remember { mutableStateOf<InspectorV3?>(null) }
 
-    val galleries = remember { mutableStateListOf<Gallery>() }
-    val onlineGalleries = remember { mutableStateListOf<SimpleGallery>() }
-    val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
-    val resumePages = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
-    var onlinePage by remember { mutableIntStateOf(1) }
-    var onlinePageCount by remember { mutableIntStateOf(1) }
-    var isLoadingMoreOnline by remember { mutableStateOf(false) }
-    var onlineError by remember { mutableStateOf<String?>(null) }
-    var onlineInspector by remember { mutableStateOf<InspectorV3?>(null) }
+    val cloudGalleries = remember { mutableStateListOf<SimpleGallery>() }
+    val statusColors = remember { mutableStateMapOf<Int, Int>() }
+    var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
+    var galleryFolderMap by remember { mutableStateOf<Map<Int, Set<Long>>>(emptyMap()) }
+    var folderSnapshotGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
 
-    val pageSize = 40
-    val hasValidKey = remember(reloadNonce, isOnlineTab) { AuthStore.hasValidApiKey(context) }
-
-    val requestStoragePermission = rememberStoragePermissionRequester(
-        onGranted = {
-            galleries.forEach { DownloadGalleryV2.downloadGallery(context, it) }
-            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.download_gallery)) }
-        }
-    )
-
-    // 针对需要全量排序的非默认排序维度一次性加载全部匹配项，保证跨页排序准确
-    val needsFullLoadForSort = sortSpec.option != BookshelfSortOption.ADDED_TIME &&
-        !(sortSpec.option == BookshelfSortOption.TITLE && !sortSpec.descending)
-
-    suspend fun loadLocalPage(reset: Boolean) {
-        if (isLoading) return
-        isLoading = true
-        val offset = if (reset) 0 else loadedCount
-        val fetchLimit = if (needsFullLoadForSort) Int.MAX_VALUE else pageSize
-        val dbSortByTitle = sortSpec.option == BookshelfSortOption.TITLE && !sortSpec.descending
-        val (count, chunk, colors, resumes) = withContext(Dispatchers.IO) {
-            val total = Queries.FavoriteTable.countFavorite(searchQuery.ifBlank { null })
-            val items = ArrayList<Gallery>()
-            Queries.FavoriteTable.getAllFavoriteGalleriesCursor(
-                searchQuery,
-                dbSortByTitle,
-                fetchLimit,
-                offset
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    do {
-                        val g = Queries.GalleryTable.cursorToGallery(context, cursor)
-                        if (g != null) items.add(g)
-                    } while (cursor.moveToNext())
-                }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeNonce++
             }
-            val colorMap = HashMap<Int, Int>(items.size)
-            val resumeMap = HashMap<Int, Int>(items.size)
-            items.forEach { g ->
-                colorMap[g.id] = Queries.StatusMangaTable.getStatus(g.id).color
-                resumeMap[g.id] = Queries.ResumeTable.pageFromId(g.id)
-            }
-            object {
-                val totalCount = total
-                val itemsList = items
-                val colorRes = colorMap
-                val resumeRes = resumeMap
-            }.let { listOf(it.totalCount, it.itemsList, it.colorRes, it.resumeRes) }
         }
-        val typedCount = count as Int
-        @Suppress("UNCHECKED_CAST")
-        val typedChunk = chunk as List<Gallery>
-        @Suppress("UNCHECKED_CAST")
-        val typedColors = colors as Map<Int, Int>
-        @Suppress("UNCHECKED_CAST")
-        val typedResumes = resumes as Map<Int, Int>
-
-        if (reset) {
-            galleries.clear()
-            loadedCount = 0
-        }
-        galleries.addAll(typedChunk)
-        statusColors.putAll(typedColors)
-        resumePages.putAll(typedResumes)
-        loadedCount += typedChunk.size
-        totalCount = typedCount
-        isLoading = false
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val displayedLocalGalleries by remember(sortSpec) {
-        derivedStateOf {
-            sortGalleryBookshelf(galleries.toList(), sortSpec, resumePages)
+    val hasValidKey = remember(reloadNonce, resumeNonce, syncVersion) {
+        AuthStore.hasValidApiKey(context)
+    }
+
+    // 同步自定义收藏夹列表、归属映射以及当前选中的文件夹内容
+    LaunchedEffect(syncVersion, resumeNonce, selectedFolderId) {
+        val loadedFolders = CloudFavoritesStore.getAllFolders()
+        val loadedMap = CloudFavoritesStore.getAllGalleryFolderMap()
+        folders = loadedFolders
+        galleryFolderMap = loadedMap
+        if (selectedFolderId > 0L && loadedFolders.none { it.id == selectedFolderId }) {
+            selectedFolderId = FILTER_ALL
+        }
+        if (selectedFolderId > 0L) {
+            val folderItems = CloudFavoritesStore.getFolderGalleries(selectedFolderId)
+            val colorMap = withContext(Dispatchers.IO) {
+                folderItems.associate { it.id to Queries.StatusMangaTable.getStatus(it.id).color }
+            }
+            folderSnapshotGalleries = folderItems
+            statusColors.putAll(colorMap)
+        } else {
+            folderSnapshotGalleries = emptyList()
         }
     }
 
-    fun loadOnlinePage(page: Int, reset: Boolean) {
-        if (!hasValidKey) {
-            onlineGalleries.clear()
-            onlineError = context.getString(R.string.login_required_online_fav)
+    fun loadCloudPage(page: Int, reset: Boolean) {
+        if (!AuthStore.hasValidApiKey(context)) {
+            cloudGalleries.clear()
+            cloudError = context.getString(R.string.login_required_online_fav)
             isLoading = false
-            isLoadingMoreOnline = false
+            isLoadingMore = false
             return
         }
         if (reset) {
             isLoading = true
         } else {
-            if (isLoading || isLoadingMoreOnline || page > onlinePageCount) return
-            isLoadingMoreOnline = true
+            if (isLoading || isLoadingMore || page > cloudPageCount) return
+            isLoadingMore = true
         }
-        onlineError = null
+        cloudError = null
         var createdInspector: InspectorV3? = null
         val inspector = InspectorV3.favoriteInspector(
             context,
@@ -251,67 +250,97 @@ fun FavoritesScreen(
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
                     val items = galleries.filterIsInstance<SimpleGallery>()
                     val colorMap = HashMap<Int, Int>(items.size)
-                    items.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+                    items.forEach { sg ->
+                        colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color
+                        CloudFavoritesStore.recordKnownState(sg.id, true)
+                    }
                     val realPageCount = (createdInspector?.pageCount ?: 1).coerceAtLeast(1)
+                    scope.launch(Dispatchers.IO) {
+                        CloudFavoritesStore.refreshFolderSnapshots(items)
+                    }
                     scope.launch(Dispatchers.Main) {
                         if (reset) {
-                            onlineGalleries.clear()
-                            onlineGalleries.addAll(items)
+                            cloudGalleries.clear()
+                            cloudGalleries.addAll(items)
                         } else {
-                            val existing = onlineGalleries.mapTo(HashSet()) { it.id }
-                            onlineGalleries.addAll(items.filter { it.id !in existing })
+                            val existing = cloudGalleries.mapTo(HashSet()) { it.id }
+                            cloudGalleries.addAll(items.filter { it.id !in existing })
                         }
                         statusColors.putAll(colorMap)
-                        onlinePage = page
-                        onlinePageCount = realPageCount
+                        cloudPage = page
+                        cloudPageCount = realPageCount
                         isLoading = false
-                        isLoadingMoreOnline = false
+                        isLoadingMore = false
                     }
                 }
 
                 override fun onFailure(e: Exception) {
                     scope.launch(Dispatchers.Main) {
-                        onlineError = context.getString(R.string.unable_to_connect_to_the_site)
+                        cloudError = context.getString(R.string.unable_to_connect_to_the_site)
                         isLoading = false
-                        isLoadingMoreOnline = false
+                        isLoadingMore = false
                     }
                 }
             }
         )
         createdInspector = inspector
-        onlineInspector = inspector
+        activeInspector = inspector
         inspector.start()
     }
 
-    LaunchedEffect(isOnlineTab, searchQuery, sortSpec.option, sortSpec.descending, reloadNonce) {
+    // 加载/刷新云端收藏列表（支持搜索防抖及跨页面同步）
+    LaunchedEffect(searchQuery, reloadNonce, syncVersion, hasValidKey) {
+        if (!hasValidKey) {
+            cloudGalleries.clear()
+            isLoading = false
+            isLoadingMore = false
+            return@LaunchedEffect
+        }
         if (searchQuery.isNotBlank()) {
-            kotlinx.coroutines.delay(220)
+            kotlinx.coroutines.delay(240)
         }
-        if (isOnlineTab) {
-            loadOnlinePage(1, reset = true)
-        } else {
-            loadLocalPage(reset = true)
-        }
+        loadCloudPage(1, reset = true)
     }
 
-    val shouldLoadMore by remember(isOnlineTab) {
+    val displayedGalleries by remember(sortOption, randomSeed, selectedFolderId, searchQuery) {
         derivedStateOf {
-            val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (isOnlineTab) {
-                !isLoading && !isLoadingMoreOnline && onlinePage < onlinePageCount &&
-                    info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
-            } else {
-                !isLoading && loadedCount < totalCount &&
-                    info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+            val baseList: List<SimpleGallery> = when (selectedFolderId) {
+                FILTER_ALL -> cloudGalleries.filter { stateOverrides[it.id] != false }
+                FILTER_UNCATEGORIZED -> cloudGalleries.filter {
+                    stateOverrides[it.id] != false && galleryFolderMap[it.id].isNullOrEmpty()
+                }
+                else -> {
+                    val liveById = cloudGalleries.associateBy { it.id }
+                    val merged = folderSnapshotGalleries.map { snap -> liveById[snap.id] ?: snap }
+                    val q = searchQuery.trim().removePrefix("#")
+                    merged.filter { sg ->
+                        stateOverrides[sg.id] != false &&
+                            (q.isEmpty() || sg.title.contains(q, ignoreCase = true) || sg.id.toString().contains(q))
+                    }
+                }
+            }
+            when (sortOption) {
+                CloudFavSortOption.CLOUD_DEFAULT -> baseList
+                CloudFavSortOption.TITLE_ASC -> baseList.sortedBy { it.title.lowercase() }
+                CloudFavSortOption.GALLERY_ID_DESC -> baseList.sortedByDescending { it.id }
+                CloudFavSortOption.RANDOM -> baseList.sortedBy { (it.id * 2654435761L) xor randomSeed.toLong() }
             }
         }
     }
 
-    LaunchedEffect(shouldLoadMore, isOnlineTab) {
+    val shouldLoadMore by remember(selectedFolderId) {
+        derivedStateOf {
+            if (selectedFolderId > 0L) return@derivedStateOf false
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            hasValidKey && !isLoading && !isLoadingMore && cloudPage < cloudPageCount &&
+                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
         if (shouldLoadMore) {
-            if (isOnlineTab) loadOnlinePage(onlinePage + 1, reset = false)
-            else loadLocalPage(reset = false)
+            loadCloudPage(cloudPage + 1, reset = false)
         }
     }
 
@@ -325,6 +354,66 @@ fun FavoritesScreen(
         portraitPref = Global.getColPortFavorite(),
         landscapePref = Global.getColLandFavorite()
     )
+
+    val activeFolderName = remember(selectedFolderId, folders) {
+        when (selectedFolderId) {
+            FILTER_ALL -> context.getString(R.string.fav_folder_all)
+            FILTER_UNCATEGORIZED -> context.getString(R.string.fav_folder_uncategorized)
+            else -> folders.firstOrNull { it.id == selectedFolderId }?.name
+                ?: context.getString(R.string.fav_folder_all)
+        }
+    }
+
+    fun openGalleryItem(sg: SimpleGallery) {
+        if (onOpenSimpleGallery != null) {
+            onOpenSimpleGallery(sg)
+        } else {
+            InspectorV3.galleryInspector(
+                context,
+                sg.id,
+                object : InspectorV3.DefaultInspectorResponse() {
+                    override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                        val loaded = galleries.firstOrNull() as? Gallery ?: return
+                        scope.launch(Dispatchers.Main) { onOpenGallery(loaded) }
+                    }
+                }
+            ).start()
+        }
+    }
+
+    fun openRandomFavorite() {
+        if (!hasValidKey) {
+            onOpenApiKey()
+            return
+        }
+        if (selectedFolderId > 0L && displayedGalleries.isNotEmpty()) {
+            openGalleryItem(displayedGalleries.random())
+            return
+        }
+        scope.launch {
+            val randomId = CloudFavoritesStore.fetchRandomCloudFavoriteId(context)
+            if (randomId != null) {
+                if (onOpenGalleryById != null) {
+                    onOpenGalleryById(randomId)
+                } else {
+                    InspectorV3.galleryInspector(
+                        context,
+                        randomId,
+                        object : InspectorV3.DefaultInspectorResponse() {
+                            override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                                val loaded = galleries.firstOrNull() as? Gallery ?: return
+                                scope.launch(Dispatchers.Main) { onOpenGallery(loaded) }
+                            }
+                        }
+                    ).start()
+                }
+            } else if (displayedGalleries.isNotEmpty()) {
+                openGalleryItem(displayedGalleries.random())
+            } else {
+                snackbarHostState.showSnackbar(context.getString(R.string.no_entry_found))
+            }
+        }
+    }
 
     Scaffold(
         modifier = modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -353,14 +442,16 @@ fun FavoritesScreen(
                 title = {
                     Column {
                         Text(
-                            text = stringResource(if (isOnlineTab) R.string.online_favorites else R.string.local_favorites),
+                            text = stringResource(R.string.cloud_favorites),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!isOnlineTab) {
+                        if (hasValidKey) {
                             Text(
-                                text = stringResource(R.string.galleries_count_format, totalCount) +
-                                    " · " + stringResource(sortSpec.option.labelRes),
+                                text = "$activeFolderName · " + stringResource(
+                                    R.string.fav_loaded_count_format,
+                                    displayedGalleries.size
+                                ),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -376,27 +467,22 @@ fun FavoritesScreen(
                             Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.search))
                         }
                     }
-                    if (!isOnlineTab) {
-                        WithTooltip(stringResource(R.string.sort_select_type)) {
-                            IconButton(onClick = { showSortSheet = true }) {
-                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.sort_select_type))
-                            }
+                    WithTooltip(stringResource(R.string.sort_select_type)) {
+                        IconButton(onClick = { showSortSheet = true }) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = stringResource(R.string.sort_select_type))
                         }
-                        WithTooltip(stringResource(R.string.random_manga)) {
-                            IconButton(
-                                enabled = galleries.isNotEmpty(),
-                                onClick = { galleries.randomOrNull()?.let(onOpenGallery) }
-                            ) {
-                                Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.random_manga))
-                            }
+                    }
+                    WithTooltip(stringResource(R.string.random_manga)) {
+                        IconButton(
+                            enabled = hasValidKey && (displayedGalleries.isNotEmpty() || selectedFolderId == FILTER_ALL),
+                            onClick = { openRandomFavorite() }
+                        ) {
+                            Icon(Icons.Rounded.Shuffle, contentDescription = stringResource(R.string.random_manga))
                         }
-                        WithTooltip(stringResource(R.string.download_all_galleries)) {
-                            IconButton(
-                                enabled = galleries.isNotEmpty(),
-                                onClick = { showDownloadAllDialog = true }
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = stringResource(R.string.download_all_galleries))
-                            }
+                    }
+                    WithTooltip(stringResource(R.string.fav_folder_manage_title)) {
+                        IconButton(onClick = { showManageFoldersSheet = true }) {
+                            Icon(Icons.Rounded.CreateNewFolder, contentDescription = stringResource(R.string.fav_folder_manage_title))
                         }
                     }
                 }
@@ -413,24 +499,86 @@ fun FavoritesScreen(
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
         ) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MdSpacing.md, vertical = 6.dp)
-            ) {
-                SegmentedButton(
-                    selected = !isOnlineTab,
-                    onClick = { isOnlineTab = false },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+            // 文件夹快速筛选条（全部 / 未归类 / 自定义收藏夹 + 新建）
+            if (hasValidKey) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = MdSpacing.md, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(stringResource(R.string.local_favorites))
-                }
-                SegmentedButton(
-                    selected = isOnlineTab,
-                    onClick = { isOnlineTab = true },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                ) {
-                    Text(stringResource(R.string.online_favorites))
+                    item(key = "folder_all") {
+                        FilterChip(
+                            selected = selectedFolderId == FILTER_ALL,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedFolderId = FILTER_ALL
+                            },
+                            label = { Text(stringResource(R.string.fav_folder_all), maxLines = 1) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cloud,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                    if (folders.isNotEmpty()) {
+                        item(key = "folder_uncat") {
+                            FilterChip(
+                                selected = selectedFolderId == FILTER_UNCATEGORIZED,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedFolderId = FILTER_UNCATEGORIZED
+                                },
+                                label = { Text(stringResource(R.string.fav_folder_uncategorized), maxLines = 1) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FolderOpen,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    items(folders, key = { "fc_${it.id}" }) { folder ->
+                        FilterChip(
+                            selected = selectedFolderId == folder.id,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedFolderId = folder.id
+                            },
+                            label = {
+                                Text(
+                                    text = "${folder.name} (${folder.count})",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(folder.color))
+                                )
+                            }
+                        )
+                    }
+                    item(key = "folder_add") {
+                        AssistChip(
+                            onClick = { showCreateFolderDialog = true },
+                            label = { Text(stringResource(R.string.fav_folder_new), maxLines = 1) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
@@ -460,16 +608,16 @@ fun FavoritesScreen(
             }
 
             PullToRefreshBox(
-                isRefreshing = isLoading && (galleries.isNotEmpty() || onlineGalleries.isNotEmpty()),
+                isRefreshing = isLoading && displayedGalleries.isNotEmpty(),
                 onRefresh = { reloadNonce++ },
                 state = rememberPullToRefreshState(),
                 modifier = Modifier.fillMaxSize()
             ) {
-                val activeEmpty = if (isOnlineTab) onlineGalleries.isEmpty() else galleries.isEmpty()
                 val targetState = when {
-                    isLoading && activeEmpty -> "skeleton"
-                    !isLoading && activeEmpty -> "empty_${isOnlineTab}_${hasValidKey}"
-                    else -> "list_$isOnlineTab"
+                    !hasValidKey -> "need_login"
+                    isLoading && displayedGalleries.isEmpty() && selectedFolderId <= 0L -> "skeleton"
+                    displayedGalleries.isEmpty() -> "empty_${selectedFolderId}"
+                    else -> "list_${selectedFolderId}_${sortOption.name}"
                 }
                 AnimatedContent(
                     targetState = targetState,
@@ -477,7 +625,7 @@ fun FavoritesScreen(
                         (fadeIn(NClientMotion.enterTween()) + scaleIn(initialScale = 0.98f)) togetherWith
                             fadeOut(NClientMotion.exitTween())
                     },
-                    label = "favContent"
+                    label = "cloudFavContent"
                 ) { st ->
                     val pad = PaddingValues(
                         start = MdSpacing.sm,
@@ -486,24 +634,23 @@ fun FavoritesScreen(
                         bottom = gridBottomPad
                     )
                     when {
+                        st == "need_login" -> EmptyStateView(
+                            icon = Icons.Rounded.Cloud,
+                            title = stringResource(R.string.login_required_online_fav),
+                            actionLabel = stringResource(R.string.sign_in_now),
+                            onAction = onOpenApiKey
+                        )
                         st == "skeleton" -> GallerySkeletonGrid(columns = colCount, contentPadding = pad)
                         st.startsWith("empty_") -> EmptyStateView(
-                            icon = if (isOnlineTab) Icons.Rounded.Cloud else Icons.Rounded.FavoriteBorder,
-                            title = if (isOnlineTab && !hasValidKey) {
-                                stringResource(R.string.login_required_online_fav)
-                            } else {
-                                onlineError ?: stringResource(R.string.no_entry_found)
-                            },
-                            actionLabel = if (isOnlineTab && !hasValidKey) {
-                                stringResource(R.string.setting_api_key_title)
-                            } else {
-                                stringResource(R.string.retry)
-                            },
-                            onAction = {
-                                if (isOnlineTab && !hasValidKey) onOpenApiKey() else reloadNonce++
-                            }
+                            icon = if (selectedFolderId > 0L) Icons.Rounded.Folder else Icons.Rounded.Cloud,
+                            title = cloudError ?: stringResource(R.string.no_entry_found),
+                            subtitle = if (selectedFolderId > 0L && cloudError == null) {
+                                stringResource(R.string.fav_folder_empty_hint)
+                            } else null,
+                            actionLabel = if (selectedFolderId > 0L) null else stringResource(R.string.retry),
+                            onAction = if (selectedFolderId > 0L) null else ({ reloadNonce++ })
                         )
-                        isOnlineTab -> LazyVerticalGrid(
+                        else -> LazyVerticalGrid(
                             columns = GridCells.Fixed(colCount),
                             state = gridState,
                             contentPadding = pad,
@@ -512,9 +659,9 @@ fun FavoritesScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(
-                                items = onlineGalleries,
-                                key = { "ofav_${it.id}" },
-                                contentType = { "online_fav_card" }
+                                items = displayedGalleries,
+                                key = { "cfav_${selectedFolderId}_${it.id}" },
+                                contentType = { "cloud_fav_card" }
                             ) { sg ->
                                 val statusColor = statusColors[sg.id] ?: 0
                                 GalleryCard(
@@ -528,52 +675,8 @@ fun FavoritesScreen(
                                         galleryId = sg.id,
                                         clipShape = MaterialTheme.shapes.large
                                     ),
-                                    onClick = {
-                                        if (onOpenSimpleGallery != null) {
-                                            onOpenSimpleGallery(sg)
-                                        } else {
-                                            InspectorV3.galleryInspector(
-                                                context,
-                                                sg.id,
-                                                object : InspectorV3.DefaultInspectorResponse() {
-                                                    override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                                                        val loaded = galleries.firstOrNull() as? Gallery ?: return
-                                                        scope.launch(Dispatchers.Main) { onOpenGallery(loaded) }
-                                                    }
-                                                }
-                                            ).start()
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        else -> LazyVerticalGrid(
-                            columns = GridCells.Fixed(colCount),
-                            state = gridState,
-                            contentPadding = pad,
-                            horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-                            verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(
-                                items = displayedLocalGalleries,
-                                key = { "fav_${it.id}" },
-                                contentType = { "favorite_card" }
-                            ) { gallery ->
-                                val statusColor = statusColors[gallery.id] ?: 0
-                                GalleryCard(
-                                    title = gallery.title,
-                                    thumbnailModel = gallery.thumbnail,
-                                    language = gallery.language,
-                                    pageCount = gallery.pageCount,
-                                    statusColorInt = statusColor,
-                                    hasIgnoredTags = false,
-                                    showLanguageBadge = Global.getOnlyLanguage() == Language.ALL,
-                                    sharedCoverModifier = Modifier.sharedGalleryCover(
-                                        galleryId = gallery.id,
-                                        clipShape = MaterialTheme.shapes.large
-                                    ),
-                                    onClick = { onOpenGallery(gallery) },
+                                    onClick = { openGalleryItem(sg) },
+                                    onLongClick = { pickerTarget = sg },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = NClientMotion.quickTween(),
                                         fadeOutSpec = NClientMotion.exitTween(),
@@ -589,31 +692,105 @@ fun FavoritesScreen(
     }
 
     if (showSortSheet) {
-        BookshelfSortSheet(
-            current = sortSpec,
-            onApply = { next ->
-                sortSpec = next
-                prefs.edit()
-                    .putString("fav_sort_option", next.option.name)
-                    .putBoolean("fav_sort_desc", next.descending)
-                    .apply()
-                showSortSheet = false
-                scope.launch { gridState.animateScrollToItem(0) }
-            },
-            onDismiss = { showSortSheet = false }
+        ModalBottomSheet(
+            onDismissRequest = { showSortSheet = false },
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MdSpacing.md)
+                    .padding(bottom = MdSpacing.xl),
+                verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+            ) {
+                Text(
+                    text = stringResource(R.string.sort_select_type),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.padding(horizontal = MdSpacing.xs)
+                )
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(CloudFavSortOption.entries, key = { it.name }) { opt ->
+                        val selected = sortOption == opt
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sortOption = opt
+                                if (opt == CloudFavSortOption.RANDOM) randomSeed++
+                                prefs.edit().putString("cloud_fav_sort", opt.name).apply()
+                                showSortSheet = false
+                                scope.launch { gridState.animateScrollToItem(0) }
+                            },
+                            shape = MaterialTheme.shapes.large,
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MdSpacing.md, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(opt.labelRes),
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showManageFoldersSheet) {
+        FavoriteFolderManageSheet(
+            onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            onDismiss = { showManageFoldersSheet = false }
         )
     }
 
-    if (showDownloadAllDialog) {
-        Md3ConfirmDialog(
-            title = stringResource(R.string.download_all_galleries),
-            message = stringResource(R.string.galleries_count_format, galleries.size),
-            icon = Icons.Rounded.Download,
-            onConfirm = {
-                showDownloadAllDialog = false
-                requestStoragePermission()
+    if (showCreateFolderDialog) {
+        FavoriteFolderEditorDialog(
+            onConfirm = { newName, color ->
+                scope.launch {
+                    val createdId = CloudFavoritesStore.createFolder(newName, color)
+                    if (createdId <= 0) {
+                        snackbarHostState.showSnackbar(context.getString(R.string.duplicated_name))
+                    } else {
+                        selectedFolderId = createdId
+                    }
+                    showCreateFolderDialog = false
+                }
             },
-            onDismiss = { showDownloadAllDialog = false }
+            onDismiss = { showCreateFolderDialog = false }
+        )
+    }
+
+    pickerTarget?.let { target ->
+        FavoriteFolderPickerSheet(
+            gallery = target,
+            isCloudFavorited = CloudFavoritesStore.resolvedFavoriteState(target.id, true),
+            showRemoveCloudFavorite = true,
+            onCloudFavorited = { },
+            onRequireLogin = onOpenApiKey,
+            onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+            onDismiss = { pickerTarget = null }
         )
     }
 }

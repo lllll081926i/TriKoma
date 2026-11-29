@@ -25,7 +25,7 @@ import java.util.List;
 
 public class DatabaseHelper extends SQLiteOpenHelper {
     static final String DATABASE_NAME = "Entries.db";
-    private static final int DATABASE_VERSION = 13;
+    private static final int DATABASE_VERSION = 14;
     private final Context context;
 
     public DatabaseHelper(Context context1) {
@@ -54,6 +54,8 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         db.execSQL(Queries.ResumeTable.CREATE_TABLE);
         db.execSQL(Queries.StatusTable.CREATE_TABLE);
         db.execSQL(Queries.StatusMangaTable.CREATE_TABLE);
+        db.execSQL(Queries.FavoriteFolderTable.CREATE_FOLDER_TABLE);
+        db.execSQL(Queries.FavoriteFolderTable.CREATE_ITEM_TABLE);
 
     }
     // TODO: 28/10/20 Add search history to DB instead of shared
@@ -93,7 +95,13 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         if (oldVersion <= 10) db.execSQL(Queries.ResumeTable.CREATE_TABLE);
         if (oldVersion <= 11) updateFavoriteTable(db);
         if (oldVersion <= 12) addStatusTables(db);
+        if (oldVersion <= 13) addFavoriteFoldersTables(db);
 
+    }
+
+    private void addFavoriteFoldersTables(SQLiteDatabase db) {
+        db.execSQL(Queries.FavoriteFolderTable.CREATE_FOLDER_TABLE);
+        db.execSQL(Queries.FavoriteFolderTable.CREATE_ITEM_TABLE);
     }
 
     private void addStatusTables(SQLiteDatabase db) {
