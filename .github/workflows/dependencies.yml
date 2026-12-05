@@ -31,5 +31,8 @@ jobs:
             -   name: Generate and submit dependency graph
                 uses: gradle/actions/dependency-submission@v6
                 with:
+                    # 私有仓库 Actions 存储额度仅 0.5 GB，每次提交都会刷新
+                    # gradle-home-v2 缓存并残留旧条目，禁用缓存写入。
+                    cache-disabled: true
                     # Exclude dependencies that are only resolved in test classpaths
                     dependency-graph-exclude-configurations: '.*([aA]ndroidTest|android-test-plugin|unified-test-platform|lint|UnitTest|^test[A-Z]).*'

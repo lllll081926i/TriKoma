@@ -26,7 +26,13 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-          cache: gradle
+
+      # 私有仓库 Actions 存储额度仅 0.5 GB，单个 Gradle Home 缓存即超额。
+      # 发布任务为低频手动触发，禁用缓存以保住计费额度。
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew

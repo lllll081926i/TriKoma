@@ -8,6 +8,13 @@ on:
         branches:
             - '*'
 
+permissions:
+    contents: read
+
+concurrency:
+    group: android-ci-${{ github.ref }}
+    cancel-in-progress: true
+
 jobs:
     build:
         runs-on: ubuntu-latest
@@ -20,7 +27,13 @@ jobs:
                 with:
                     java-version: '17'
                     distribution: 'temurin'
-                    cache: gradle
+
+            # 私有仓库的 Actions 存储额度仅 0.5 GB，而单个 Gradle Home 缓存
+            # 就超过 500 MB，缓存第二个条目即超额。故此处禁用缓存。
+            -   name: Set up Gradle
+                uses: gradle/actions/setup-gradle@v6
+                with:
+                    cache-disabled: true
 
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
@@ -37,10 +50,3 @@ jobs:
 
             -   name: Bundle Debug with Gradle
                 run: ./gradlew bundleDebug
-
-            -   name: Upload Artifact
-                uses: actions/upload-artifact@v7
-                with:
-                    name: Debug APKs
-                    path: app/build/outputs/apk/
-                    retention-days: 30
