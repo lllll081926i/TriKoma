@@ -219,7 +219,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
-    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.work:work-runtime:2.11.2")
     implementation("androidx.core:core-splashscreen:1.2.0")
     implementation("androidx.biometric:biometric:1.1.0")
