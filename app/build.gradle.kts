@@ -42,7 +42,7 @@ val hasReleaseSigning = resolvedStoreFile != null
 
 val majorVersion = 1
 val minorVersion = 0
-val patchVersion = 3
+val patchVersion = 4
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 

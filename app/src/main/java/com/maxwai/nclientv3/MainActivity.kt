@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -86,6 +87,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -920,6 +922,35 @@ private fun NClientAdaptiveApp(
                 }
             }
 
+            // 手机端：仅限最左边缘 16dp 极窄热区右滑呼出抽屉（彻底避免浏览瀑布流时误触弹出）
+            if (!isDesktopOrLargeTablet && isCoreIslandRoute && drawerState.isClosed) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(16.dp)
+                        .fillMaxHeight()
+                        .pointerInput(drawerState) {
+                            var draggedX = 0f
+                            var opened = false
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    draggedX = 0f
+                                    opened = false
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (!opened && dragAmount > 0f) {
+                                        draggedX += dragAmount
+                                        if (draggedX >= 28.dp.toPx()) {
+                                            opened = true
+                                            scope.launch { drawerState.open() }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                )
+            }
+
             // 全局 MD3 应用更新弹窗宿主
             AppUpdateDialogHost()
 
@@ -951,13 +982,14 @@ private fun NClientAdaptiveApp(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = isCoreIslandRoute,
+            // 关闭时禁用 Material3 全屏拖拽热区，仅在抽屉已展开时允许左滑关闭；打开仅由左上角按钮或 16dp 极窄左边缘热区触发
+            gesturesEnabled = drawerState.isOpen,
             scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.36f),
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
-                    modifier = Modifier.width(248.dp)
+                    modifier = Modifier.width(228.dp)
                 ) {
                     drawerSheetContent()
                 }

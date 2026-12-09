@@ -734,26 +734,26 @@ fun ZoomReaderScreen(
                 }
             }
 
-            // 沉浸阅读右下角轻量页码角标（始终避让手势条/圆角）
+            // 沉浸阅读最右下角轻量页码角标（贴合屏幕最右下角，仅避让屏幕挖孔/异形区）
             AnimatedVisibility(
                 visible = !isHudVisible,
                 enter = fadeIn(NClientMotion.quickTween()),
                 exit = fadeOut(NClientMotion.quickTween()),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(bottomHudInsets)
-                    .padding(MdSpacing.md)
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
+                    .padding(end = 8.dp, bottom = 6.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.58f),
+                    color = Color.Black.copy(alpha = 0.56f),
                     border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f))
                 ) {
                     Text(
                         text = stringResource(R.string.page_format, currentPageIndex + 1, pageCount),
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.88f),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }

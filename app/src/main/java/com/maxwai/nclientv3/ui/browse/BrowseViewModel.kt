@@ -89,7 +89,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun startInspector(target: InspectorV3, isAppend: Boolean = false, isSingle: Boolean = false) {
-        inspector?.cancel()
+        if (inspector !== target) {
+            inspector?.cancel()
+        }
         val token = requestSeq.incrementAndGet()
         val wrapped = object : InspectorV3.DefaultInspectorResponse() {
             override fun onStart() {
@@ -187,7 +189,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     val tagSet = if (searchPayload.advanced) {
                         searchPayload.tags.filterTo(HashSet()) { it.status != TagStatus.DEFAULT }
                     } else null
-                    inspector = InspectorV3.searchInspector(
+                    val next = InspectorV3.searchInspector(
                         appContext,
                         searchPayload.query.trim(),
                         tagSet,
@@ -199,14 +201,14 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             mode = BrowseMode.SEARCH,
-                            title = inspector?.searchTitle ?: searchPayload.query
+                            title = next.searchTitle ?: searchPayload.query
                         )
                     }
-                    startCurrentInspector()
+                    startInspector(next)
                 }
             }
             cachedTag != null -> {
-                inspector = InspectorV3.tagInspector(
+                val next = InspectorV3.tagInspector(
                     appContext,
                     cachedTag,
                     1,
@@ -221,7 +223,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         tagStatus = cachedTag.status
                     )
                 }
-                startCurrentInspector()
+                startInspector(next)
             }
             cachedInspector != null -> {
                 useExistingInspector(cachedInspector)
@@ -230,8 +232,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 selectStartModeFromIntent(intent)
             }
             else -> {
-                useNormalMode()
-                startCurrentInspector()
+                startNormalMode()
             }
         }
     }
@@ -248,7 +249,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     intent.getParcelableExtra("$pkg.TAG")
                 }
                 if (tag != null) {
-                    inspector = InspectorV3.tagInspector(appContext, tag, 1, Global.getSortType(), resetResponse)
+                    val next = InspectorV3.tagInspector(appContext, tag, 1, Global.getSortType(), resetResponse)
                     _uiState.update {
                         it.copy(
                             mode = BrowseMode.TAG,
@@ -257,10 +258,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                             tagStatus = tag.status
                         )
                     }
-                    startCurrentInspector()
+                    startInspector(next)
                 } else {
-                    useNormalMode()
-                    startCurrentInspector()
+                    startNormalMode()
                 }
             }
             intent.getBooleanExtra("$pkg.SEARCHMODE", false) -> {
@@ -280,7 +280,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         intent.getParcelableExtra("$pkg.RANGES")
                     }
                     val tags = if (advanced && tagList != null) HashSet(tagList) else null
-                    inspector = InspectorV3.searchInspector(
+                    val next = InspectorV3.searchInspector(
                         appContext,
                         query.trim(),
                         tags,
@@ -292,15 +292,14 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update {
                         it.copy(
                             mode = BrowseMode.SEARCH,
-                            title = inspector?.searchTitle ?: query
+                            title = next.searchTitle ?: query
                         )
                     }
-                    startCurrentInspector()
+                    startInspector(next)
                 }
             }
             intent.getBooleanExtra("$pkg.FAVORITE", false) -> {
-                useFavoriteMode(1, null)
-                startCurrentInspector()
+                startFavoriteMode(1, null)
             }
             intent.getBooleanExtra("$pkg.BYBOOKMARK", false) -> {
                 val bmInspector = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -312,23 +311,19 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 if (bmInspector != null) {
                     useExistingInspector(bmInspector)
                 } else {
-                    useNormalMode()
-                    startCurrentInspector()
+                    startNormalMode()
                 }
             }
             data != null -> {
                 manageDataStart(data)
             }
             else -> {
-                useNormalMode()
-                startCurrentInspector()
+                startNormalMode()
             }
         }
     }
 
     private fun useExistingInspector(insp: InspectorV3) {
-        insp.initialize(appContext, resetResponse)
-        inspector = insp
         val mode = when (insp.requestType) {
             ApiRequestType.BYTAG -> BrowseMode.TAG
             ApiRequestType.BYALL -> BrowseMode.NORMAL
@@ -350,11 +345,11 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 tagStatus = insp.tag?.status
             )
         }
-        startCurrentInspector()
+        startInspector(insp)
     }
 
-    private fun useNormalMode() {
-        inspector = InspectorV3.basicInspector(appContext, 1, resetResponse)
+    private fun startNormalMode() {
+        val next = InspectorV3.basicInspector(appContext, 1, resetResponse)
         _uiState.update {
             it.copy(
                 mode = BrowseMode.NORMAL,
@@ -365,10 +360,11 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 language = Global.getOnlyLanguage()
             )
         }
+        startInspector(next)
     }
 
-    private fun useFavoriteMode(page: Int, query: String?) {
-        inspector = InspectorV3.favoriteInspector(appContext, query, page, resetResponse)
+    private fun startFavoriteMode(page: Int, query: String?) {
+        val next = InspectorV3.favoriteInspector(appContext, query, page, resetResponse)
         _uiState.update {
             it.copy(
                 mode = BrowseMode.FAVORITE,
@@ -377,17 +373,16 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 canManageTag = false
             )
         }
+        startInspector(next)
     }
 
     fun switchToOnlineFavorites() {
-        useFavoriteMode(1, null)
-        startCurrentInspector()
+        startFavoriteMode(1, null)
     }
 
     fun switchToNormalHome() {
-        useNormalMode()
         _uiState.update { it.copy(quickSearchQuery = "") }
-        startCurrentInspector()
+        startNormalMode()
     }
 
     fun updateLayoutMode(mode: HomeLayoutMode) {
@@ -413,7 +408,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(quickSearchQuery = trimmed) }
         val normalizedId = trimmed.removePrefix("#")
         if (tryOpenId(normalizedId)) return
-        inspector = InspectorV3.searchInspector(
+        val next = InspectorV3.searchInspector(
             appContext,
             trimmed,
             null,
@@ -428,7 +423,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 title = trimmed
             )
         }
-        startCurrentInspector()
+        startInspector(next)
     }
 
     fun resetFilters() {
@@ -448,8 +443,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private fun manageDataStart(data: Uri) {
         val segments = data.pathSegments
         if (segments.isEmpty()) {
-            useNormalMode()
-            startCurrentInspector()
+            startNormalMode()
             return
         }
         val tagType = TagType.typeByName(segments[0])
@@ -458,7 +452,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             val tag = Queries.TagTable.getTagFromTagName(tagName)
                 ?: Tag(tagName, -1, SpecialTagIds.INVALID_ID.toInt(), tagType, TagStatus.DEFAULT)
             val sortType = if (segments.size >= 3) SortType.findFromAddition(segments[2]) else SortType.RECENT_ALL_TIME
-            inspector = InspectorV3.tagInspector(appContext, tag, 1, sortType, resetResponse)
+            val next = InspectorV3.tagInspector(appContext, tag, 1, sortType, resetResponse)
             _uiState.update {
                 it.copy(
                     mode = BrowseMode.TAG,
@@ -467,32 +461,33 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     tagStatus = tag.status
                 )
             }
-            startCurrentInspector()
+            startInspector(next)
         } else {
             val query = data.getQueryParameter("q")
             val page = data.getQueryParameter("page")?.toIntOrNull() ?: 1
             val favorite = segments[0] == "favorites"
             if (favorite) {
-                useFavoriteMode(page, query)
+                startFavoriteMode(page, query)
             } else {
                 val sort = SortType.findFromAddition(data.getQueryParameter("sort"))
-                inspector = InspectorV3.searchInspector(appContext, query, null, page, sort, null, resetResponse)
+                val next = InspectorV3.searchInspector(appContext, query, null, page, sort, null, resetResponse)
                 _uiState.update {
                     it.copy(
                         mode = BrowseMode.SEARCH,
-                        title = inspector?.searchTitle ?: query.orEmpty()
+                        title = next.searchTitle ?: query.orEmpty()
                     )
                 }
+                startInspector(next)
             }
-            startCurrentInspector()
         }
     }
 
     fun refresh() {
-        val current = inspector ?: run {
-            useNormalMode()
-            inspector
-        } ?: return
+        val current = inspector
+        if (current == null) {
+            startNormalMode()
+            return
+        }
         val cloned = current.cloneInspector(appContext, null)
         cloned.page = 1
         startInspector(cloned, isAppend = false)
@@ -529,13 +524,11 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     fun updateLanguage(language: Language) {
         Global.updateOnlyLanguage(appContext, language)
         _uiState.update { it.copy(language = language, galleries = emptyList(), isLoading = true, isEmptyResult = false, errorMessage = null) }
-        useNormalMode()
-        startCurrentInspector()
+        startNormalMode()
     }
 
     fun searchOnlineFavorites(query: String) {
-        useFavoriteMode(1, query)
-        startCurrentInspector()
+        startFavoriteMode(1, query)
     }
 
     fun openRandomOnlineFavorite() {
@@ -619,11 +612,6 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     fun consumePendingOpenGallery() {
         _uiState.update { it.copy(pendingOpenGallery = null) }
-    }
-
-    private fun startCurrentInspector() {
-        val current = inspector ?: return
-        startInspector(current, isAppend = false, isSingle = false)
     }
 
     // 保留占位回调仅供构造签名复用，实际执行由 startInspector 统一包装防竞态 token
