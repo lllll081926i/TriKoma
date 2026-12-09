@@ -34,10 +34,10 @@ import java.io.InputStream;
 public final class NClientGlideModule extends AppGlideModule {
 
     private static final long DISK_CACHE_SIZE_BYTES = 250L * 1024L * 1024L;
-    private static final long MAX_MEMORY_CACHE_BYTES = 48L * 1024L * 1024L;
-    private static final long MAX_BITMAP_POOL_BYTES = 32L * 1024L * 1024L;
-    private static final long LOW_RAM_MEMORY_CACHE_BYTES = 20L * 1024L * 1024L;
-    private static final long LOW_RAM_BITMAP_POOL_BYTES = 16L * 1024L * 1024L;
+    private static final long MAX_MEMORY_CACHE_BYTES = 32L * 1024L * 1024L;
+    private static final long MAX_BITMAP_POOL_BYTES = 16L * 1024L * 1024L;
+    private static final long LOW_RAM_MEMORY_CACHE_BYTES = 16L * 1024L * 1024L;
+    private static final long LOW_RAM_BITMAP_POOL_BYTES = 8L * 1024L * 1024L;
 
     @Override
     public void applyOptions(@NonNull Context context, @NonNull GlideBuilder builder) {
@@ -45,8 +45,8 @@ public final class NClientGlideModule extends AppGlideModule {
         boolean isLowRam = am != null && am.isLowRamDevice();
 
         MemorySizeCalculator calculator = new MemorySizeCalculator.Builder(context)
-            .setMemoryCacheScreens(isLowRam ? 1.0f : 1.5f)
-            .setBitmapPoolScreens(isLowRam ? 1.0f : 1.5f)
+            .setMemoryCacheScreens(isLowRam ? 0.8f : 1.25f)
+            .setBitmapPoolScreens(isLowRam ? 0.5f : 0.75f)
             .build();
 
         long memLimit = Math.min(
@@ -65,17 +65,17 @@ public final class NClientGlideModule extends AppGlideModule {
             .setDefaultRequestOptions(
                 new RequestOptions()
                     .format(DecodeFormat.PREFER_RGB_565)
-                    .disallowHardwareConfig()
                     .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
             );
     }
 
     @Override
     public void registerComponents(@NonNull Context context, @NonNull Glide glide, @NonNull Registry registry) {
+        final Context appContext = context.getApplicationContext();
         registry.replace(
             GlideUrl.class,
             InputStream.class,
-            new OkHttpUrlLoader.Factory(Global.getClient(context.getApplicationContext()))
+            new OkHttpUrlLoader.Factory(request -> Global.getGlideClient(appContext).newCall(request))
         );
     }
 

@@ -7,4 +7,5 @@
     <color name="colorAccent">#FFB2C1</color>
     <color name="colorPrimary">#FFB2C1</color>
     <color name="app_window_bg">#191113</color>
+    <color name="splash_logo_n">#FFFFFF</color>
 </resources>

@@ -27,7 +27,7 @@ class SettingsActivity : GeneralActivity() {
                         }
                         startActivity(i)
                     },
-                    onOpenApiKey = { startActivity(Intent(this, ApiKeyActivity::class.java)) },
+                    onOpenApiKey = { startActivity(ApiKeyActivity.createIntent(this, autoReturnOnSuccess = false)) },
                     onOpenStatuses = { startActivity(Intent(this, StatusManagerActivity::class.java)) }
                 )
                 AppUpdateDialogHost()

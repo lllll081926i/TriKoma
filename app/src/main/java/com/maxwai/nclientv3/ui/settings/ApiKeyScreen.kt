@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -78,6 +79,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,11 +90,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -108,17 +113,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.loginapi.LoadTags
 import com.maxwai.nclientv3.loginapi.User
+import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
+import com.maxwai.nclientv3.ui.components.Md3ConfirmDialog
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import com.maxwai.nclientv3.utility.LogUtility
 import com.maxwai.nclientv3.utility.Utility
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -127,28 +136,36 @@ import java.security.MessageDigest
 
 private data class CaptchaConfig(val provider: String, val siteKey: String)
 private data class PowChallenge(val challenge: String, val difficulty: Int)
+private enum class CaptchaStatus { LOADING, READY, EXPIRED, ERROR }
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApiKeyScreen(
     showBackButton: Boolean = true,
+    autoReturnOnSuccess: Boolean = false,
     onBack: () -> Unit,
     onAuthChanged: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val authVersion by AuthStateStore.authVersion.collectAsState()
 
     val settingsApiKeyUrl = remember { "${Utility.getBaseUrl()}user/settings#apikeys" }
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     // 0 = 原生账号密码登录（直连 /api/v2/auth/login），1 = API Key 粘贴登录
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val initialTab = remember {
+        if (AuthStore.hasCredentials(context) && !AuthStore.hasUserToken(context)) 1 else 0
+    }
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
     var usernameInput by rememberSaveable { mutableStateOf("") }
     var passwordInput by rememberSaveable { mutableStateOf("") }
     var pwdVisible by rememberSaveable { mutableStateOf(false) }
@@ -159,28 +176,43 @@ fun ApiKeyScreen(
     var isBusy by remember { mutableStateOf(false) }
     var busyHint by remember { mutableStateOf<String?>(null) }
     var statusTick by remember { mutableIntStateOf(0) }
+    var showSignOutDialog by remember { mutableStateOf(false) }
+
+    val hasCred = remember(statusTick, authVersion) { AuthStore.hasCredentials(context) }
+    val isValidCred = remember(statusTick, authVersion) { AuthStore.hasValidApiKey(context) }
+    val isUserToken = remember(statusTick, authVersion) { AuthStore.hasUserToken(context) }
+    val currentUser = remember(statusTick, authVersion) { if (Login.isLogged()) Login.getUser() else null }
+
+    // 已登录时默认折叠登录表单，避免无谓加载 30-60MB Turnstile WebView；凭据失效时自动展开方便重登
+    var showLoginFormWhenSignedIn by rememberSaveable { mutableStateOf(false) }
+    val shouldShowLoginForm = !isValidCred || showLoginFormWhenSignedIn
 
     // Turnstile 人机验证状态
     var captchaConfig by remember { mutableStateOf<CaptchaConfig?>(null) }
     var captchaToken by remember { mutableStateOf<String?>(null) }
-    var captchaError by remember { mutableStateOf(false) }
+    var captchaStatus by remember { mutableStateOf(CaptchaStatus.LOADING) }
     var captchaReloadNonce by remember { mutableIntStateOf(0) }
     var captchaWebViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // 切回应用自动检测剪贴板中的 API Key
+    // 仅在 API Key 标签页才检测剪贴板，避免密码页频繁弹出 Android 12+ 剪贴板读取提示
     var clipboardCandidate by remember { mutableStateOf<String?>(null) }
     fun refreshClipboardCandidate() {
+        if (selectedTab != 1 || !shouldShowLoginForm) {
+            clipboardCandidate = null
+            return
+        }
         val clip = clipboard.getText()?.text?.trim().orEmpty()
         clipboardCandidate = if (looksLikeApiKey(clip) && clip != apiKeyInput.trim()) clip else null
     }
 
-    LaunchedEffect(Unit) { refreshClipboardCandidate() }
+    LaunchedEffect(selectedTab, shouldShowLoginForm) { refreshClipboardCandidate() }
 
-    // 加载 /api/v2/captcha 获取 Turnstile site_key
-    LaunchedEffect(selectedTab, captchaReloadNonce) {
-        if (selectedTab != 0) return@LaunchedEffect
+    // 加载 /api/v2/captcha 获取 Turnstile site_key（仅当密码表单实际展示时）
+    LaunchedEffect(selectedTab, captchaReloadNonce, shouldShowLoginForm) {
+        if (selectedTab != 0 || !shouldShowLoginForm) return@LaunchedEffect
         captchaToken = null
-        captchaError = false
+        captchaStatus = CaptchaStatus.LOADING
+        if (captchaConfig != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             try {
                 val req = Request.Builder()
@@ -201,31 +233,29 @@ fun ApiKeyScreen(
             }
         }
         captchaConfig = loaded
-        if (loaded == null) captchaError = true
+        if (loaded == null) captchaStatus = CaptchaStatus.ERROR
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refreshClipboardCandidate()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    captchaWebViewRef?.onResume()
+                    refreshClipboardCandidate()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    captchaWebViewRef?.onPause()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            captchaWebViewRef?.apply {
-                stopLoading()
-                removeJavascriptInterface("TurnstileBridge")
-                destroy()
-            }
+            captchaWebViewRef?.let { destroyTurnstileWebView(it) }
             captchaWebViewRef = null
         }
     }
-
-    val hasCred = remember(statusTick) { AuthStore.hasCredentials(context) }
-    val isValidCred = remember(statusTick) { AuthStore.hasValidApiKey(context) }
-    val isUserToken = remember(statusTick) { AuthStore.hasUserToken(context) }
-    val currentUser = remember(statusTick) { if (Login.isLogged()) Login.getUser() else null }
 
     val statusSubtitle = when {
         currentUser != null -> stringResource(R.string.logged_in_user_format, currentUser.username)
@@ -236,6 +266,7 @@ fun ApiKeyScreen(
     }
 
     fun performPasswordLogin() {
+        keyboardController?.hide()
         val user = usernameInput.trim()
         val pass = passwordInput
         if (user.isEmpty() || pass.isEmpty()) {
@@ -251,60 +282,72 @@ fun ApiKeyScreen(
         isBusy = true
         busyHint = context.getString(R.string.login_solving_pow)
         scope.launch {
-            val outcome = withContext(Dispatchers.Default) {
-                try {
-                    // 1. 拉取 PoW 挑战
+            val outcome = try {
+                // 1. 拉取 PoW 挑战（IO 线程）
+                val pow = withContext(Dispatchers.IO) {
                     val powReq = Request.Builder()
                         .url("${Utility.getApiBaseUrl()}pow?action=login")
                         .build()
-                    val pow = Global.getClient(context).newCall(powReq).execute().use { resp ->
-                        if (!resp.isSuccessful || resp.body == null) {
-                            return@withContext LoginOutcome.NetworkError
-                        }
-                        val j = JSONObject(resp.body!!.string())
-                        PowChallenge(j.optString("challenge", ""), j.optInt("difficulty", 0))
-                    }
-
-                    // 2. 后台计算 SHA-256 PoW Nonce（difficulty ~17 约 200~600ms）
-                    val nonce = solveSha256Pow(pow.challenge, pow.difficulty)
-
-                    // 3. POST /api/v2/auth/login
-                    val bodyJson = JSONObject().apply {
-                        put("username", user)
-                        put("password", pass)
-                        put("pow_challenge", pow.challenge)
-                        put("pow_nonce", nonce)
-                        put("captcha_response", token)
-                    }
-                    val loginReq = Request.Builder()
-                        .url("${Utility.getApiBaseUrl()}auth/login")
-                        .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                        .build()
-
-                    Global.getClient(context).newCall(loginReq).execute().use { resp ->
-                        val text = resp.body?.string().orEmpty()
-                        if (resp.isSuccessful) {
-                            val json = JSONObject(text)
-                            val access = json.optString("access_token", "")
-                            val refresh = json.optString("refresh_token", "")
-                            if (access.isNotEmpty()) {
-                                LoginOutcome.Success(access, refresh)
-                            } else {
-                                LoginOutcome.ServerError(null)
-                            }
-                        } else if (resp.code == 401) {
-                            LoginOutcome.BadCredentials
-                        } else if (resp.code == 429) {
-                            LoginOutcome.RateLimited
-                        } else {
-                            val errMsg = runCatching { JSONObject(text).optString("error", "") }.getOrNull()
-                            LoginOutcome.ServerError(errMsg?.takeIf { it.isNotBlank() })
+                    Global.getClient(context).newCall(powReq).execute().use { resp ->
+                        if (!resp.isSuccessful || resp.body == null) null
+                        else {
+                            val j = JSONObject(resp.body!!.string())
+                            PowChallenge(j.optString("challenge", ""), j.optInt("difficulty", 0))
                         }
                     }
-                } catch (e: Exception) {
-                    LogUtility.e("Native password login failed", e)
-                    LoginOutcome.NetworkError
                 }
+                if (pow == null) {
+                    LoginOutcome.NetworkError
+                } else {
+                    // 2. 后台可取消计算 SHA-256 PoW Nonce（CPU 线程）
+                    val nonce = withContext(Dispatchers.Default) {
+                        solveSha256Pow(pow.challenge, pow.difficulty)
+                    }
+                    if (nonce == null) {
+                        LoginOutcome.NetworkError
+                    } else {
+                        // 3. POST /api/v2/auth/login（IO 线程）
+                        withContext(Dispatchers.IO) {
+                            val bodyJson = JSONObject().apply {
+                                put("username", user)
+                                put("password", pass)
+                                put("pow_challenge", pow.challenge)
+                                put("pow_nonce", nonce)
+                                put("captcha_response", token)
+                            }
+                            val loginReq = Request.Builder()
+                                .url("${Utility.getApiBaseUrl()}auth/login")
+                                .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                                .build()
+
+                            Global.getClient(context).newCall(loginReq).execute().use { resp ->
+                                val text = resp.body?.string().orEmpty()
+                                if (resp.isSuccessful) {
+                                    val json = JSONObject(text)
+                                    val access = json.optString("access_token", "")
+                                    val refresh = json.optString("refresh_token", "")
+                                    if (access.isNotEmpty()) {
+                                        LoginOutcome.Success(access, refresh)
+                                    } else {
+                                        LoginOutcome.ServerError(null)
+                                    }
+                                } else if (resp.code == 401) {
+                                    LoginOutcome.BadCredentials
+                                } else if (resp.code == 429) {
+                                    LoginOutcome.RateLimited
+                                } else {
+                                    val errMsg = runCatching { JSONObject(text).optString("error", "") }.getOrNull()
+                                    LoginOutcome.ServerError(errMsg?.takeIf { it.isNotBlank() })
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LogUtility.e("Native password login failed", e)
+                LoginOutcome.NetworkError
             }
 
             isBusy = false
@@ -313,21 +356,24 @@ fun ApiKeyScreen(
             when (outcome) {
                 is LoginOutcome.Success -> {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    AuthStore.saveUserTokens(context, outcome.accessToken, outcome.refreshToken, true)
-                    Login.initLogin(context)
-                    User.createUser(context) { u ->
-                        if (u != null) LoadTags(context).start()
-                        scope.launch(Dispatchers.Main) {
-                            statusTick++
-                            onAuthChanged()
-                        }
+                    val appCtx = context.applicationContext
+                    AuthStore.saveUserTokens(appCtx, outcome.accessToken, outcome.refreshToken, true)
+                    Login.initLogin(appCtx)
+                    User.createUser(appCtx) { u ->
+                        if (u != null) LoadTags(appCtx).start()
                     }
                     passwordInput = ""
                     captchaToken = null
+                    showLoginFormWhenSignedIn = false
                     statusTick++
                     CloudFavoritesStore.clearSessionOverrides()
                     onAuthChanged()
-                    snackbarHostState.showSnackbar(context.getString(R.string.login_success))
+                    if (autoReturnOnSuccess) {
+                        android.widget.Toast.makeText(appCtx, R.string.login_success, android.widget.Toast.LENGTH_SHORT).show()
+                        onBack()
+                    } else {
+                        snackbarHostState.showSnackbar(context.getString(R.string.login_success))
+                    }
                 }
                 LoginOutcome.BadCredentials -> {
                     captchaReloadNonce++
@@ -350,6 +396,7 @@ fun ApiKeyScreen(
     }
 
     fun validateAndSaveApiKey(explicitKey: String = apiKeyInput) {
+        keyboardController?.hide()
         val trimmed = explicitKey.trim()
         if (trimmed.isEmpty()) {
             scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.login_api_key_empty)) }
@@ -376,20 +423,23 @@ fun ApiKeyScreen(
             isBusy = false
             if (code == 200) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                AuthStore.saveApiKey(context, trimmed, true)
-                Login.initLogin(context)
-                User.createUser(context) { user ->
-                    if (user != null) LoadTags(context).start()
-                    scope.launch(Dispatchers.Main) {
-                        statusTick++
-                        onAuthChanged()
-                    }
+                val appCtx = context.applicationContext
+                AuthStore.saveApiKey(appCtx, trimmed, true)
+                Login.initLogin(appCtx)
+                User.createUser(appCtx) { user ->
+                    if (user != null) LoadTags(appCtx).start()
                 }
                 clipboardCandidate = null
+                showLoginFormWhenSignedIn = false
                 statusTick++
                 CloudFavoritesStore.clearSessionOverrides()
                 onAuthChanged()
-                snackbarHostState.showSnackbar(context.getString(R.string.login_api_key_saved))
+                if (autoReturnOnSuccess) {
+                    android.widget.Toast.makeText(appCtx, R.string.login_api_key_saved, android.widget.Toast.LENGTH_SHORT).show()
+                    onBack()
+                } else {
+                    snackbarHostState.showSnackbar(context.getString(R.string.login_api_key_saved))
+                }
             } else if (code == -1) {
                 snackbarHostState.showSnackbar(context.getString(R.string.unable_to_connect_to_the_site))
             } else {
@@ -399,20 +449,23 @@ fun ApiKeyScreen(
     }
 
     fun signOut() {
-        val wasUserToken = AuthStore.hasUserToken(context)
-        val authHeader = AuthStore.getAuthorizationHeader(context)
-        val refresh = AuthStore.getRefreshToken(context)
-        AuthStore.clear(context)
+        val appCtx = context.applicationContext
+        val wasUserToken = AuthStore.hasUserToken(appCtx)
+        val authHeader = AuthStore.getAuthorizationHeader(appCtx)
+        val refresh = AuthStore.getRefreshToken(appCtx)
+        AuthStore.clear(appCtx)
         Login.updateUser(null)
-        Login.clearOnlineTags()
         CookieManager.getInstance().removeAllCookies(null)
         apiKeyInput = ""
         passwordInput = ""
+        showLoginFormWhenSignedIn = false
         statusTick++
         CloudFavoritesStore.clearSessionOverrides()
         onAuthChanged()
-        if (wasUserToken && authHeader != null) {
-            scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
+            Login.clearOnlineTags()
+            Global.clearCookies(appCtx)
+            if (wasUserToken && authHeader != null) {
                 runCatching {
                     val body = JSONObject().apply {
                         if (!refresh.isNullOrBlank()) put("refresh_token", refresh)
@@ -422,7 +475,7 @@ fun ApiKeyScreen(
                         .header("Authorization", authHeader)
                         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
-                    Global.getClient(context).newCall(req).execute().close()
+                    Global.getClient(appCtx).newCall(req).execute().close()
                 }
             }
         }
@@ -450,6 +503,7 @@ fun ApiKeyScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = MdSpacing.md),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -529,7 +583,7 @@ fun ApiKeyScreen(
                         if (hasCred) {
                             IconButton(
                                 enabled = !isBusy,
-                                onClick = ::signOut
+                                onClick = { showSignOutDialog = true }
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.Logout,
@@ -541,6 +595,17 @@ fun ApiKeyScreen(
                     }
                 }
 
+                if (isValidCred && !showLoginFormWhenSignedIn) {
+                    OutlinedButton(
+                        onClick = { showLoginFormWhenSignedIn = true },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.login_switch_account))
+                    }
+                }
+
+                if (shouldShowLoginForm) {
                 // 登录方式切换：账号密码 | 密钥登录
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
@@ -596,6 +661,9 @@ fun ApiKeyScreen(
                                         keyboardOptions = KeyboardOptions(
                                             keyboardType = KeyboardType.Email,
                                             imeAction = ImeAction.Next
+                                        ),
+                                        keyboardActions = KeyboardActions(
+                                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                                         ),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -661,17 +729,27 @@ fun ApiKeyScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Text(
-                                                        text = if (captchaToken != null) {
-                                                            stringResource(R.string.login_captcha_ready)
-                                                        } else {
-                                                            stringResource(R.string.login_captcha_title)
+                                                        text = when (captchaStatus) {
+                                                            CaptchaStatus.READY -> stringResource(R.string.login_captcha_ready)
+                                                            CaptchaStatus.EXPIRED -> stringResource(R.string.login_captcha_expired)
+                                                            CaptchaStatus.ERROR -> stringResource(R.string.unable_to_connect_to_the_site)
+                                                            CaptchaStatus.LOADING -> stringResource(R.string.login_captcha_title)
                                                         },
                                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                                                        color = if (captchaToken != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                        color = when (captchaStatus) {
+                                                            CaptchaStatus.READY -> MaterialTheme.colorScheme.primary
+                                                            CaptchaStatus.EXPIRED, CaptchaStatus.ERROR -> MaterialTheme.colorScheme.error
+                                                            CaptchaStatus.LOADING -> MaterialTheme.colorScheme.onSurface
+                                                        }
                                                     )
                                                 }
                                                 IconButton(
-                                                    onClick = { captchaReloadNonce++ },
+                                                    onClick = {
+                                                        if (captchaConfig == null) {
+                                                            captchaStatus = CaptchaStatus.LOADING
+                                                        }
+                                                        captchaReloadNonce++
+                                                    },
                                                     modifier = Modifier.size(28.dp)
                                                 ) {
                                                     Icon(
@@ -692,15 +770,29 @@ fun ApiKeyScreen(
                                                         onWebViewCreated = { captchaWebViewRef = it },
                                                         onTokenReceived = { tok ->
                                                             captchaToken = tok
-                                                            captchaError = false
+                                                            captchaStatus = CaptchaStatus.READY
+                                                        },
+                                                        onExpired = {
+                                                            captchaToken = null
+                                                            captchaStatus = CaptchaStatus.EXPIRED
                                                         },
                                                         onError = {
                                                             captchaToken = null
-                                                            captchaError = true
+                                                            captchaStatus = CaptchaStatus.ERROR
                                                         }
                                                     )
+                                                    if (captchaStatus == CaptchaStatus.EXPIRED || captchaStatus == CaptchaStatus.ERROR) {
+                                                        Text(
+                                                            text = stringResource(
+                                                                if (captchaStatus == CaptchaStatus.EXPIRED) R.string.login_captcha_expired
+                                                                else R.string.unable_to_connect_to_the_site
+                                                            ),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
                                                 }
-                                                captchaError -> {
+                                                captchaStatus == CaptchaStatus.ERROR -> {
                                                     Text(
                                                         text = stringResource(R.string.unable_to_connect_to_the_site),
                                                         style = MaterialTheme.typography.bodySmall,
@@ -711,7 +803,7 @@ fun ApiKeyScreen(
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .height(72.dp),
+                                                            .height(76.dp),
                                                         contentAlignment = Alignment.Center
                                                     ) {
                                                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
@@ -852,7 +944,13 @@ fun ApiKeyScreen(
                                         }
                                         FilledTonalButton(
                                             onClick = {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(settingsApiKeyUrl)))
+                                                runCatching {
+                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(settingsApiKeyUrl)))
+                                                }.onFailure {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(context.getString(R.string.unable_to_connect_to_the_site))
+                                                    }
+                                                }
                                             },
                                             shape = RoundedCornerShape(50)
                                         ) {
@@ -867,8 +965,35 @@ fun ApiKeyScreen(
                         }
                     }
                 }
+                }
             }
         }
+    }
+
+    if (showSignOutDialog) {
+        Md3ConfirmDialog(
+            title = stringResource(R.string.login_sign_out),
+            message = statusSubtitle,
+            icon = Icons.AutoMirrored.Rounded.Logout,
+            confirmText = stringResource(R.string.login_sign_out),
+            isDestructive = true,
+            onConfirm = {
+                showSignOutDialog = false
+                signOut()
+            },
+            onDismiss = { showSignOutDialog = false }
+        )
+    }
+}
+
+private fun destroyTurnstileWebView(webView: WebView) {
+    runCatching {
+        webView.stopLoading()
+        webView.onPause()
+        webView.removeJavascriptInterface("TurnstileBridge")
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.clearHistory()
+        webView.destroy()
     }
 }
 
@@ -880,12 +1005,15 @@ private fun TurnstileWidgetWebView(
     reloadNonce: Int,
     onWebViewCreated: (WebView) -> Unit,
     onTokenReceived: (String) -> Unit,
+    onExpired: () -> Unit,
     onError: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val baseOrigin = remember { Utility.getBaseUrl() }
     val themeStr = if (isDark) "dark" else "light"
-    val html = remember(siteKey, themeStr) {
+    val escapedSiteKey = remember(siteKey) { JSONObject.quote(siteKey) }
+    var widgetHeightDp by remember(reloadNonce) { mutableIntStateOf(78) }
+    val html = remember(escapedSiteKey, themeStr) {
         """
         <!DOCTYPE html>
         <html>
@@ -894,36 +1022,52 @@ private fun TurnstileWidgetWebView(
           <style>
             html, body {
               margin: 0;
-              padding: 0;
+              padding: 4px 0;
               background: transparent;
               display: flex;
               align-items: center;
               justify-content: center;
               min-height: 70px;
-              overflow: hidden;
+              box-sizing: border-box;
             }
           </style>
           <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad" async defer></script>
           <script>
+            function reportHeight() {
+              try {
+                var el = document.getElementById('cf-box');
+                var h = Math.ceil(Math.max(el ? el.getBoundingClientRect().height : 0, document.body.scrollHeight));
+                if (h > 0 && window.TurnstileBridge) window.TurnstileBridge.onHeightChanged(h + 8);
+              } catch (e) {}
+            }
             function onTurnstileLoad() {
               if (!window.turnstile) return;
               window.turnstile.render('#cf-box', {
-                sitekey: '$siteKey',
+                sitekey: $escapedSiteKey,
                 theme: '$themeStr',
+                size: 'flexible',
                 callback: function(token) {
+                  reportHeight();
                   if (window.TurnstileBridge) window.TurnstileBridge.onToken(token);
                 },
                 'expired-callback': function() {
+                  reportHeight();
                   if (window.TurnstileBridge) window.TurnstileBridge.onExpired();
                 },
                 'error-callback': function() {
+                  reportHeight();
                   if (window.TurnstileBridge) window.TurnstileBridge.onError();
                 }
               });
+              if (window.ResizeObserver) {
+                new ResizeObserver(reportHeight).observe(document.body);
+              }
+              setTimeout(reportHeight, 250);
+              setTimeout(reportHeight, 900);
             }
           </script>
         </head>
-        <body><div id="cf-box"></div></body>
+        <body><div id="cf-box" style="width:100%;display:flex;justify-content:center;"></div></body>
         </html>
         """.trimIndent()
     }
@@ -952,32 +1096,41 @@ private fun TurnstileWidgetWebView(
 
                         @JavascriptInterface
                         fun onExpired() {
-                            scope.launch(Dispatchers.Main) { onError() }
+                            scope.launch(Dispatchers.Main) { onExpired() }
                         }
 
                         @JavascriptInterface
                         fun onError() {
                             scope.launch(Dispatchers.Main) { onError() }
                         }
+
+                        @JavascriptInterface
+                        fun onHeightChanged(cssPx: Int) {
+                            val clamped = cssPx.coerceIn(76, 420)
+                            scope.launch(Dispatchers.Main) { widgetHeightDp = clamped }
+                        }
                     },
                     "TurnstileBridge"
                 )
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
-                tag = -1
+                tag = null
                 onWebViewCreated(this)
             }
         },
         update = { webView ->
-            val prevNonce = webView.tag as? Int
-            if (prevNonce != reloadNonce) {
-                webView.tag = reloadNonce
+            val signature = Triple(reloadNonce, siteKey, isDark)
+            if (webView.tag != signature) {
+                webView.tag = signature
                 webView.loadDataWithBaseURL(baseOrigin, html, "text/html", "UTF-8", null)
             }
         },
+        onRelease = { webView ->
+            destroyTurnstileWebView(webView)
+        },
         modifier = Modifier
             .fillMaxWidth()
-            .height(76.dp)
+            .height(widgetHeightDp.dp)
             .clip(RoundedCornerShape(12.dp))
     )
 }
@@ -992,22 +1145,45 @@ private sealed interface LoginOutcome {
 
 /**
  * 求解 nhentai API v2 Proof-of-Work：寻找最小非负整数 nonce 使 SHA-256(challenge + nonce) 前置 0 比特数 >= difficulty。
+ * 支持协程取消（每 1024 次迭代检查 ensureActive）及零字符串分配 ASCII 编码。
  */
-private fun solveSha256Pow(challenge: String, difficulty: Int): String {
+private suspend fun solveSha256Pow(challenge: String, difficulty: Int): String? {
     if (difficulty <= 0 || challenge.isEmpty()) return ""
     val digest = MessageDigest.getInstance("SHA-256")
     val prefixBytes = challenge.toByteArray(Charsets.UTF_8)
+    val digits = ByteArray(20)
     var nonce = 0L
-    while (true) {
+    val maxIterations = 25_000_000L
+    while (nonce < maxIterations) {
+        if ((nonce and 0x3FFL) == 0L) {
+            coroutineContext.ensureActive()
+        }
         digest.reset()
         digest.update(prefixBytes)
-        digest.update(nonce.toString().toByteArray(Charsets.UTF_8))
+        val len = writeLongAscii(nonce, digits)
+        digest.update(digits, 20 - len, len)
         val hash = digest.digest()
         if (leadingZeroBits(hash) >= difficulty) {
             return nonce.toString()
         }
         nonce++
     }
+    return null
+}
+
+private fun writeLongAscii(value: Long, buf: ByteArray): Int {
+    if (value == 0L) {
+        buf[19] = '0'.code.toByte()
+        return 1
+    }
+    var v = value
+    var pos = 20
+    while (v > 0L) {
+        pos--
+        buf[pos] = ('0'.code + (v % 10L).toInt()).toByte()
+        v /= 10L
+    }
+    return 20 - pos
 }
 
 private fun leadingZeroBits(bytes: ByteArray): Int {

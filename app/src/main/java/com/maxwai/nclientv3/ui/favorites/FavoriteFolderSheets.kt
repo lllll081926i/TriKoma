@@ -165,6 +165,7 @@ fun FavoriteFolderPickerSheet(
 
     var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
     var assignedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var cloudFavState by remember(gallery.id, isCloudFavorited) { mutableStateOf(isCloudFavorited) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var isUpdating by remember { mutableStateOf(false) }
 
@@ -189,9 +190,12 @@ fun FavoriteFolderPickerSheet(
         scope.launch {
             isUpdating = true
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            if (check && !isCloudFavorited) {
+            if (check && !cloudFavState) {
                 when (CloudFavoritesStore.setCloudFavorite(context, gallery.id, true)) {
-                    is CloudFavoriteResult.Success -> onCloudFavorited?.invoke(true)
+                    is CloudFavoriteResult.Success -> {
+                        cloudFavState = true
+                        onCloudFavorited?.invoke(true)
+                    }
                     CloudFavoriteResult.NotLoggedIn -> {
                         isUpdating = false
                         onDismiss()
@@ -265,7 +269,7 @@ fun FavoriteFolderPickerSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = stringResource(R.string.fav_folder_new),
+                        text = stringResource(R.string.no_entry_found),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(MdSpacing.md)
@@ -332,7 +336,7 @@ fun FavoriteFolderPickerSheet(
                 Text(stringResource(R.string.fav_folder_new))
             }
 
-            if (showRemoveCloudFavorite && isCloudFavorited) {
+            if (showRemoveCloudFavorite && cloudFavState) {
                 FilledTonalButton(
                     onClick = {
                         if (isUpdating) return@FilledTonalButton
@@ -340,6 +344,7 @@ fun FavoriteFolderPickerSheet(
                             isUpdating = true
                             when (CloudFavoritesStore.setCloudFavorite(context, gallery.id, false)) {
                                 is CloudFavoriteResult.Success -> {
+                                    cloudFavState = false
                                     onCloudFavorited?.invoke(false)
                                     onMessage(context.getString(R.string.removed_from_cloud_favorites))
                                     onDismiss()
@@ -371,18 +376,21 @@ fun FavoriteFolderPickerSheet(
     if (showCreateDialog) {
         FavoriteFolderEditorDialog(
             onConfirm = { newName, color ->
+                if (!AuthStore.hasValidApiKey(context)) {
+                    showCreateDialog = false
+                    onDismiss()
+                    onRequireLogin()
+                    return@FavoriteFolderEditorDialog
+                }
                 scope.launch {
                     val createdId = CloudFavoritesStore.createFolder(newName, color)
                     if (createdId > 0) {
-                        if (!AuthStore.hasValidApiKey(context)) {
-                            showCreateDialog = false
-                            onDismiss()
-                            onRequireLogin()
-                            return@launch
-                        }
-                        if (!isCloudFavorited) {
+                        if (!cloudFavState) {
                             when (CloudFavoritesStore.setCloudFavorite(context, gallery.id, true)) {
-                                is CloudFavoriteResult.Success -> onCloudFavorited?.invoke(true)
+                                is CloudFavoriteResult.Success -> {
+                                    cloudFavState = true
+                                    onCloudFavorited?.invoke(true)
+                                }
                                 else -> {}
                             }
                         }

@@ -9,7 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSerializable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.toMutableStateList
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
@@ -86,12 +86,14 @@ sealed interface NClientRoute : NavKey {
     data class SettingsSubRoute(val section: Int) : NClientRoute
 
     @Serializable
-    data object ApiKeyRoute : NClientRoute
+    data class ApiKeyRoute(val autoReturnOnSuccess: Boolean = false) : NClientRoute
 
     @Serializable
     data class ReaderRoute(
         val galleryId: Int,
         val initialPageOneBased: Int = 1,
+        val isLocal: Boolean = false,
+        val localFolderPath: String? = null,
         val transferKey: String? = null,
         val folderKey: String? = null
     ) : NClientRoute
@@ -223,9 +225,11 @@ fun NavigationState.toEntries(
     entryProvider: (NavKey) -> NavEntry<NavKey>
 ): SnapshotStateList<NavEntry<NavKey>> {
     val decoratedEntries = backStacks.mapValues { (_, stack) ->
-        val decorators = listOf(
-            rememberSaveableStateHolderNavEntryDecorator<NavKey>()
-        )
+        val saveableDecorator = rememberSaveableStateHolderNavEntryDecorator<NavKey>()
+        val viewModelDecorator = rememberViewModelStoreNavEntryDecorator<NavKey>()
+        val decorators = remember(saveableDecorator, viewModelDecorator) {
+            listOf(saveableDecorator, viewModelDecorator)
+        }
         rememberDecoratedNavEntries(
             backStack = stack,
             entryDecorators = decorators,
@@ -233,17 +237,32 @@ fun NavigationState.toEntries(
         )
     }
 
-    return stacksInUse
-        .flatMap { decoratedEntries[it] ?: emptyList() }
-        .toMutableStateList()
+    val activeStacks = stacksInUse
+    return remember(activeStacks, decoratedEntries) {
+        val list = SnapshotStateList<NavEntry<NavKey>>()
+        for (stackKey in activeStacks) {
+            decoratedEntries[stackKey]?.let { list.addAll(it) }
+        }
+        list
+    }
 }
 
 class Navigator(val state: NavigationState) {
     fun navigate(route: NavKey) {
         if (route in state.backStacks.keys) {
-            state.topLevelRoute = route
+            if (state.topLevelRoute == route) {
+                // Re-tapping active tab pops nested detail/search screens back to tab root
+                val stack = state.backStacks[route] ?: return
+                while (stack.size > 1) {
+                    stack.removeLastOrNull()
+                }
+            } else {
+                state.topLevelRoute = route
+            }
         } else {
-            state.backStacks[state.topLevelRoute]?.add(route)
+            val stack = state.backStacks[state.topLevelRoute] ?: return
+            if (stack.lastOrNull() == route) return
+            stack.add(route)
         }
     }
 

@@ -88,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
@@ -437,14 +438,16 @@ fun GallerySkeletonGrid(
     val shimmerModifier = Modifier.drawWithCache {
         val w = size.width.coerceAtLeast(1f)
         val h = size.height.coerceAtLeast(1f)
+        val brush = Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(-w * 0.45f, 0f),
+            end = Offset(w * 0.45f, h * 0.65f)
+        )
         onDrawBehind {
-            val startX = w * progress
-            val brush = Brush.linearGradient(
-                colors = listOf(baseColor, highlightColor, baseColor),
-                start = Offset(startX - w * 0.45f, 0f),
-                end = Offset(startX + w * 0.45f, h * 0.65f)
-            )
-            drawRect(brush = brush)
+            drawRect(color = baseColor)
+            translate(left = w * progress) {
+                drawRect(brush = brush)
+            }
         }
     }
 

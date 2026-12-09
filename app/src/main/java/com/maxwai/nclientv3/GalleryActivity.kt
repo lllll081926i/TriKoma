@@ -78,7 +78,7 @@ class GalleryActivity : GeneralActivity() {
                         startActivity(i)
                     },
                     onOpenApiKey = {
-                        startActivity(Intent(this@GalleryActivity, ApiKeyActivity::class.java))
+                        startActivity(ApiKeyActivity.createIntent(this@GalleryActivity, autoReturnOnSuccess = true))
                     }
                 )
             }

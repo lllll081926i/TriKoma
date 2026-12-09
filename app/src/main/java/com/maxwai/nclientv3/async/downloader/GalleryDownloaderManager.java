@@ -4,6 +4,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
 
@@ -22,19 +23,25 @@ public class GalleryDownloaderManager {
     private final Context context;
     private NotificationCompat.Builder notification;
     private Gallery gallery;
+    private long lastNotifyMs;
 
     private final DownloadObserver observer = new DownloadObserver() {
         @Override
         public void triggerStartDownload(GalleryDownloaderV2 downloader) {
             gallery = downloader.getGallery();
             prepareNotification();
+            lastNotifyMs = SystemClock.elapsedRealtime();
             notificationUpdate();
         }
 
         @Override
         public void triggerUpdateProgress(GalleryDownloaderV2 downloader, int reach, int total) {
             setPercentage(reach, total);
-            notificationUpdate();
+            long now = SystemClock.elapsedRealtime();
+            if (reach >= total || now - lastNotifyMs >= 350L) {
+                lastNotifyMs = now;
+                notificationUpdate();
+            }
         }
 
         @Override
@@ -48,7 +55,6 @@ public class GalleryDownloaderManager {
         @Override
         public void triggerCancelDownload(GalleryDownloaderV2 downloader) {
             cancelNotification();
-            Global.recursiveDelete(downloader.getFolder());
         }
 
         @Override
@@ -58,15 +64,15 @@ public class GalleryDownloaderManager {
     };
 
     public GalleryDownloaderManager(Context context, Gallery gallery, int start, int end) {
-        this.context = context;
+        this.context = context.getApplicationContext();
         this.gallery = gallery;
-        this.downloaderV2 = new GalleryDownloaderV2(context, gallery, start, end);
+        this.downloaderV2 = new GalleryDownloaderV2(this.context, gallery, start, end);
         this.downloaderV2.addObserver(observer);
     }
 
     public GalleryDownloaderManager(Context context, String title, Uri thumbnail, int id) {
-        this.context = context;
-        this.downloaderV2 = new GalleryDownloaderV2(context, title, thumbnail, id);
+        this.context = context.getApplicationContext();
+        this.downloaderV2 = new GalleryDownloaderV2(this.context, title, thumbnail, id);
         this.downloaderV2.addObserver(observer);
     }
 

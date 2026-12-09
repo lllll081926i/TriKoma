@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 import okhttp3.Cookie;
 import okhttp3.HttpUrl;
@@ -17,76 +18,126 @@ import okhttp3.HttpUrl;
 public class CustomCookieJar implements ClearableCookieJar {
     private final CookieCache cache;
     private final CookiePersistor persistor;
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
     public CustomCookieJar(CookieCache cache, CookiePersistor persistor) {
         this.cache = cache;
         this.persistor = persistor;
-
         this.cache.addAll(persistor.loadAll());
     }
 
     private static List<Cookie> filterPersistentCookies(List<Cookie> cookies) {
-        List<Cookie> persistentCookies = new ArrayList<>();
-
+        List<Cookie> persistentCookies = null;
         for (Cookie cookie : cookies) {
             if (cookie.persistent()) {
+                if (persistentCookies == null) persistentCookies = new ArrayList<>(cookies.size());
                 persistentCookies.add(cookie);
             }
         }
-        return persistentCookies;
+        return persistentCookies != null ? persistentCookies : Collections.emptyList();
     }
 
-    private static boolean isCookieExpired(Cookie cookie) {
-        return cookie.expiresAt() < System.currentTimeMillis();
+    private static boolean isCookieExpired(Cookie cookie, long now) {
+        return cookie.expiresAt() < now;
     }
 
     @Override
-    synchronized public void saveFromResponse(@NonNull HttpUrl url, @NonNull List<Cookie> cookies) {
-        cache.addAll(cookies);
-        persistor.saveAll(filterPersistentCookies(cookies));
+    public void saveFromResponse(@NonNull HttpUrl url, @NonNull List<Cookie> cookies) {
+        if (cookies.isEmpty()) return;
+        List<Cookie> persistent = filterPersistentCookies(cookies);
+        lock.writeLock().lock();
+        try {
+            cache.addAll(cookies);
+            if (!persistent.isEmpty()) {
+                persistor.saveAll(persistent);
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     @NonNull
     @Override
-    synchronized public List<Cookie> loadForRequest(@NonNull HttpUrl url) {
-        List<Cookie> cookiesToRemove = new ArrayList<>();
-        List<Cookie> validCookies = new ArrayList<>();
+    public List<Cookie> loadForRequest(@NonNull HttpUrl url) {
+        long now = System.currentTimeMillis();
+        boolean hasExpired = false;
+        List<Cookie> validCookies = null;
 
-        for (Iterator<Cookie> it = cache.iterator(); it.hasNext(); ) {
-            Cookie currentCookie = it.next();
+        lock.readLock().lock();
+        try {
+            for (Cookie currentCookie : cache) {
+                if (isCookieExpired(currentCookie, now)) {
+                    hasExpired = true;
+                } else if (currentCookie.matches(url)) {
+                    if (validCookies == null) validCookies = new ArrayList<>(4);
+                    validCookies.add(currentCookie);
+                }
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
 
-            if (isCookieExpired(currentCookie)) {
-                cookiesToRemove.add(currentCookie);
-                it.remove();
-
-            } else {
-                validCookies.add(currentCookie);
+        if (hasExpired) {
+            List<Cookie> cookiesToRemove = new ArrayList<>(4);
+            lock.writeLock().lock();
+            try {
+                for (Iterator<Cookie> it = cache.iterator(); it.hasNext(); ) {
+                    Cookie c = it.next();
+                    if (isCookieExpired(c, now)) {
+                        cookiesToRemove.add(c);
+                        it.remove();
+                    }
+                }
+                if (!cookiesToRemove.isEmpty()) {
+                    persistor.removeAll(cookiesToRemove);
+                }
+            } finally {
+                lock.writeLock().unlock();
             }
         }
 
-        persistor.removeAll(cookiesToRemove);
-        return validCookies;
+        return validCookies != null ? validCookies : Collections.emptyList();
     }
 
     @Override
-    synchronized public void clearSession() {
-        cache.clear();
-        cache.addAll(persistor.loadAll());
+    public void clearSession() {
+        lock.writeLock().lock();
+        try {
+            cache.clear();
+            cache.addAll(persistor.loadAll());
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     @Override
-    synchronized public void clear() {
-        cache.clear();
-        persistor.clear();
+    public void clear() {
+        lock.writeLock().lock();
+        try {
+            cache.clear();
+            persistor.clear();
+        } finally {
+            lock.writeLock().unlock();
+        }
     }
 
     public void removeCookie(String name) {
-        List<Cookie> cookies = persistor.loadAll();
-        for (Cookie cookie : cookies) {
-            if (cookie.name().equals(name)) {
-                cache.clear();
-                persistor.removeAll(Collections.singletonList(cookie));
+        if (name == null) return;
+        lock.writeLock().lock();
+        try {
+            List<Cookie> toRemove = new ArrayList<>(2);
+            for (Iterator<Cookie> it = cache.iterator(); it.hasNext(); ) {
+                Cookie cookie = it.next();
+                if (name.equals(cookie.name())) {
+                    toRemove.add(cookie);
+                    it.remove();
+                }
             }
+            if (!toRemove.isEmpty()) {
+                persistor.removeAll(toRemove);
+            }
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 }

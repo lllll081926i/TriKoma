@@ -63,59 +63,83 @@ class Importer {
         editor.apply();
     }
 
+    private static boolean isAllowedTable(String tableName) {
+        for (String schema : Exporter.SCHEMAS) {
+            if (schema.equals(tableName)) return true;
+        }
+        return false;
+    }
+
     private static void importDB(InputStream stream) throws IOException {
         SQLiteDatabase db = Database.getDatabase();
         if (db == null)
             throw new IOException("Can't import Database, don't have database connection yet");
         db.beginTransaction();
-        JsonReader reader = new JsonReader(new InputStreamReader(stream));
-        reader.beginObject();
-        while (reader.hasNext()) {
-            String tableName = reader.nextName();
-            db.delete(tableName, null, null);
-            reader.beginArray();
+        try {
+            JsonReader reader = new JsonReader(new InputStreamReader(stream));
+            reader.beginObject();
             while (reader.hasNext()) {
-                reader.beginObject();
-                ContentValues values = new ContentValues();
-                while (reader.hasNext()) {
-                    String fieldName = reader.nextName();
-                    switch (reader.peek()) {
-                        case NULL:
-                            values.putNull(fieldName);
-                            reader.nextNull();
-                            break;
-                        case NUMBER:
-                            //there are no doubles in the DB
-                            values.put(fieldName, reader.nextLong());
-                            break;
-                        case STRING:
-                            values.put(fieldName, reader.nextString());
-                            break;
-                    }
+                String tableName = reader.nextName();
+                if (!isAllowedTable(tableName)) {
+                    reader.skipValue();
+                    continue;
                 }
-                db.insertWithOnConflict(tableName, null, values, SQLiteDatabase.CONFLICT_REPLACE);
-                reader.endObject();
+                db.delete(tableName, null, null);
+                reader.beginArray();
+                while (reader.hasNext()) {
+                    reader.beginObject();
+                    ContentValues values = new ContentValues();
+                    while (reader.hasNext()) {
+                        String fieldName = reader.nextName();
+                        switch (reader.peek()) {
+                            case NULL:
+                                values.putNull(fieldName);
+                                reader.nextNull();
+                                break;
+                            case NUMBER:
+                                String rawNum = reader.nextString();
+                                if (rawNum.contains(".") || rawNum.contains("e") || rawNum.contains("E")) {
+                                    values.put(fieldName, Double.parseDouble(rawNum));
+                                } else {
+                                    values.put(fieldName, Long.parseLong(rawNum));
+                                }
+                                break;
+                            case STRING:
+                                values.put(fieldName, reader.nextString());
+                                break;
+                            default:
+                                reader.skipValue();
+                                break;
+                        }
+                    }
+                    db.insertWithOnConflict(tableName, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                    reader.endObject();
+                }
+                reader.endArray();
             }
-            reader.endArray();
 
-
+            reader.endObject();
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
-
-        reader.endObject();
-        db.setTransactionSuccessful();
-        db.endTransaction();
     }
 
     public static void importData(@NonNull Context context, Uri selectedFile) throws IOException {
         InputStream stream = context.getContentResolver().openInputStream(selectedFile);
+        if (stream == null) throw new IOException("Unable to open backup stream");
         try (ZipInputStream inputStream = new ZipInputStream(stream)) {
             ZipEntry entry;
             while ((entry = inputStream.getNextEntry()) != null) {
                 String name = entry.getName();
+                if (name == null || name.contains("..")) {
+                    inputStream.closeEntry();
+                    continue;
+                }
                 LogUtility.d("Importing: " + name);
                 if (Exporter.DB_ZIP_FILE.equals(name)) {
                     importDB(inputStream);
-                } else {
+                } else if (name.endsWith(".json") && name.length() > 5) {
                     String shared = name.substring(0, name.length() - 5);
                     importSharedPreferences(context, shared, inputStream);
                 }

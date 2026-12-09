@@ -17,23 +17,14 @@ import com.maxwai.nclientv3.api.enums.SpecialTagIds;
 import com.maxwai.nclientv3.api.enums.TitleType;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.files.GalleryFolder;
-import com.maxwai.nclientv3.settings.Global;
-import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
 
-import org.json.JSONException;
-import org.json.JSONObject;
-
 import java.io.IOException;
-import java.io.StringWriter;
-import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.List;
 import java.util.Objects;
-
-import okhttp3.Request;
-import okhttp3.Response;
 
 public class GalleryData implements Parcelable {
     public static final Creator<GalleryData> CREATOR = new Creator<>() {
@@ -60,22 +51,21 @@ public class GalleryData implements Parcelable {
     private ArrayList<Page> pages = new ArrayList<>();
     private boolean valid = true;
     private boolean checkedExt = false;
-    @Nullable
-    private final Context context;
     private boolean changedInfo = false;
     private boolean isDeleted = false;
 
-    private GalleryData(@Nullable Context context) {
-        this.context = context;
+    private GalleryData() {
     }
 
     public GalleryData(JsonReader jr) throws IOException {
-        this((Context) null);
-        parseJSON(jr);
+        this(jr, true);
     }
 
-    public GalleryData(@NonNull Context context, Cursor cursor, @NonNull TagList tagList) {
-        this(context);
+    public GalleryData(JsonReader jr, boolean persistTagsToDb) throws IOException {
+        parseJSON(jr, persistTagsToDb);
+    }
+
+    public GalleryData(@Nullable Context ignored, Cursor cursor, @NonNull TagList tagList) {
         id = cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.IDGALLERY));
         mediaId = cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MEDIAID));
         favoriteCount = cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.FAVORITE_COUNT));
@@ -98,12 +88,10 @@ public class GalleryData implements Parcelable {
         mediaId = in.readInt();
         titles = Objects.requireNonNull(in.createStringArray());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context = in.readParcelable(Context.class.getClassLoader(), Context.class);
             tags = Objects.requireNonNull(in.readParcelable(TagList.class.getClassLoader(), TagList.class));
             cover = Objects.requireNonNull(in.readParcelable(Page.class.getClassLoader(), Page.class));
             thumbnail = Objects.requireNonNull(in.readParcelable(Page.class.getClassLoader(), Page.class));
         } else {
-            context = in.readParcelable(Context.class.getClassLoader());
             tags = Objects.requireNonNull(in.readParcelable(TagList.class.getClassLoader()));
             cover = Objects.requireNonNull(in.readParcelable(Page.class.getClassLoader()));
             thumbnail = Objects.requireNonNull(in.readParcelable(Page.class.getClassLoader()));
@@ -113,7 +101,7 @@ public class GalleryData implements Parcelable {
     }
 
     public static GalleryData fakeData() {
-        GalleryData galleryData = new GalleryData((Context) null);
+        GalleryData galleryData = new GalleryData();
         galleryData.id = SpecialTagIds.INVALID_ID;
         galleryData.favoriteCount = -1;
         galleryData.pageCount = -1;
@@ -127,12 +115,11 @@ public class GalleryData implements Parcelable {
         return changedInfo;
     }
 
-
     public boolean isDeleted() {
         return isDeleted;
     }
 
-    private void parseJSON(JsonReader jr) throws IOException {
+    private void parseJSON(JsonReader jr, boolean persistTagsToDb) throws IOException {
         jr.beginObject();
         while (jr.peek() != JsonToken.END_OBJECT) {
             switch (jr.nextName()) {
@@ -173,7 +160,7 @@ public class GalleryData implements Parcelable {
                     readTitles(jr);
                     break;
                 case "tags":
-                    readTags(jr);
+                    readTags(jr, persistTagsToDb);
                     break;
                 case "error":
                     jr.skipValue();
@@ -187,8 +174,8 @@ public class GalleryData implements Parcelable {
         jr.endObject();
     }
 
-    private void setTitle(TitleType type, String title) {
-        titles[type.ordinal()] = Utility.unescapeUnicodeString(title);
+    private void setTitle(TitleType type, @Nullable String title) {
+        titles[type.ordinal()] = title != null ? title : "";
     }
 
     private void readTitles(JsonReader jr) throws IOException {
@@ -213,14 +200,18 @@ public class GalleryData implements Parcelable {
         jr.endObject();
     }
 
-    private void readTags(JsonReader jr) throws IOException {
+    private void readTags(JsonReader jr, boolean persistTagsToDb) throws IOException {
+        List<Tag> batch = persistTagsToDb ? new ArrayList<>(16) : null;
         jr.beginArray();
         while (jr.hasNext()) {
             Tag createdTag = new Tag(jr);
-            Queries.TagTable.insert(createdTag);
+            if (batch != null) batch.add(createdTag);
             tags.addTag(createdTag);
         }
         jr.endArray();
+        if (batch != null && !batch.isEmpty()) {
+            Queries.TagTable.insertAll(batch);
+        }
         tags.sort((o1, o2) -> o2.getCount() - o1.getCount());
     }
 
@@ -311,10 +302,6 @@ public class GalleryData implements Parcelable {
         dest.writeInt(pageCount);
         dest.writeInt(mediaId);
         dest.writeStringArray(titles);
-        if (context instanceof Parcelable)
-            dest.writeParcelable((Parcelable) context, flags);
-        else
-            dest.writeParcelable(null, flags);
         dest.writeParcelable(tags, flags);
         dest.writeParcelable(cover, flags);
         dest.writeParcelable(thumbnail, flags);
@@ -322,30 +309,28 @@ public class GalleryData implements Parcelable {
         dest.writeByte((byte) (valid ? 1 : 0));
     }
 
-    private String truncateUrl(Uri uri) {
+    private String truncateUrl(@Nullable Uri uri) {
+        if (uri == null) return "";
         String output = uri.toString();
-        return output.substring(output.lastIndexOf('/'));
+        int idx = output.lastIndexOf('/');
+        return idx >= 0 ? output.substring(idx) : output;
     }
 
     public String createPagePath() {
-        StringWriter writer = new StringWriter();
-        writer.write(Integer.toString(pages.size()));
-        writer.write(";");
-        writer.write(truncateUrl(cover.getThumbnailPath()));
-        writer.write(";");
-        writer.write(truncateUrl(thumbnail.getThumbnailPath()));
-        writer.write(";");
-        if (pages.isEmpty()) return writer.toString();
+        StringBuilder sb = new StringBuilder(64 + pages.size() * 12);
+        sb.append(pages.size()).append(';')
+            .append(truncateUrl(cover.getThumbnailPath())).append(';')
+            .append(truncateUrl(thumbnail.getThumbnailPath())).append(';');
+        if (pages.isEmpty()) return sb.toString();
         for (Page page : pages) {
-            writer.write(truncateUrl(page.getImagePath()));
-            writer.write(";");
+            sb.append(truncateUrl(page.getImagePath())).append(';');
         }
-        return writer.toString();
+        return sb.toString();
     }
 
     private void readPagePathNew(String path) {
-        LogUtility.d(path);
         String[] parts = path.split(";");
+        if (parts.length < 3) return;
         if (parts[1].startsWith("http")) {
             changedInfo = true;
             cover = new Page(ImageType.COVER, Uri.parse(parts[1]));
@@ -356,68 +341,28 @@ public class GalleryData implements Parcelable {
             }
             return;
         }
-        cover = new Page(ImageType.COVER, Uri.parse("https://t1." + Utility.getHost() + "/galleries/" + mediaId + parts[1]));
-        thumbnail = new Page(ImageType.THUMBNAIL, Uri.parse("https://t1." + Utility.getHost() + "/galleries/" + mediaId + parts[2]));
+        String host = Utility.getHost();
+        cover = new Page(ImageType.COVER, Uri.parse("https://t1." + host + "/galleries/" + mediaId + parts[1]));
+        thumbnail = new Page(ImageType.THUMBNAIL, Uri.parse("https://t1." + host + "/galleries/" + mediaId + parts[2]));
         int absolutePage = 0;
         for (int i = 3; i < parts.length; i++) {
-            pages.add(new Page(ImageType.PAGE, Uri.parse("https://i1." + Utility.getHost() + "/galleries/" + mediaId + parts[i]), null, absolutePage++));
+            pages.add(new Page(ImageType.PAGE, Uri.parse("https://i1." + host + "/galleries/" + mediaId + parts[i]), null, absolutePage++));
         }
     }
 
-    private void readPagePath(String path) {
-        if (path.contains(";") && path.contains("/")) {
+    private void readPagePath(@Nullable String path) {
+        if (path != null && path.contains(";") && path.contains("/")) {
             readPagePathNew(path);
             return;
         }
-        Thread updateThread = new Thread(() -> {
-            // Old entry, needs to be updated
-            String detailUrl = Utility.getBaseUrl() + "api/v2/galleries/" + id;
-            try (Response resp = Global.getClient(Objects.requireNonNull(context)).newCall(new Request.Builder().url(detailUrl).build()).execute()) {
-                String body = resp.body().string();
-                if (resp.code() == HttpURLConnection.HTTP_OK) {
-                    JSONObject v2 = new JSONObject(body);
-                    Gallery gallery = new Gallery(context, v2.toString(), null, false);
-                    cover = new Page(ImageType.COVER, gallery.getCover());
-                    thumbnail = new Page(ImageType.THUMBNAIL, gallery.getThumbnail());
-                    for (int i = 0; i < gallery.getPageCount(); i++) {
-                        pages.add(new Page(ImageType.PAGE, gallery.getHighPage(i), null, i));
-                    }
-                    valid = true;
-                } else if (resp.code() == HttpURLConnection.HTTP_NOT_FOUND) {
-                    isDeleted = true;
-                } else {
-                    LogUtility.w("Got rate limit while updating favorites");
-                    changedInfo = false;
-                    valid = false;
-                }
-            } catch (IOException | JSONException e) {
-                LogUtility.e(e);
-            }
-        });
-        updateThread.start();
-        try {
-            changedInfo = true;
-            updateThread.join();
-        } catch (InterruptedException e) {
-            LogUtility.w(e);
-        }
+        // Legacy pre-v2 compact format: never block caller/main thread with synchronous network join().
+        changedInfo = false;
+        valid = false;
     }
 
     @NonNull
     @Override
     public String toString() {
-        return "GalleryData{" +
-            "uploadDate=" + uploadDate +
-            ", favoriteCount=" + favoriteCount +
-            ", id=" + id +
-            ", pageCount=" + pageCount +
-            ", mediaId=" + mediaId +
-            ", titles=" + Arrays.toString(titles) +
-            ", tags=" + tags +
-            ", cover=" + cover +
-            ", thumbnail=" + thumbnail +
-            ", pages=" + pages +
-            ", valid=" + valid +
-            '}';
+        return "GalleryData{id=" + id + ", pageCount=" + pageCount + ", mediaId=" + mediaId + ", valid=" + valid + '}';
     }
 }

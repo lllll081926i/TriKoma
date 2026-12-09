@@ -19,7 +19,10 @@ class CommentActivity : GeneralActivity() {
                 CommentScreen(
                     galleryId = galleryId,
                     showBackButton = true,
-                    onBack = { finish() }
+                    onBack = { finish() },
+                    onOpenApiKey = {
+                        startActivity(ApiKeyActivity.createIntent(this, autoReturnOnSuccess = true))
+                    }
                 )
             }
         }

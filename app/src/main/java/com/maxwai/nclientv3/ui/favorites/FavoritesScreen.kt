@@ -104,6 +104,7 @@ import com.maxwai.nclientv3.api.components.Gallery
 import com.maxwai.nclientv3.api.components.GenericGallery
 import com.maxwai.nclientv3.api.enums.Language
 import com.maxwai.nclientv3.async.database.Queries
+import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.CloudFavoritesStore
 import com.maxwai.nclientv3.settings.Global
@@ -159,6 +160,7 @@ fun FavoritesScreen(
 
     val prefs = remember { context.getSharedPreferences("Settings", android.content.Context.MODE_PRIVATE) }
     val syncVersion by CloudFavoritesStore.syncVersion.collectAsState()
+    val folderSyncVersion by CloudFavoritesStore.folderSyncVersion.collectAsState()
     val stateOverrides by CloudFavoritesStore.stateOverrides.collectAsState()
 
     var selectedFolderId by rememberSaveable { mutableLongStateOf(FILTER_ALL) }
@@ -184,6 +186,14 @@ fun FavoritesScreen(
     var cloudPage by remember { mutableIntStateOf(1) }
     var cloudPageCount by remember { mutableIntStateOf(1) }
     var activeInspector by remember { mutableStateOf<InspectorV3?>(null) }
+    var requestGeneration by remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeInspector?.cancel()
+            activeInspector = null
+        }
+    }
 
     val cloudGalleries = remember { mutableStateListOf<SimpleGallery>() }
     val statusColors = remember { mutableStateMapOf<Int, Int>() }
@@ -201,12 +211,13 @@ fun FavoritesScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val hasValidKey = remember(reloadNonce, resumeNonce, syncVersion) {
+    val authVersion by AuthStateStore.authVersion.collectAsState()
+    val hasValidKey = remember(reloadNonce, resumeNonce, syncVersion, authVersion) {
         AuthStore.hasValidApiKey(context)
     }
 
-    // 同步自定义收藏夹列表、归属映射以及当前选中的文件夹内容
-    LaunchedEffect(syncVersion, resumeNonce, selectedFolderId) {
+    // 同步自定义收藏夹列表、归属映射以及当前选中的文件夹内容（独立监听 folderSyncVersion，不触发云端翻页重置！）
+    LaunchedEffect(folderSyncVersion, syncVersion, resumeNonce, selectedFolderId) {
         val loadedFolders = CloudFavoritesStore.getAllFolders()
         val loadedMap = CloudFavoritesStore.getAllGalleryFolderMap()
         folders = loadedFolders
@@ -217,7 +228,8 @@ fun FavoritesScreen(
         if (selectedFolderId > 0L) {
             val folderItems = CloudFavoritesStore.getFolderGalleries(selectedFolderId)
             val colorMap = withContext(Dispatchers.IO) {
-                folderItems.associate { it.id to Queries.StatusMangaTable.getStatus(it.id).color }
+                Queries.StatusMangaTable.getStatusesForIds(folderItems.map { it.id })
+                    .mapValues { (_, st) -> st.color }
             }
             folderSnapshotGalleries = folderItems
             statusColors.putAll(colorMap)
@@ -229,6 +241,7 @@ fun FavoritesScreen(
     fun loadCloudPage(page: Int, reset: Boolean) {
         if (!AuthStore.hasValidApiKey(context)) {
             cloudGalleries.clear()
+            statusColors.clear()
             cloudError = context.getString(R.string.login_required_online_fav)
             isLoading = false
             isLoadingMore = false
@@ -241,6 +254,8 @@ fun FavoritesScreen(
             isLoadingMore = true
         }
         cloudError = null
+        activeInspector?.cancel()
+        val gen = ++requestGeneration
         var createdInspector: InspectorV3? = null
         val inspector = InspectorV3.favoriteInspector(
             context,
@@ -249,18 +264,19 @@ fun FavoritesScreen(
             object : InspectorV3.DefaultInspectorResponse() {
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
                     val items = galleries.filterIsInstance<SimpleGallery>()
-                    val colorMap = HashMap<Int, Int>(items.size)
-                    items.forEach { sg ->
-                        colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color
-                        CloudFavoritesStore.recordKnownState(sg.id, true)
-                    }
+                    val statusMap = Queries.StatusMangaTable.getStatusesForIds(items.map { it.id })
+                    val colorMap = HashMap<Int, Int>(statusMap.size)
+                    statusMap.forEach { (id, st) -> colorMap[id] = st.color }
+                    CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
                     val realPageCount = (createdInspector?.pageCount ?: 1).coerceAtLeast(1)
                     scope.launch(Dispatchers.IO) {
                         CloudFavoritesStore.refreshFolderSnapshots(items)
                     }
                     scope.launch(Dispatchers.Main) {
+                        if (gen != requestGeneration) return@launch
                         if (reset) {
                             cloudGalleries.clear()
+                            statusColors.clear()
                             cloudGalleries.addAll(items)
                         } else {
                             val existing = cloudGalleries.mapTo(HashSet()) { it.id }
@@ -276,6 +292,7 @@ fun FavoritesScreen(
 
                 override fun onFailure(e: Exception) {
                     scope.launch(Dispatchers.Main) {
+                        if (gen != requestGeneration) return@launch
                         cloudError = context.getString(R.string.unable_to_connect_to_the_site)
                         isLoading = false
                         isLoadingMore = false
@@ -288,12 +305,16 @@ fun FavoritesScreen(
         inspector.start()
     }
 
-    // 加载/刷新云端收藏列表（支持搜索防抖及跨页面同步）
+    // 加载/刷新云端收藏列表（在本地文件夹内搜索时不重复打云端接口！）
     LaunchedEffect(searchQuery, reloadNonce, syncVersion, hasValidKey) {
         if (!hasValidKey) {
             cloudGalleries.clear()
+            statusColors.clear()
             isLoading = false
             isLoadingMore = false
+            return@LaunchedEffect
+        }
+        if (selectedFolderId > 0L && cloudGalleries.isNotEmpty() && reloadNonce == 0) {
             return@LaunchedEffect
         }
         if (searchQuery.isNotBlank()) {
@@ -617,7 +638,7 @@ fun FavoritesScreen(
                     !hasValidKey -> "need_login"
                     isLoading && displayedGalleries.isEmpty() && selectedFolderId <= 0L -> "skeleton"
                     displayedGalleries.isEmpty() -> "empty_${selectedFolderId}"
-                    else -> "list_${selectedFolderId}_${sortOption.name}"
+                    else -> "list"
                 }
                 AnimatedContent(
                     targetState = targetState,

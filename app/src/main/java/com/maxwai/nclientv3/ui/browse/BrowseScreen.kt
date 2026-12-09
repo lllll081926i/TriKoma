@@ -262,18 +262,48 @@ fun BrowseScreen(
         }
     }
 
+    // 同步状态颜色与屏蔽标签（从详情/标签页返回时自动生效）
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshStatusesAndSettings()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 切换瀑布流 / 网格 / 列表布局时保持大致滚动位置连贯
+    var prevLayoutMode by remember { mutableStateOf(state.layoutMode) }
+    LaunchedEffect(state.layoutMode) {
+        if (prevLayoutMode != state.layoutMode) {
+            val fromWaterfall = prevLayoutMode == HomeLayoutMode.WATERFALL
+            val toWaterfall = state.layoutMode == HomeLayoutMode.WATERFALL
+            if (fromWaterfall && !toWaterfall) {
+                gridState.scrollToItem(staggeredState.firstVisibleItemIndex)
+            } else if (!fromWaterfall && toWaterfall) {
+                staggeredState.scrollToItem(gridState.firstVisibleItemIndex)
+            }
+            prevLayoutMode = state.layoutMode
+        }
+    }
+
     fun submitDirectSearch(raw: String) {
         val trimmed = raw.trim()
         searchText = trimmed
         searchFocused = false
         focusManager.clearFocus()
         if (trimmed.isNotEmpty() && Global.isKeepHistory()) {
-            val prefs = context.getSharedPreferences("History", Context.MODE_PRIVATE)
-            val list = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet()).toMutableList()
-            val entry = History(trimmed, false)
-            list.remove(entry)
-            list.add(0, entry)
-            prefs.edit().putStringSet("history", History.listToSet(list)).apply()
+            val appCtx = context.applicationContext
+            scope.launch(Dispatchers.IO) {
+                val prefs = appCtx.getSharedPreferences("History", Context.MODE_PRIVATE)
+                val list = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet()).toMutableList()
+                val entry = History(trimmed, false)
+                list.remove(entry)
+                list.add(0, entry)
+                prefs.edit().putStringSet("history", History.listToSet(list)).apply()
+            }
         }
         viewModel.quickSearch(trimmed)
     }
@@ -332,7 +362,11 @@ fun BrowseScreen(
                 actionLabel = context.getString(R.string.retry)
             )
             if (res == SnackbarResult.ActionPerformed) {
-                viewModel.refresh()
+                if (state.galleries.isNotEmpty() && state.currentPage < state.totalPages) {
+                    viewModel.loadNextPageIfNeeded()
+                } else {
+                    viewModel.refresh()
+                }
             }
         }
     }
@@ -386,7 +420,12 @@ fun BrowseScreen(
             .fillMaxSize()
             .nestedScroll(scrollBehavior.nestedScrollConnection),
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = bottomOverlayPadding)
+            )
+        },
         topBar = {
             Column {
                 TopAppBar(

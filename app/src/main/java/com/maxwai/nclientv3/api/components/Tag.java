@@ -1,7 +1,6 @@
 package com.maxwai.nclientv3.api.components;
 
 
-import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.JsonReader;
@@ -12,10 +11,8 @@ import androidx.annotation.NonNull;
 
 import com.maxwai.nclientv3.api.enums.TagStatus;
 import com.maxwai.nclientv3.api.enums.TagType;
-import com.maxwai.nclientv3.utility.LogUtility;
 
 import java.io.IOException;
-import java.util.Locale;
 
 @SuppressWarnings("unused")
 public class Tag implements Parcelable {
@@ -36,12 +33,13 @@ public class Tag implements Parcelable {
     private TagStatus status = TagStatus.DEFAULT;
 
     public Tag(String text) {
-        this.count = Integer.parseInt(text.substring(0, text.indexOf(',')));
-        text = text.substring(text.indexOf(',') + 1);
-        this.id = Integer.parseInt(text.substring(0, text.indexOf(',')));
-        text = text.substring(text.indexOf(',') + 1);
-        this.type = TagType.values[Integer.parseInt(text.substring(0, text.indexOf(',')))];
-        this.name = text.substring(text.indexOf(',') + 1);
+        int c1 = text.indexOf(',');
+        int c2 = text.indexOf(',', c1 + 1);
+        int c3 = text.indexOf(',', c2 + 1);
+        this.count = Integer.parseInt(text.substring(0, c1));
+        this.id = Integer.parseInt(text.substring(c1 + 1, c2));
+        this.type = TagType.values[Integer.parseInt(text.substring(c2 + 1, c3))];
+        this.name = text.substring(c3 + 1);
     }
 
     public Tag(String name, int count, int id, TagType type, TagStatus status) {
@@ -69,7 +67,7 @@ public class Tag implements Parcelable {
                     name = jr.nextString();
                     break;
                 case "slug":
-                    LogUtility.d("Tag slug: " + jr.nextString());
+                    jr.skipValue();
                     break;
                 default:
                     jr.skipValue();
@@ -83,11 +81,8 @@ public class Tag implements Parcelable {
         name = in.readString();
         count = in.readInt();
         id = in.readInt();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            type = in.readParcelable(TagType.class.getClassLoader(), TagType.class);
-        } else {
-            type = in.readParcelable(TagType.class.getClassLoader());
-        }
+        int typeId = in.readByte() & 0xFF;
+        type = (typeId >= 0 && typeId < TagType.values.length) ? TagType.values[typeId] : TagType.UNKNOWN;
         status = TagStatus.values()[in.readByte()];
     }
 
@@ -171,7 +166,12 @@ public class Tag implements Parcelable {
     }
 
     public String toScrapedString() {
-        return String.format(Locale.US, "%d,%d,%d,%s", count, id, type.getId(), name);
+        return new StringBuilder(32)
+            .append(count).append(',')
+            .append(id).append(',')
+            .append(type.getId()).append(',')
+            .append(name)
+            .toString();
     }
 
     @Override
@@ -199,7 +199,7 @@ public class Tag implements Parcelable {
         parcel.writeString(name);
         parcel.writeInt(count);
         parcel.writeInt(id);
-        parcel.writeParcelable(type, flags);
+        parcel.writeByte(type != null ? type.getId() : TagType.UNKNOWN.getId());
         parcel.writeByte((byte) status.ordinal());
     }
 }

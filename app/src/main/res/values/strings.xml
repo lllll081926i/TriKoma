@@ -546,4 +546,8 @@
     <string name="sort_by_folder_size">Folder size</string>
     <string name="sort_ascending">Ascending</string>
     <string name="sort_descending">Descending</string>
+    <string name="login_switch_account">Switch account or credentials</string>
+    <string name="login_captcha_expired">Verification expired, tap refresh</string>
+    <string name="login_to_comment">Sign in to post a comment</string>
+    <string name="update_signature_mismatch">Package signature does not match this build. Please open the release page to install manually.</string>
 </resources>

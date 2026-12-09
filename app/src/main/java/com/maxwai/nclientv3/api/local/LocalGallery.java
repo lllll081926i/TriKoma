@@ -16,6 +16,7 @@ import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.utility.LogUtility;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.util.Objects;
@@ -111,8 +112,13 @@ public class LocalGallery extends GenericGallery {
     private GalleryData readGalleryData() {
         if (folder == null) return GalleryData.fakeData();
         File nomedia = folder.getGalleryDataFile();
-        try (JsonReader reader = new JsonReader(new FileReader(nomedia))) {
-            return new GalleryData(reader);
+        if (nomedia == null || !nomedia.exists()) {
+            hasAdvancedData = false;
+            return GalleryData.fakeData();
+        }
+        try (JsonReader reader = new JsonReader(new BufferedReader(new FileReader(nomedia), 8192))) {
+            // Read-only local scan: never trigger SQLite tag writes while listing local galleries
+            return new GalleryData(reader, false);
         } catch (Exception ignore) {
         }
         hasAdvancedData = false;
@@ -120,14 +126,16 @@ public class LocalGallery extends GenericGallery {
     }
 
     public void calculateSizes() {
-        for (PageFile f : folder)
-            checkSize(f);
-    }
-
-    private void checkSize(File f) {
-        LogUtility.d("Decoding: " + f);
+        if (folder == null) return;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
+        for (PageFile f : folder)
+            checkSize(f, options);
+    }
+
+    private void checkSize(File f, BitmapFactory.Options options) {
+        options.outWidth = 0;
+        options.outHeight = 0;
         BitmapFactory.decodeFile(f.getAbsolutePath(), options);
         if (options.outWidth > maxSize.getWidth()) maxSize.setWidth(options.outWidth);
         if (options.outWidth < minSize.getWidth()) minSize.setWidth(options.outWidth);
@@ -225,12 +233,12 @@ public class LocalGallery extends GenericGallery {
 
         LocalGallery gallery = (LocalGallery) o;
 
-        return folder.equals(gallery.folder);
+        return Objects.equals(folder, gallery.folder);
     }
 
     @Override
     public int hashCode() {
-        return folder.hashCode();
+        return folder != null ? folder.hashCode() : 0;
     }
 
     @NonNull

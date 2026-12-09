@@ -453,4 +453,8 @@
     <string name="sort_by_folder_size">占用空间</string>
     <string name="sort_ascending">升序</string>
     <string name="sort_descending">降序</string>
+    <string name="login_switch_account">切换账号或更换凭据</string>
+    <string name="login_captcha_expired">验证已过期，请点击刷新</string>
+    <string name="login_to_comment">登录后即可发表评论</string>
+    <string name="update_signature_mismatch">安装包签名与当前版本不一致，请前往发布页手动下载安装。</string>
 </resources>

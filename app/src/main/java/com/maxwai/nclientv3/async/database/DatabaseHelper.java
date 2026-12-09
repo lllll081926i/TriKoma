@@ -25,22 +25,42 @@ import java.util.List;
 
 public class DatabaseHelper extends SQLiteOpenHelper {
     static final String DATABASE_NAME = "Entries.db";
-    private static final int DATABASE_VERSION = 14;
+    private static final int DATABASE_VERSION = 15;
     private final Context context;
 
     public DatabaseHelper(Context context1) {
-        super(context1, DATABASE_NAME, null, DATABASE_VERSION);
-        this.context = context1;
+        super(context1.getApplicationContext(), DATABASE_NAME, null, DATABASE_VERSION);
+        this.context = context1.getApplicationContext();
+    }
+
+    @Override
+    public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        db.enableWriteAheadLogging();
+        db.setForeignKeyConstraintsEnabled(true);
+        db.execSQL("PRAGMA synchronous=NORMAL");
+        db.execSQL("PRAGMA temp_store=MEMORY");
     }
 
     @Override
     public void onCreate(SQLiteDatabase db) {
         createAllTables(db);
+        createIndexes(db);
         Database.setDatabase(db);
         insertLanguageTags();
         insertCategoryTags();
         insertDefaultStatus();
-        //Queries.DebugDatabase.dumpDatabase(db);
+    }
+
+    private void createIndexes(SQLiteDatabase db) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_count_name ON Tags(type, count DESC, name ASC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_status ON Tags(status) WHERE status != 0");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online) WHERE online = 1");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_name ON Tags(name)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_statusmanga_name_time ON StatusManga(name, time DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_favfolderitem_folder_added ON FavoriteFolderItem(folder_id, added_at DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_time ON History(time DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_favorite_time ON Favorite(time DESC)");
     }
 
     private void createAllTables(SQLiteDatabase db) {
@@ -96,7 +116,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         if (oldVersion <= 11) updateFavoriteTable(db);
         if (oldVersion <= 12) addStatusTables(db);
         if (oldVersion <= 13) addFavoriteFoldersTables(db);
-
+        if (oldVersion <= 14) createIndexes(db);
     }
 
     private void addFavoriteFoldersTables(SQLiteDatabase db) {
@@ -177,14 +197,14 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     @Override
     public void onDowngrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        LogUtility.d("Downgrading database from " + oldVersion + " to " + newVersion);
-        onCreate(db);
+        LogUtility.w("Downgrading database from " + oldVersion + " to " + newVersion);
+        createAllTables(db);
+        createIndexes(db);
     }
 
     @Override
     public void onOpen(SQLiteDatabase db) {
         super.onOpen(db);
         Database.setDatabase(db);
-        Queries.GalleryTable.clearGalleries();
     }
 }

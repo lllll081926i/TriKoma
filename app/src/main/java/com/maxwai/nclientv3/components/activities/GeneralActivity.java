@@ -4,56 +4,19 @@ import android.app.ActivityManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.maxwai.nclientv3.R;
-import com.maxwai.nclientv3.components.views.CFTokenView;
 import com.maxwai.nclientv3.settings.Global;
+import com.maxwai.nclientv3.settings.PrivacyLockManager;
 import com.maxwai.nclientv3.ui.theme.AppThemeMode;
 import com.maxwai.nclientv3.ui.theme.ThemeStateHolder;
 
-import java.lang.ref.WeakReference;
-
 public abstract class GeneralActivity extends AppCompatActivity {
-    private static WeakReference<GeneralActivity> lastActivity;
-    private boolean isFastScrollerApplied = false;
-    private CFTokenView tokenView = null;
-
-    public static @Nullable
-    CFTokenView getLastCFView() {
-        if (lastActivity == null) return null;
-        GeneralActivity activity = lastActivity.get();
-        if (activity != null) {
-            activity.runOnUiThread(activity::inflateWebView);
-            return activity.tokenView;
-        }
-        return null;
-    }
-
-    private void inflateWebView() {
-        if (tokenView == null) {
-            Toast.makeText(this, R.string.fetching_cloudflare_token, Toast.LENGTH_SHORT).show();
-            ViewGroup rootView = (ViewGroup) findViewById(android.R.id.content).getRootView();
-            ViewGroup v = (ViewGroup) LayoutInflater.from(this).inflate(R.layout.cftoken_layout, rootView, false);
-            tokenView = new CFTokenView(v);
-            ViewGroup.LayoutParams params = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            tokenView.setVisibility(View.GONE);
-            this.addContentView(v, params);
-        }
-    }
-
-    @Override
-    protected void onPause() {
-        super.onPause();
-    }
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -99,9 +62,12 @@ public abstract class GeneralActivity extends AppCompatActivity {
         }
         getWindow().getDecorView().setBackgroundColor(bgColor);
 
+        String taskLabel = PrivacyLockManager.getTaskLabel(this);
+        int taskIconRes = PrivacyLockManager.getTaskIconRes();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ActivityManager.TaskDescription desc = new ActivityManager.TaskDescription.Builder()
-                .setLabel(getString(R.string.app_name))
+                .setLabel(taskLabel)
+                .setIcon(taskIconRes)
                 .setPrimaryColor(bgColor)
                 .setBackgroundColor(bgColor)
                 .build();
@@ -109,8 +75,8 @@ public abstract class GeneralActivity extends AppCompatActivity {
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             @SuppressWarnings("deprecation")
             ActivityManager.TaskDescription desc = new ActivityManager.TaskDescription(
-                getString(R.string.app_name),
-                R.mipmap.ic_launcher,
+                taskLabel,
+                taskIconRes,
                 bgColor
             );
             setTaskDescription(desc);
@@ -122,10 +88,5 @@ public abstract class GeneralActivity extends AppCompatActivity {
         super.onResume();
         syncPrivacyProtectionFlag();
         applyRecentsAppearance();
-        lastActivity = new WeakReference<>(this);
-        if (!isFastScrollerApplied) {
-            isFastScrollerApplied = true;
-            Global.applyFastScroller(findViewById(R.id.recycler));
-        }
     }
 }

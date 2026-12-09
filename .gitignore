@@ -15,6 +15,7 @@ output.json
 /crowdin.properties
 /keystore.properties
 *.jks
+*.keystore
 !release.jks
 /skill/
 /.kotlin/

@@ -20,7 +20,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -353,11 +353,14 @@ fun NClientTheme(
         }
     }
 
-    // 仅在切换主题时产生平滑渐变，静态帧无额外开销
-    val colorAnimSpec = remember { tween<Color>(durationMillis = 220, easing = NClientMotion.EmphasizedDecelerate) }
+    // 仅在切换主题时产生平滑渐变，前景与背景同步过渡避免短暂白字白底/黑字黑底闪烁
+    val colorAnimSpec = remember { tween<Color>(durationMillis = 200, easing = NClientMotion.EmphasizedDecelerate) }
     val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
     val background by animateColorAsState(targetScheme.background, colorAnimSpec, label = "bg")
+    val onBackground by animateColorAsState(targetScheme.onBackground, colorAnimSpec, label = "onBg")
     val surface by animateColorAsState(targetScheme.surface, colorAnimSpec, label = "surface")
+    val onSurface by animateColorAsState(targetScheme.onSurface, colorAnimSpec, label = "onSurface")
+    val onSurfaceVariant by animateColorAsState(targetScheme.onSurfaceVariant, colorAnimSpec, label = "onSurfaceVariant")
     val surfaceContainer by animateColorAsState(targetScheme.surfaceContainer, colorAnimSpec, label = "surfaceContainer")
     val surfaceContainerLow by animateColorAsState(targetScheme.surfaceContainerLow, colorAnimSpec, label = "surfaceContainerLow")
     val surfaceContainerHigh by animateColorAsState(targetScheme.surfaceContainerHigh, colorAnimSpec, label = "surfaceContainerHigh")
@@ -366,7 +369,10 @@ fun NClientTheme(
         targetScheme,
         primary,
         background,
+        onBackground,
         surface,
+        onSurface,
+        onSurfaceVariant,
         surfaceContainer,
         surfaceContainerLow,
         surfaceContainerHigh
@@ -374,7 +380,10 @@ fun NClientTheme(
         targetScheme.copy(
             primary = primary,
             background = background,
+            onBackground = onBackground,
             surface = surface,
+            onSurface = onSurface,
+            onSurfaceVariant = onSurfaceVariant,
             surfaceContainer = surfaceContainer,
             surfaceContainerLow = surfaceContainerLow,
             surfaceContainerHigh = surfaceContainerHigh
@@ -383,19 +392,23 @@ fun NClientTheme(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        val recentsBgArgb = animatedScheme.background.toArgb()
-        SideEffect {
-            val activity = view.context as? Activity ?: return@SideEffect
-            val window = activity.window ?: return@SideEffect
+        val targetBgArgb = targetScheme.background.toArgb()
+        val isDisguised by com.maxwai.nclientv3.settings.PrivacyLockManager.isDisguisedAsCalculator.collectAsState()
+        LaunchedEffect(isDark, targetBgArgb, isDisguised, view) {
+            val activity = view.context as? Activity ?: return@LaunchedEffect
+            val window = activity.window ?: return@LaunchedEffect
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
-            window.decorView.setBackgroundColor(recentsBgArgb)
+            window.decorView.setBackgroundColor(targetBgArgb)
+            val taskLabel = com.maxwai.nclientv3.settings.PrivacyLockManager.getTaskLabel(activity)
+            val taskIcon = com.maxwai.nclientv3.settings.PrivacyLockManager.getTaskIconRes()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val desc = android.app.ActivityManager.TaskDescription.Builder()
-                    .setLabel(activity.getString(R.string.app_name))
-                    .setPrimaryColor(recentsBgArgb)
-                    .setBackgroundColor(recentsBgArgb)
+                    .setLabel(taskLabel)
+                    .setIcon(taskIcon)
+                    .setPrimaryColor(targetBgArgb)
+                    .setBackgroundColor(targetBgArgb)
                     .build()
                 activity.setTaskDescription(desc)
             }

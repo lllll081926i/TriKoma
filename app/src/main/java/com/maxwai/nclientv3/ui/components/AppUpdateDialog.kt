@@ -67,6 +67,7 @@ import com.maxwai.nclientv3.utility.LogUtility
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -175,6 +176,17 @@ object AppUpdateManager {
         }
     }
 
+    private var activeDownloadJob: kotlinx.coroutines.Job? = null
+    private var activeDownloadCall: okhttp3.Call? = null
+
+    fun cancelDownload() {
+        activeDownloadCall?.cancel()
+        activeDownloadCall = null
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        _state.update { it.copy(isDownloading = false, downloadedBytes = 0L, errorMessage = null) }
+    }
+
     fun downloadAndInstall(context: Context, release: ReleaseInfo) {
         val asset = release.matchedAsset
         if (asset == null) {
@@ -185,7 +197,7 @@ object AppUpdateManager {
         if (_state.value.isDownloading) return
         _state.update { it.copy(isDownloading = true, downloadedBytes = 0L, totalBytes = asset.sizeBytes, errorMessage = null) }
 
-        managerScope.launch {
+        activeDownloadJob = managerScope.launch {
             try {
                 val updateDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
                 val safeName = asset.name.ifBlank { "NClientV4_${release.tagName}.apk" }
@@ -197,18 +209,21 @@ object AppUpdateManager {
                     .header("User-Agent", "NClientV4/${BuildConfig.VERSION_NAME}")
                     .build()
 
-                Global.getClient(appContext).newCall(req).execute().use { resp ->
+                val call = Global.getClient(appContext).newCall(req)
+                activeDownloadCall = call
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val body = resp.body ?: throw IllegalStateException("Empty body")
+                    val body = resp.body
                     val total = body.contentLength().takeIf { it > 0 } ?: asset.sizeBytes
                     _state.update { it.copy(totalBytes = total) }
 
                     body.byteStream().use { input ->
                         FileOutputStream(targetFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
+                            val buffer = ByteArray(64 * 1024)
                             var copied = 0L
                             var lastNotify = 0L
                             while (true) {
+                                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                                 val read = input.read(buffer)
                                 if (read == -1) break
                                 output.write(buffer, 0, read)
@@ -224,12 +239,33 @@ object AppUpdateManager {
                         }
                     }
                 }
+                activeDownloadCall = null
+
+                val signatureCompatible = verifyApkSignatureCompatibility(appContext, targetFile)
+                if (!signatureCompatible) {
+                    runCatching { targetFile.delete() }
+                    withContext(Dispatchers.Main) {
+                        _state.update {
+                            it.copy(
+                                isDownloading = false,
+                                errorMessage = appContext.getString(R.string.update_signature_mismatch)
+                            )
+                        }
+                    }
+                    return@launch
+                }
 
                 withContext(Dispatchers.Main) {
                     _state.update { it.copy(isDownloading = false, release = null) }
-                    launchApkInstaller(context, targetFile)
+                    launchApkInstaller(appContext, targetFile)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                activeDownloadCall = null
+                withContext(Dispatchers.Main) {
+                    _state.update { it.copy(isDownloading = false, downloadedBytes = 0L) }
                 }
             } catch (e: Exception) {
+                activeDownloadCall = null
                 LogUtility.e("Update download failed", e)
                 withContext(Dispatchers.Main) {
                     _state.update {
@@ -251,15 +287,84 @@ object AppUpdateManager {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun verifyApkSignatureCompatibility(context: Context, apkFile: File): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            } ?: return true
+
+            if (archiveInfo.packageName != context.packageName) {
+                LogUtility.w("APK package mismatch: ${archiveInfo.packageName} vs ${context.packageName}")
+                return false
+            }
+
+            val installedInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getPackageInfo(context.packageName, flags)
+            }
+
+            val archiveDigests = extractCertSha256Set(archiveInfo)
+            val installedDigests = extractCertSha256Set(installedInfo)
+            if (archiveDigests.isEmpty() || installedDigests.isEmpty()) return true
+            val match = archiveDigests.any { it in installedDigests }
+            if (!match) {
+                LogUtility.w("APK signature mismatch: installed=$installedDigests archive=$archiveDigests")
+            }
+            match
+        }.getOrElse { e ->
+            LogUtility.w("Unable to pre-check APK signature", e)
+            true
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractCertSha256Set(info: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = info.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else {
+            info.signatures
+        } ?: return emptySet()
+
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return sigs.mapTo(HashSet()) { sig ->
+            md.reset()
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+
     @SuppressLint("RequestInstallPackagesPolicy")
     private fun launchApkInstaller(context: Context, file: File) {
-        val apkUri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val appContext = context.applicationContext
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !appContext.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${appContext.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(permIntent)
+                return
+            }
+            val apkUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.provider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+        }.onFailure { e ->
+            LogUtility.e("Failed launching APK installer", e)
         }
-        context.startActivity(intent)
     }
 
     private fun parseLatestRelease(jsonStr: String, includePrerelease: Boolean): ReleaseInfo? {
@@ -331,7 +436,23 @@ object AppUpdateManager {
         if (cur.suffix == null && next.suffix == null) return false
         if (cur.suffix == null) return false
         if (next.suffix == null) return true
-        return next.suffix > cur.suffix
+        return comparePrerelease(next.suffix, cur.suffix) > 0
+    }
+
+    private fun comparePrerelease(a: String, b: String): Int {
+        val tokenRegex = Regex("(\\d+|[^\\d]+)")
+        val tokensA = tokenRegex.findAll(a).map { it.value }.toList()
+        val tokensB = tokenRegex.findAll(b).map { it.value }.toList()
+        val len = maxOf(tokensA.size, tokensB.size)
+        for (i in 0 until len) {
+            val ta = tokensA.getOrNull(i) ?: return -1
+            val tb = tokensB.getOrNull(i) ?: return 1
+            val na = ta.toLongOrNull()
+            val nb = tb.toLongOrNull()
+            val cmp = if (na != null && nb != null) na.compareTo(nb) else ta.compareTo(tb, ignoreCase = true)
+            if (cmp != 0) return cmp
+        }
+        return 0
     }
 
     private data class SemVer(val nums: IntArray, val suffix: String?)
@@ -556,11 +677,7 @@ fun AppUpdateDialogHost() {
             ) { hasError ->
                 Button(
                     enabled = !state.isDownloading,
-                    onClick = {
-                        scope.launch {
-                            AppUpdateManager.downloadAndInstall(context, release)
-                        }
-                    },
+                    onClick = { AppUpdateManager.downloadAndInstall(context, release) },
                     shape = RoundedCornerShape(50)
                 ) {
                     Icon(
@@ -591,12 +708,20 @@ fun AppUpdateDialogHost() {
                     Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.update_open_release_page))
                 }
-                FilledTonalButton(
-                    enabled = !state.isDownloading,
-                    onClick = { AppUpdateManager.dismiss() },
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text(stringResource(R.string.update_later))
+                if (state.isDownloading) {
+                    FilledTonalButton(
+                        onClick = { AppUpdateManager.cancelDownload() },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = { AppUpdateManager.dismiss() },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(stringResource(R.string.update_later))
+                    }
                 }
             }
         }

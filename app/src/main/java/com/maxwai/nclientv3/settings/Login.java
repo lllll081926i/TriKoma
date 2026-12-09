@@ -13,13 +13,16 @@ import com.maxwai.nclientv3.loginapi.LoadTags;
 import com.maxwai.nclientv3.loginapi.User;
 import com.maxwai.nclientv3.utility.Utility;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import okhttp3.HttpUrl;
 
 public class Login {
     public static HttpUrl BASE_HTTP_URL;
-    private static User user;
+    private static volatile User user;
     private static boolean accountTag;
     private static Context appContext;
+    private static final AtomicBoolean userFetchInFlight = new AtomicBoolean(false);
 
     public static void initLogin(@NonNull Context context) {
         appContext = context.getApplicationContext();
@@ -47,11 +50,13 @@ public class Login {
 
     public static boolean isLogged(@Nullable Context context) {
         Context authContext = context != null ? context.getApplicationContext() : appContext;
-        if (authContext != null && AuthStore.hasCredentials(authContext)) {
-            if (context != null && user == null) {
-                User.createUser(context, user -> {
-                    if (user != null) {
-                        new LoadTags(context).start();
+        if (authContext != null && AuthStore.hasValidApiKey(authContext)) {
+            if (context != null && user == null && userFetchInFlight.compareAndSet(false, true)) {
+                final Context appCtx = context.getApplicationContext();
+                User.createUser(appCtx, loaded -> {
+                    userFetchInFlight.set(false);
+                    if (loaded != null) {
+                        new LoadTags(appCtx).start();
                     }
                 });
             }
@@ -71,6 +76,7 @@ public class Login {
 
     public static void updateUser(User user) {
         Login.user = user;
+        AuthStateStore.notifyChanged();
     }
 
 

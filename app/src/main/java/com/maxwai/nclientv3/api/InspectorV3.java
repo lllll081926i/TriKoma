@@ -4,6 +4,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -66,8 +67,11 @@ public class InspectorV3 extends Thread implements Parcelable {
     private ArrayList<GenericGallery> galleries = null;
     private Ranges ranges = null;
     private InspectorResponse response;
+    private Context appContext;
     private WeakReference<Context> context;
     private String jsonResponse;
+    private volatile boolean cancelled = false;
+    private final java.util.concurrent.atomic.AtomicReference<okhttp3.Call> activeCall = new java.util.concurrent.atomic.AtomicReference<>();
 
     protected InspectorV3(Parcel in) {
         sortType = SortType.values()[in.readByte()];
@@ -242,7 +246,22 @@ public class InspectorV3 extends Thread implements Parcelable {
 
     public void initialize(Context context, InspectorResponse response) {
         this.response = response;
-        this.context = new WeakReference<>(context);
+        this.appContext = context != null ? context.getApplicationContext() : null;
+        this.context = new WeakReference<>(this.appContext);
+    }
+
+    public void cancel() {
+        cancelled = true;
+        okhttp3.Call call = activeCall.getAndSet(null);
+        if (call != null) {
+            call.cancel();
+        }
+        interrupt();
+    }
+
+    private Context resolveContext() {
+        if (appContext != null) return appContext;
+        return context != null ? context.get() : null;
     }
 
     public InspectorResponse getResponse() {
@@ -326,9 +345,15 @@ public class InspectorV3 extends Thread implements Parcelable {
 
     public boolean createDocument() throws IOException {
         if (jsonResponse != null) return true;
-        try (Response response = Global.getClient(context.get()).newCall(new Request.Builder().url(url).build()).execute()) {
-            jsonResponse = response.body().string();
+        if (cancelled) throw new IOException("Cancelled");
+        okhttp3.Call call = Global.getClient(resolveContext()).newCall(new Request.Builder().url(url).build());
+        activeCall.set(call);
+        try (Response response = call.execute()) {
+            okhttp3.ResponseBody body = response.body();
+            jsonResponse = body != null ? body.string() : "";
             return response.code() == HttpURLConnection.HTTP_OK;
+        } finally {
+            activeCall.compareAndSet(call, null);
         }
     }
 
@@ -339,14 +364,15 @@ public class InspectorV3 extends Thread implements Parcelable {
         } catch (JSONException e) {
             LogUtility.e("JSON parse error: " + e.getMessage(), e);
             throw new InvalidResponseException();
+        } finally {
+            jsonResponse = null;
         }
-        jsonResponse = null;
     }
 
     @Override
     public synchronized void start() {
         if (getState() != State.NEW) return;
-        if (response.shouldStart(this))
+        if (response == null || response.shouldStart(this))
             super.start();
     }
 
@@ -355,15 +381,20 @@ public class InspectorV3 extends Thread implements Parcelable {
         LogUtility.d("Starting download: " + url);
         if (response != null) response.onStart();
         try {
-            createDocument();
+            boolean ok = createDocument();
+            if (cancelled) return;
+            if (!ok) {
+                throw new InvalidResponseException();
+            }
             parseDocument();
-            if (response != null) {
+            if (!cancelled && response != null) {
                 response.onSuccess(galleries);
             }
         } catch (Exception e) {
-            if (response != null) response.onFailure(e);
+            if (!cancelled && response != null) response.onFailure(e);
+        } finally {
+            if (!cancelled && response != null) response.onEnd();
         }
-        if (response != null) response.onEnd();
         LogUtility.d("Finished download: " + url);
     }
 
@@ -391,43 +422,77 @@ public class InspectorV3 extends Thread implements Parcelable {
         if (v2.has("error")) return;
 
         // Random endpoint returns only {"id": N} — fetch full gallery detail
+        Context ctx = resolveContext();
         if (!v2.has("title") && v2.has("id")) {
             int galleryId = v2.getInt("id");
             String detailUrl = Utility.getBaseUrl() + "api/v2/galleries/" + galleryId + "?include=related,favorite";
-            try (Response resp = Global.getClient(context.get()).newCall(new Request.Builder().url(detailUrl).build()).execute()) {
-                String body = resp.body().string();
+            okhttp3.Call detailCall = Global.getClient(ctx).newCall(new Request.Builder().url(detailUrl).build());
+            activeCall.set(detailCall);
+            try (Response resp = detailCall.execute()) {
+                okhttp3.ResponseBody respBody = resp.body();
+                String body = respBody != null ? respBody.string() : "";
                 if (resp.code() != HttpURLConnection.HTTP_OK) return;
                 v2 = new JSONObject(body);
+            } finally {
+                activeCall.compareAndSet(detailCall, null);
             }
         }
 
-        // Handle related galleries
+        // Handle related galleries with batched tag resolution
         List<SimpleGallery> relatedList = new ArrayList<>();
         JSONArray relatedArr = v2.optJSONArray("related");
-        if (relatedArr != null) {
+        if (relatedArr != null && relatedArr.length() > 0) {
+            SparseArray<Tag> tagMap = preloadTagMapForList(relatedArr);
+            int maxSeenId = Global.getMaxId();
             for (int i = 0; i < relatedArr.length(); i++) {
-                relatedList.add(SimpleGallery.fromV2ListItem(context.get(), relatedArr.getJSONObject(i)));
+                SimpleGallery sg = SimpleGallery.fromV2ListItem(ctx, relatedArr.getJSONObject(i), tagMap, false);
+                if (sg.getId() > maxSeenId) maxSeenId = sg.getId();
+                relatedList.add(sg);
             }
+            if (ctx != null && maxSeenId > Global.getMaxId()) Global.updateMaxId(ctx, maxSeenId);
         }
 
         boolean isFavorite = v2.optBoolean("is_favorited", false);
 
-        Gallery gallery = new Gallery(context.get(), v2.toString(), relatedList, isFavorite);
+        Gallery gallery = new Gallery(ctx, v2.toString(), relatedList, isFavorite);
         galleries.add(gallery);
+    }
+
+    private SparseArray<Tag> preloadTagMapForList(JSONArray arr) {
+        HashSet<Integer> allTagIds = new HashSet<>(arr.length() * 8);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) continue;
+            JSONArray ids = obj.optJSONArray("tag_ids");
+            if (ids != null) {
+                for (int j = 0; j < ids.length(); j++) {
+                    allTagIds.add(ids.optInt(j));
+                }
+            }
+        }
+        return allTagIds.isEmpty() ? null : Queries.TagTable.getTagMapByIds(allTagIds);
     }
 
     /**
      * Parse search/list results from API v2 response.
-     * v2 list items have: id, media_id, thumbnail, english_title, japanese_title, tag_ids, num_pages
+     * Batches all tag_ids across the entire page into 1 SQLite query instead of 25 separate queries.
      */
     private void doSearchV2() throws InvalidResponseException, JSONException {
         JSONObject json = new JSONObject(jsonResponse);
         if (!json.has("result"))
             throw new InvalidResponseException();
         JSONArray results = json.getJSONArray("result");
+        Context ctx = resolveContext();
+        SparseArray<Tag> tagMap = preloadTagMapForList(results);
         galleries = new ArrayList<>(results.length());
+        int maxSeenId = Global.getMaxId();
         for (int i = 0; i < results.length(); i++) {
-            galleries.add(SimpleGallery.fromV2ListItem(context.get(), results.getJSONObject(i)));
+            SimpleGallery sg = SimpleGallery.fromV2ListItem(ctx, results.getJSONObject(i), tagMap, false);
+            if (sg.getId() > maxSeenId) maxSeenId = sg.getId();
+            galleries.add(sg);
+        }
+        if (ctx != null && maxSeenId > Global.getMaxId()) {
+            Global.updateMaxId(ctx, maxSeenId);
         }
         pageCount = json.optInt("num_pages", Math.max(1, page));
         if (Global.isExactTagMatch())
@@ -470,7 +535,7 @@ public class InspectorV3 extends Thread implements Parcelable {
         Tag t = null;
         if (tags == null) return null;
         for (Tag tt : tags) {
-            if (tt.getType() != TagType.LANGUAGE)
+            if (!TagType.LANGUAGE.equals(tt.getType()))
                 return tt;
             t = tt;
         }

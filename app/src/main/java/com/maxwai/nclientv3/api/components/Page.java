@@ -1,7 +1,6 @@
 package com.maxwai.nclientv3.api.components;
 
 import android.net.Uri;
-import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.util.JsonReader;
@@ -15,7 +14,6 @@ import com.maxwai.nclientv3.components.classes.Size;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.io.IOException;
-import java.util.Objects;
 
 public class Page implements Parcelable {
     public static final Creator<Page> CREATOR = new Creator<>() {
@@ -31,10 +29,16 @@ public class Page implements Parcelable {
     };
     private final int page;
     private final ImageType imageType;
-    private Uri path;
     @Nullable
-    private Uri thumbPath;
-    private Size size = new Size(0, 0);
+    private String rawPath;
+    @Nullable
+    private String rawThumbPath;
+    @Nullable
+    private transient Uri cachedPathUri;
+    @Nullable
+    private transient Uri cachedThumbUri;
+    private int width;
+    private int height;
 
     Page() {
         this.imageType = ImageType.PAGE;
@@ -51,8 +55,10 @@ public class Page implements Parcelable {
 
     public Page(ImageType type, Uri path, @Nullable Uri thumbPath, int page) {
         this.imageType = type;
-        this.path = path;
-        this.thumbPath = thumbPath;
+        this.cachedPathUri = path;
+        this.rawPath = path != null ? path.toString() : null;
+        this.cachedThumbUri = thumbPath;
+        this.rawThumbPath = thumbPath != null ? thumbPath.toString() : null;
         this.page = page;
     }
 
@@ -63,17 +69,16 @@ public class Page implements Parcelable {
         while (reader.peek() != JsonToken.END_OBJECT) {
             switch (reader.nextName()) {
                 case "path":
-                    String prefix = imageType == ImageType.PAGE ? "i1" : "t1";
-                    path = Uri.parse("https://" + prefix + "." + Utility.getHost() + "/" + reader.nextString());
+                    rawPath = reader.nextString();
                     break;
                 case "thumbnail":
-                    thumbPath = Uri.parse("https://t1." + Utility.getHost() + "/" + reader.nextString());
+                    rawThumbPath = reader.nextString();
                     break;
                 case "width":
-                    size.setWidth(reader.nextInt());
+                    width = reader.nextInt();
                     break;
                 case "height":
-                    size.setHeight(reader.nextInt());
+                    height = reader.nextInt();
                     break;
                 default:
                     reader.skipValue();
@@ -85,15 +90,22 @@ public class Page implements Parcelable {
 
     protected Page(Parcel in) {
         page = in.readInt();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            size = in.readParcelable(Size.class.getClassLoader(), Size.class);
-        } else {
-            size = in.readParcelable(Size.class.getClassLoader());
-        }
-        path = Uri.parse(in.readString());
+        width = in.readInt();
+        height = in.readInt();
+        rawPath = in.readString();
         String thumbString = in.readString();
-        thumbPath = Objects.requireNonNull(thumbString).isEmpty() ? null : Uri.parse(thumbString);
+        rawThumbPath = (thumbString == null || thumbString.isEmpty()) ? null : thumbString;
         imageType = ImageType.values()[in.readByte()];
+    }
+
+    @Nullable
+    private static Uri resolveUri(@Nullable String raw, String subdomainPrefix) {
+        if (raw == null || raw.isEmpty()) return null;
+        if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("file://") || raw.startsWith("content://")) {
+            return Uri.parse(raw);
+        }
+        String trimmed = raw.startsWith("/") ? raw.substring(1) : raw;
+        return Uri.parse("https://" + subdomainPrefix + "." + Utility.getHost() + "/" + trimmed);
     }
 
     @Override
@@ -104,27 +116,52 @@ public class Page implements Parcelable {
     @Override
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeInt(page);
-        dest.writeParcelable(size, flags);
-        dest.writeString(path.toString());
-        dest.writeString(thumbPath == null ? "" : thumbPath.toString());
+        dest.writeInt(width);
+        dest.writeInt(height);
+        dest.writeString(rawPath == null ? "" : rawPath);
+        dest.writeString(rawThumbPath == null ? "" : rawThumbPath);
         dest.writeByte((byte) (imageType == null ? ImageType.PAGE.ordinal() : imageType.ordinal()));
     }
 
     public Uri getImagePath() {
-        return path;
+        Uri uri = cachedPathUri;
+        if (uri == null) {
+            String prefix = imageType == ImageType.PAGE ? "i1" : "t1";
+            uri = resolveUri(rawPath, prefix);
+            cachedPathUri = uri;
+        }
+        return uri;
     }
 
     public void setImagePath(Uri path) {
-        this.path = path;
+        this.cachedPathUri = path;
+        this.rawPath = path != null ? path.toString() : null;
     }
 
     @NonNull
     public Uri getThumbnailPath() {
-        return thumbPath == null ? path : thumbPath;
+        if (rawThumbPath == null) {
+            Uri img = getImagePath();
+            return img != null ? img : Uri.EMPTY;
+        }
+        Uri uri = cachedThumbUri;
+        if (uri == null) {
+            uri = resolveUri(rawThumbPath, "t1");
+            cachedThumbUri = uri;
+        }
+        return uri != null ? uri : Uri.EMPTY;
+    }
+
+    public int getWidth() {
+        return width;
+    }
+
+    public int getHeight() {
+        return height;
     }
 
     public Size getSize() {
-        return size;
+        return new Size(width, height);
     }
 
     @NonNull
@@ -132,10 +169,10 @@ public class Page implements Parcelable {
     public String toString() {
         return "Page{" +
             "page=" + page +
-            ", path=" + path +
-            ", thumbPath=" + thumbPath +
+            ", path=" + rawPath +
+            ", thumbPath=" + rawThumbPath +
             ", imageType=" + imageType +
-            ", size=" + size +
+            ", size=" + width + "x" + height +
             '}';
     }
 }

@@ -18,7 +18,8 @@ public class TagType implements Parcelable {
     public static final Creator<TagType> CREATOR = new Creator<>() {
         @Override
         public TagType createFromParcel(Parcel in) {
-            return new TagType(in);
+            int id = in.readByte() & 0xFF;
+            return (id >= 0 && id < values.length) ? values[id] : UNKNOWN;
         }
 
         @Override
@@ -82,7 +83,5 @@ public class TagType implements Parcelable {
     @Override
     public void writeToParcel(Parcel dest, int flags) {
         dest.writeByte(id);
-        dest.writeString(single);
-        dest.writeString(plural);
     }
 }

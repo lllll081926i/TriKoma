@@ -39,8 +39,14 @@ sealed interface CloudFavoriteResult {
  * 以及本地自定义收藏夹文件夹映射与跨页面状态同步。
  */
 object CloudFavoritesStore {
+    private const val MAX_OVERRIDE_ENTRIES = 2000
+
     private val _syncVersion = MutableStateFlow(0)
     val syncVersion: StateFlow<Int> = _syncVersion.asStateFlow()
+
+    // Separate local folder mutation counter so folder edits never wipe cloud favorites pagination!
+    private val _folderSyncVersion = MutableStateFlow(0)
+    val folderSyncVersion: StateFlow<Int> = _folderSyncVersion.asStateFlow()
 
     private val _stateOverrides = MutableStateFlow<Map<Int, Boolean>>(emptyMap())
     val stateOverrides: StateFlow<Map<Int, Boolean>> = _stateOverrides.asStateFlow()
@@ -49,18 +55,63 @@ object CloudFavoritesStore {
         _syncVersion.update { it + 1 }
     }
 
+    fun notifyFoldersChanged() {
+        _folderSyncVersion.update { it + 1 }
+    }
+
     fun resolvedFavoriteState(galleryId: Int, serverFlag: Boolean): Boolean {
         return _stateOverrides.value[galleryId] ?: serverFlag
     }
 
     fun recordKnownState(galleryId: Int, favorited: Boolean) {
         if (galleryId <= 0) return
-        _stateOverrides.update { it + (galleryId to favorited) }
+        _stateOverrides.update { current ->
+            if (current[galleryId] == favorited) return@update current
+            val next = LinkedHashMap<Int, Boolean>(current.size + 1)
+            next.putAll(current)
+            next[galleryId] = favorited
+            trimOverrides(next)
+            next
+        }
+    }
+
+    /**
+     * Batch records multiple known favorite states in ONE atomic StateFlow emission instead of N map copies.
+     */
+    fun recordKnownStates(ids: Collection<Int>, favorited: Boolean) {
+        if (ids.isEmpty()) return
+        _stateOverrides.update { current ->
+            var changed = false
+            for (id in ids) {
+                if (id > 0 && current[id] != favorited) {
+                    changed = true
+                    break
+                }
+            }
+            if (!changed) return@update current
+            val next = LinkedHashMap<Int, Boolean>(current.size + ids.size)
+            next.putAll(current)
+            for (id in ids) {
+                if (id > 0) next[id] = favorited
+            }
+            trimOverrides(next)
+            next
+        }
+    }
+
+    private fun trimOverrides(map: LinkedHashMap<Int, Boolean>) {
+        if (map.size <= MAX_OVERRIDE_ENTRIES) return
+        val it = map.entries.iterator()
+        while (map.size > MAX_OVERRIDE_ENTRIES && it.hasNext()) {
+            it.next()
+            it.remove()
+        }
     }
 
     fun clearSessionOverrides() {
         _stateOverrides.value = emptyMap()
         notifyChanged()
+        notifyFoldersChanged()
     }
 
     fun extractSnapshot(gallery: GenericGallery): GallerySnapshot {
@@ -118,8 +169,9 @@ object CloudFavoritesStore {
 
                 if (!actualFav) {
                     Queries.FavoriteFolderTable.removeGalleryFromAllFolders(galleryId)
+                    notifyFoldersChanged()
                 }
-                _stateOverrides.update { it + (galleryId to actualFav) }
+                recordKnownState(galleryId, actualFav)
                 notifyChanged()
                 CloudFavoriteResult.Success(actualFav)
             }
@@ -169,19 +221,19 @@ object CloudFavoritesStore {
 
     suspend fun createFolder(name: String, color: Int): Long = withContext(Dispatchers.IO) {
         val id = Queries.FavoriteFolderTable.createFolder(name, color)
-        if (id > 0) notifyChanged()
+        if (id > 0) notifyFoldersChanged()
         id
     }
 
     suspend fun renameFolder(folderId: Long, name: String, color: Int): Boolean = withContext(Dispatchers.IO) {
         val ok = Queries.FavoriteFolderTable.renameFolder(folderId, name, color)
-        if (ok) notifyChanged()
+        if (ok) notifyFoldersChanged()
         ok
     }
 
     suspend fun deleteFolder(folderId: Long) = withContext(Dispatchers.IO) {
         Queries.FavoriteFolderTable.deleteFolder(folderId)
-        notifyChanged()
+        notifyFoldersChanged()
     }
 
     suspend fun getGalleryFolderIds(galleryId: Int): Set<Long> = withContext(Dispatchers.IO) {
@@ -206,18 +258,12 @@ object CloudFavoritesStore {
             snapshot.thumbnailUrl,
             snapshot.languageOrdinal
         )
-        notifyChanged()
+        notifyFoldersChanged()
     }
 
     suspend fun refreshFolderSnapshots(items: List<SimpleGallery>) = withContext(Dispatchers.IO) {
-        items.forEach { sg ->
-            Queries.FavoriteFolderTable.refreshGallerySnapshot(
-                sg.id,
-                sg.title,
-                sg.mediaId,
-                sg.thumbnail?.toString().orEmpty(),
-                sg.language.ordinal
-            )
+        if (items.isNotEmpty()) {
+            Queries.FavoriteFolderTable.refreshGallerySnapshotsBatch(items)
         }
     }
 

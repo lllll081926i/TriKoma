@@ -162,7 +162,7 @@ fun GalleryCard(
                 model = thumbnailModel,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
-                maxSizePx = 540,
+                maxSizePx = 480,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -432,7 +432,7 @@ fun WaterfallGalleryCard(
                     model = thumbnailModel,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
-                    maxSizePx = 540,
+                    maxSizePx = 480,
                     onRatioLoaded = { ratio ->
                         if (abs(ratio - targetRatio) > 0.04f) {
                             targetRatio = ratio
@@ -635,7 +635,7 @@ fun RichListGalleryCard(
                 GlideAsyncImage(
                     model = thumbnailModel,
                     contentDescription = title,
-                    maxSizePx = 540,
+                    maxSizePx = 280,
                     modifier = Modifier.fillMaxSize()
                 )
                 androidx.compose.animation.AnimatedVisibility(

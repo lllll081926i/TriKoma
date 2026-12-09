@@ -2,11 +2,12 @@ package com.maxwai.nclientv3.async;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.JsonReader;
 
 import androidx.annotation.NonNull;
+import androidx.work.ExistingWorkPolicy;
 import androidx.work.OneTimeWorkRequest;
 import androidx.work.WorkManager;
-import androidx.work.WorkRequest;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
@@ -17,21 +18,21 @@ import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Calendar;
-import java.util.Date;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 public class ScrapeTags extends Worker {
-    private static final int DAYS_UNTIL_SCRAPE = 7;
+    private static final String UNIQUE_WORK_NAME = "nclient_scrape_tags";
+    private static final long DAYS_UNTIL_SCRAPE = 7L;
     private static final String DATA_FOLDER = "https://raw.githubusercontent.com/maxwai/NClientV3/main/data/";
     private static final String TAGS = DATA_FOLDER + "tags.json";
     private static final String VERSION = DATA_FOLDER + "tagsVersion";
@@ -41,19 +42,20 @@ public class ScrapeTags extends Worker {
     }
 
     public static void startWork(Context context) {
-        WorkRequest scrapeTagsWorkRequest = new OneTimeWorkRequest.Builder(ScrapeTags.class).build();
-        WorkManager.getInstance(context).enqueue(scrapeTagsWorkRequest);
+        OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(ScrapeTags.class).build();
+        WorkManager.getInstance(context.getApplicationContext())
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request);
     }
 
     private int getNewVersionCode() throws IOException {
         try (Response x = Global.getClient(getApplicationContext()).newCall(new Request.Builder().url(VERSION).build()).execute()) {
+            if (!x.isSuccessful()) return -1;
             ResponseBody body = x.body();
+            if (body == null) return -1;
             try {
-                int k = Integer.parseInt(body.string().trim());
-                LogUtility.d("Found version: " + k);
-                return k;
+                return Integer.parseInt(body.string().trim());
             } catch (NumberFormatException e) {
-                LogUtility.e("Unable to convert", e);
+                LogUtility.e("Unable to convert tagsVersion", e);
             }
         }
         return -1;
@@ -63,76 +65,79 @@ public class ScrapeTags extends Worker {
     @Override
     public Result doWork() {
         SharedPreferences preferences = getApplicationContext().getSharedPreferences("Settings", 0);
-        Date nowTime = new Date();
-        Date lastTime = new Date(preferences.getLong("lastSync", nowTime.getTime()));
-        int lastVersion = preferences.getInt("lastTagsVersion", -1), newVersion;
-        if (!enoughDayPassed(nowTime, lastTime)) return Result.retry();
+        long nowMs = System.currentTimeMillis();
+        long lastMs = preferences.getLong("lastSync", 0L);
+        int lastVersion = preferences.getInt("lastTagsVersion", -1);
+        if (!enoughDayPassed(nowMs, lastMs)) {
+            return Result.success();
+        }
 
         LogUtility.d("Scraping tags");
+        int newVersion;
         try {
             newVersion = getNewVersionCode();
-            if (lastVersion > -1 && lastVersion >= newVersion) return Result.success();
-            List<Tag> tags = Queries.TagTable.getAllFiltered();
-            fetchTags();
-            for (Tag t : tags) Queries.TagTable.updateStatus(t.getId(), t.getStatus());
-        } catch (IOException | JSONException e) {
+            if (newVersion < 0) return Result.success();
+            if (lastVersion > -1 && lastVersion >= newVersion) {
+                preferences.edit().putLong("lastSync", nowMs).apply();
+                return Result.success();
+            }
+            fetchTagsStreaming();
+        } catch (IOException e) {
             LogUtility.w("Error updating Tags", e);
             return Result.failure();
         }
         LogUtility.d("End scraping");
         preferences.edit()
-            .putLong("lastSync", nowTime.getTime())
+            .putLong("lastSync", nowMs)
             .putInt("lastTagsVersion", newVersion)
             .apply();
         return Result.success();
     }
 
-    private void fetchTags() throws IOException, JSONException {
+    /**
+     * Streams the 2.3MB tags.json via JsonReader (~16KB RAM instead of 40MB DOM)
+     * and upserts in batches while preserving local status AND online blacklist flags.
+     */
+    private void fetchTagsStreaming() throws IOException {
         try (Response x = Global.getClient(getApplicationContext())
             .newCall(new Request.Builder().url(TAGS).build())
             .execute()) {
+            if (!x.isSuccessful()) {
+                throw new IOException("HTTP " + x.code() + " fetching tags.json");
+            }
             ResponseBody body = x.body();
-            JSONArray rootArray = new JSONArray(body.string());
-            int size = rootArray.length();
-            int batchSize = 5000;
-            try {
-                List<Tag> tags = new ArrayList<>(batchSize);
-                for (int i = 0; i <= size / batchSize; i++) {
-                    tags.clear();
-                    for (int j = i * batchSize; j < i * batchSize + batchSize && j < size; j++) {
-                        JSONArray entry = rootArray.getJSONArray(j);
-                        tags.add(readTag(entry));
+            if (body == null) return;
+            final int batchSize = 2000;
+            List<Tag> batch = new ArrayList<>(batchSize);
+            try (JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(body.byteStream(), StandardCharsets.UTF_8), 16384))) {
+                reader.beginArray();
+                while (reader.hasNext()) {
+                    reader.beginArray();
+                    int id = reader.nextInt();
+                    String name = reader.nextString();
+                    int count = reader.nextInt();
+                    int typeIdx = reader.nextInt();
+                    while (reader.hasNext()) reader.skipValue();
+                    reader.endArray();
+                    TagType type = (typeIdx >= 0 && typeIdx < TagType.values.length) ? TagType.values[typeIdx] : TagType.UNKNOWN;
+                    batch.add(new Tag(name, count, id, type, TagStatus.DEFAULT));
+                    if (batch.size() >= batchSize) {
+                        Queries.TagTable.upsertScrape(batch);
+                        batch.clear();
                     }
-                    Queries.TagTable.insertScrape(tags, true);
                 }
-            } catch (JSONException ignored) {
-                throw new JSONException("Something went wrong parsing json");
+                reader.endArray();
+            }
+            if (!batch.isEmpty()) {
+                Queries.TagTable.upsertScrape(batch);
+                batch.clear();
             }
         }
     }
 
-    private Tag readTag(JSONArray reader) throws JSONException {
-        int id = reader.getInt(0);
-        String name = reader.getString(1);
-        int count = reader.getInt(2);
-        TagType type = TagType.values[reader.getInt(3)];
-        return new Tag(name, count, id, type, TagStatus.DEFAULT);
-    }
-
-    private boolean enoughDayPassed(Date nowTime, Date lastTime) {
-        //first start or never completed
-        if (nowTime.getTime() == lastTime.getTime()) return true;
-        int daysBetween = 0;
-        Calendar now = Calendar.getInstance(), last = Calendar.getInstance();
-        now.setTime(nowTime);
-        last.setTime(lastTime);
-        while (last.before(now)) {
-            last.add(Calendar.DAY_OF_MONTH, 1);
-            daysBetween++;
-            if (daysBetween > DAYS_UNTIL_SCRAPE)
-                return true;
-        }
-        LogUtility.d("Passed " + daysBetween + " days since last scrape");
-        return false;
+    private boolean enoughDayPassed(long nowMs, long lastMs) {
+        if (lastMs <= 0L) return true;
+        long days = TimeUnit.MILLISECONDS.toDays(Math.max(0L, nowMs - lastMs));
+        return days >= DAYS_UNTIL_SCRAPE;
     }
 }

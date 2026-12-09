@@ -28,7 +28,7 @@ class FavoriteActivity : GeneralActivity() {
                         startActivity(i)
                     },
                     onOpenApiKey = {
-                        startActivity(Intent(this, ApiKeyActivity::class.java))
+                        startActivity(ApiKeyActivity.createIntent(this, autoReturnOnSuccess = true))
                     }
                 )
             }

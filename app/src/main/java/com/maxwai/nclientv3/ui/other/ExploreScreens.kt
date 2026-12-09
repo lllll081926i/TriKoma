@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
@@ -54,13 +55,9 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
@@ -131,6 +128,7 @@ import com.maxwai.nclientv3.components.classes.Bookmark
 import com.maxwai.nclientv3.components.classes.History
 import com.maxwai.nclientv3.components.status.Status
 import com.maxwai.nclientv3.components.status.StatusManager
+import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.CloudFavoriteResult
 import com.maxwai.nclientv3.settings.CloudFavoritesStore
@@ -156,178 +154,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-private data class ExploreDestinationItem(
-    val titleRes: Int,
-    val subtitle: String,
-    val icon: ImageVector,
-    val onClick: () -> Unit
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ExploreHubScreen(
-    onOpenRandom: () -> Unit,
-    onOpenSearch: () -> Unit,
-    onOpenTagFilter: () -> Unit,
-    onOpenStatuses: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onOpenApiKey: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val isWide = configuration.screenWidthDp >= 600
-    val hasKey = remember { AuthStore.hasValidApiKey(context) }
-    val userName = remember { if (Login.isLogged() && Login.getUser() != null) Login.getUser().username else null }
-
-    val cards = listOf(
-        ExploreDestinationItem(
-            R.string.random_manga,
-            stringResource(R.string.random),
-            Icons.Rounded.Shuffle,
-            onOpenRandom
-        ),
-        ExploreDestinationItem(
-            R.string.search,
-            stringResource(R.string.search_settings),
-            Icons.Rounded.Search,
-            onOpenSearch
-        ),
-        ExploreDestinationItem(
-            R.string.manage_tags,
-            stringResource(R.string.tag_preference),
-            Icons.Rounded.FilterAlt,
-            onOpenTagFilter
-        ),
-        ExploreDestinationItem(
-            R.string.view_statuses,
-            stringResource(R.string.statuses_count_format, StatusManager.toList().size),
-            Icons.Rounded.Label,
-            onOpenStatuses
-        ),
-        ExploreDestinationItem(
-            R.string.manage_bookmarks,
-            stringResource(R.string.bookmarks_count_format, Queries.BookmarkTable.getBookmarks().size),
-            Icons.Rounded.Bookmark,
-            onOpenBookmarks
-        ),
-        ExploreDestinationItem(
-            R.string.history,
-            stringResource(R.string.view_history),
-            Icons.Rounded.History,
-            onOpenHistory
-        )
-    )
-
-    Scaffold(
-        modifier = modifier,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.explore)) })
-        }
-    ) { innerPadding ->
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(if (isWide) 3 else 2),
-            contentPadding = PaddingValues(
-                start = MdSpacing.md,
-                end = MdSpacing.md,
-                top = innerPadding.calculateTopPadding() + MdSpacing.sm,
-                bottom = innerPadding.calculateBottomPadding() + MdSpacing.xl
-            ),
-            horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            item(
-                span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) },
-                key = "account_banner"
-            ) {
-                ElevatedCard(
-                    onClick = onOpenApiKey,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MdSpacing.md),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.md)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (hasKey) Icons.Rounded.Person else Icons.Rounded.Key,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = userName ?: stringResource(R.string.setting_api_key_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = stringResource(
-                                    if (hasKey) R.string.setting_api_key_summary_valid else R.string.setting_api_key_summary_missing
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            items(cards, key = { it.titleRes }) { item ->
-                ElevatedCard(
-                    onClick = item.onClick,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    colors = CardDefaults.elevatedCardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MdSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
-                    ) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Text(
-                            text = stringResource(item.titleRes),
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = item.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RandomScreen(
@@ -343,6 +169,7 @@ fun RandomScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
+    val authVersion by AuthStateStore.authVersion.collectAsState()
 
     var currentGallery by remember { mutableStateOf<Gallery?>(null) }
     var isFavorite by remember { mutableStateOf(false) }
@@ -358,7 +185,7 @@ fun RandomScreen(
         label = "shuffleSpin"
     )
 
-    LaunchedEffect(cloudSyncVersion, currentGallery?.id) {
+    LaunchedEffect(cloudSyncVersion, authVersion, currentGallery?.id) {
         val g = currentGallery ?: return@LaunchedEffect
         isFavorite = CloudFavoritesStore.resolvedFavoriteState(g.id, g.isOnlineFavorite)
         hasFolders = CloudFavoritesStore.getGalleryFolderIds(g.id).isNotEmpty()
@@ -460,7 +287,9 @@ fun RandomScreen(
                     onAction = { shuffleTrigger++ }
                 )
             } else if (g != null) {
-                val ignored = remember(g.id, g.galleryData) { g.hasIgnoredTags(emptySet()) }
+                val ignored by androidx.compose.runtime.produceState(initialValue = false, g.id) {
+                    value = withContext(Dispatchers.IO) { g.hasIgnoredTags() }
+                }
                 val coverSection: @Composable (Modifier) -> Unit = { mod ->
                     ElevatedCard(
                         modifier = mod,
@@ -518,7 +347,7 @@ fun RandomScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.MenuBook, contentDescription = null)
                                 Spacer(Modifier.width(MdSpacing.xs))
-                                Text(stringResource(R.string.ok))
+                                Text(stringResource(R.string.title_activity_gallery))
                             }
                             FilledTonalButton(
                                 onClick = {
@@ -645,6 +474,7 @@ fun BookmarkScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val bookmarks = remember { mutableStateListOf<Bookmark>() }
     var version by remember { mutableIntStateOf(0) }
 
@@ -698,8 +528,10 @@ fun BookmarkScreen(
                         },
                         trailingContent = {
                             IconButton(onClick = {
-                                bm.deleteBookmark()
-                                version++
+                                scope.launch(Dispatchers.IO) {
+                                    bm.deleteBookmark()
+                                    withContext(Dispatchers.Main) { version++ }
+                                }
                             }) {
                                 Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.delete))
                             }
@@ -737,8 +569,8 @@ fun HistoryScreen(
             val g = Queries.HistoryTable.getHistory()
             val prefs = context.getSharedPreferences("History", Context.MODE_PRIVATE)
             val s = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet())
-            val colorMap = HashMap<Int, Int>(g.size)
-            g.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+            val colorMap = Queries.StatusMangaTable.getStatusesForIds(g.map { it.id })
+                .mapValues { (_, st) -> st.color }
             Triple(g, s, colorMap)
         }
         viewedGalleries.clear()
@@ -908,8 +740,8 @@ fun RecordsHubScreen(
             val prefs = context.getSharedPreferences("History", Context.MODE_PRIVATE)
             val s = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet())
             val b = Queries.BookmarkTable.getBookmarks()
-            val colorMap = HashMap<Int, Int>(g.size)
-            g.forEach { sg -> colorMap[sg.id] = Queries.StatusMangaTable.getStatus(sg.id).color }
+            val colorMap = Queries.StatusMangaTable.getStatusesForIds(g.map { it.id })
+                .mapValues { (_, st) -> st.color }
             Pair(Triple(g, s, b), colorMap)
         }
         val (viewed, searches, bms) = loaded.first
@@ -1120,6 +952,17 @@ fun StatusViewerScreen(
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val statuses = remember { mutableStateListOf<Status>().apply { addAll(StatusManager.toList()) } }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                statuses.clear()
+                statuses.addAll(StatusManager.toList())
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val startIdx = remember(initialStatusName) {
         initialStatusName?.let { name -> statuses.indexOfFirst { it.name == name } }?.takeIf { it >= 0 } ?: 0
@@ -1187,7 +1030,7 @@ fun StatusViewerScreen(
         ) {
             if (statuses.isEmpty()) {
                 EmptyStateView(
-                    icon = Icons.Rounded.Label,
+                    icon = Icons.AutoMirrored.Rounded.Label,
                     title = stringResource(R.string.no_entry_found),
                     actionLabel = stringResource(R.string.manage_statuses),
                     onAction = onManageStatuses
@@ -1239,6 +1082,7 @@ fun StatusViewerScreen(
                     val pageGalleries = remember(status.name) { mutableStateListOf<Gallery>() }
                     val resumePages = remember(status.name) { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
                     var loading by remember(status.name) { mutableStateOf(true) }
+                    var loadVersion by remember(status.name) { mutableIntStateOf(0) }
 
                     LaunchedEffect(status.name, searchQuery) {
                         if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
@@ -1252,18 +1096,18 @@ fun StatusViewerScreen(
                                     } while (cur.moveToNext())
                                 }
                             }
-                            val rMap = HashMap<Int, Int>(list.size)
-                            list.forEach { g -> rMap[g.id] = Queries.ResumeTable.pageFromId(g.id) }
+                            val rMap = Queries.ResumeTable.getPagesForIds(list.map { it.id })
                             list to rMap
                         }
                         pageGalleries.clear()
                         pageGalleries.addAll(loaded)
                         resumePages.clear()
                         resumePages.putAll(resumes)
+                        loadVersion++
                         loading = false
                     }
 
-                    val sortedPageGalleries = remember(pageGalleries.size, sortSpec, resumePages.size) {
+                    val sortedPageGalleries = remember(loadVersion, sortSpec) {
                         sortGalleryBookshelf(pageGalleries.toList(), sortSpec, resumePages)
                     }
 
@@ -1271,7 +1115,7 @@ fun StatusViewerScreen(
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else if (sortedPageGalleries.isEmpty()) {
                         EmptyStateView(
-                            icon = Icons.Rounded.Label,
+                            icon = Icons.AutoMirrored.Rounded.Label,
                             title = stringResource(R.string.no_entry_found)
                         )
                     } else {
@@ -1335,6 +1179,18 @@ fun StatusManagerScreen(
 ) {
     val context = LocalContext.current
     val statuses = remember { mutableStateListOf<Status>().apply { addAll(StatusManager.toList()) } }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                statuses.clear()
+                statuses.addAll(StatusManager.toList())
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val scope = rememberCoroutineScope()
     val statusCounts = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     var editingStatus by remember { mutableStateOf<Status?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -1344,8 +1200,7 @@ fun StatusManagerScreen(
     LaunchedEffect(version) {
         val (loadedStatuses, counts) = withContext(Dispatchers.IO) {
             val list = StatusManager.toList()
-            val map = HashMap<String, Int>(list.size)
-            list.forEach { st -> map[st.name] = Queries.StatusMangaTable.getCountPerStatus(st.name) }
+            val map = Queries.StatusMangaTable.getAllCounts()
             list to map
         }
         statuses.clear()
@@ -1458,14 +1313,19 @@ fun StatusManagerScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = statusName.trim().length >= 2,
                     shape = RoundedCornerShape(50),
                     onClick = {
-                        if (statusName.trim().length >= 2) {
-                            StatusManager.updateStatus(target, statusName.trim(), chosenColorInt)
-                            version++
+                        val trimmed = statusName.trim()
+                        val duplicate = StatusManager.getByName(trimmed)
+                        if (trimmed.length >= 2 && (duplicate == null || (target != null && target.name == trimmed))) {
+                            scope.launch(Dispatchers.IO) {
+                                StatusManager.updateStatus(target, trimmed, chosenColorInt)
+                                withContext(Dispatchers.Main) { version++ }
+                            }
+                            showCreateDialog = false
+                            editingStatus = null
                         }
-                        showCreateDialog = false
-                        editingStatus = null
                     }
                 ) { Text(stringResource(R.string.ok)) }
             },
@@ -1501,9 +1361,11 @@ fun StatusManagerScreen(
             confirmText = stringResource(R.string.yes),
             dismissText = stringResource(R.string.no),
             onConfirm = {
-                StatusManager.remove(target)
                 deletingStatus = null
-                version++
+                scope.launch(Dispatchers.IO) {
+                    StatusManager.remove(target)
+                    withContext(Dispatchers.Main) { version++ }
+                }
             },
             onDismiss = { deletingStatus = null }
         )

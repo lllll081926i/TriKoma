@@ -43,9 +43,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.bumptech.glide.Glide
@@ -116,22 +118,33 @@ fun GlideAsyncImage(
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
     val latestOnRatioLoaded by rememberUpdatedState(onRatioLoaded)
-    val policyAllows = !respectDataPolicy || Global.getDownloadPolicy() != Global.DataUsageType.NONE
-    val effectiveModel = remember(model, policyAllows, fallbackRes) {
-        when {
-            !policyAllows -> fallbackRes
-            model == null -> fallbackRes
-            model is File && !model.exists() -> fallbackRes
-            else -> model
+    val isLocalModel = model is File || (model is Uri && (model.scheme == "file" || model.scheme == "content"))
+    val policyAllows = isLocalModel || !respectDataPolicy || Global.getDownloadPolicy() != Global.DataUsageType.NONE
+    val useFallbackPainter = !policyAllows || model == null
+
+    if (useFallbackPainter) {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(fallbackRes),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
+                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.size(44.dp)
+            )
         }
+        return
     }
 
+    val effectiveModel = model
     var retryNonce by remember(effectiveModel) { mutableIntStateOf(0) }
     var state by remember(effectiveModel, rotationDegrees, maxSizePx) {
         mutableStateOf<GlideLoadState>(GlideLoadState.Loading)
     }
 
-    DisposableEffect(appContext, effectiveModel, rotationDegrees, maxSizePx, priority, retryNonce) {
+    DisposableEffect(appContext, effectiveModel, rotationDegrees, maxSizePx, retryNonce) {
         val requestManager = try {
             Glide.with(appContext)
         } catch (_: Throwable) {
@@ -143,17 +156,21 @@ fun GlideAsyncImage(
         }
 
         var loadedFromMemory = false
+        var activeGif: GifDrawable? = null
 
         val target = object : CustomTarget<Drawable>() {
             override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
                 val w = resource.intrinsicWidth
                 val h = resource.intrinsicHeight
-                if (w > 0 && h > 0 && effectiveModel != fallbackRes) {
+                if (w > 0 && h > 0) {
                     val clamped = (w.toFloat() / h.toFloat()).coerceIn(0.55f, 1.35f)
                     CoverAspectRatioCache.put(effectiveModel, clamped)
                     latestOnRatioLoaded?.invoke(clamped)
                 }
-                if (resource is Animatable) {
+                if (resource is GifDrawable) {
+                    activeGif = resource
+                    resource.start()
+                } else if (resource is Animatable) {
                     resource.start()
                 }
                 val imageBitmap = if (resource is GifDrawable) {
@@ -177,6 +194,8 @@ fun GlideAsyncImage(
             }
 
             override fun onLoadCleared(placeholder: Drawable?) {
+                activeGif?.stop()
+                activeGif = null
                 state = GlideLoadState.Loading
             }
         }
@@ -211,7 +230,7 @@ fun GlideAsyncImage(
             })
             .dontAnimate()
 
-        if (maxSizePx > 0 && effectiveModel != fallbackRes) {
+        if (maxSizePx > 0) {
             builder = builder.override(maxSizePx)
         }
         if (rotationDegrees != 0) {
@@ -221,11 +240,8 @@ fun GlideAsyncImage(
         builder.into(target)
 
         onDispose {
-            val prev = state as? GlideLoadState.Success
-            if (prev?.drawable is GifDrawable) {
-                prev.drawable.stop()
-            }
-            state = GlideLoadState.Loading
+            activeGif?.stop()
+            activeGif = null
             try {
                 requestManager.clear(target)
             } catch (_: Throwable) {
@@ -294,6 +310,9 @@ fun GlideAsyncImage(
                             imageView.setImageDrawable(drawable)
                             drawable.start()
                         },
+                        onRelease = { imageView ->
+                            imageView.setImageDrawable(null)
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = alphaAnim.value }
@@ -307,10 +326,7 @@ fun GlideAsyncImage(
                             contentScale = contentScale,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer { alpha = alphaAnim.value },
-                            colorFilter = if (effectiveModel == fallbackRes) {
-                                ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-                            } else null
+                                .graphicsLayer { alpha = alphaAnim.value }
                         )
                     }
                 }
@@ -337,14 +353,16 @@ fun ShimmerPlaceholder(modifier: Modifier = Modifier) {
         modifier = modifier.drawWithCache {
             val w = size.width.coerceAtLeast(1f)
             val h = size.height.coerceAtLeast(1f)
+            val brush = Brush.linearGradient(
+                colors = listOf(baseColor, highlightColor, baseColor),
+                start = Offset(-w * 0.45f, 0f),
+                end = Offset(w * 0.45f, h * 0.65f)
+            )
             onDrawBehind {
-                val startX = w * progress
-                val brush = Brush.linearGradient(
-                    colors = listOf(baseColor, highlightColor, baseColor),
-                    start = Offset(startX - w * 0.45f, 0f),
-                    end = Offset(startX + w * 0.45f, h * 0.65f)
-                )
-                drawRect(brush = brush)
+                drawRect(color = baseColor)
+                translate(left = w * progress) {
+                    drawRect(brush = brush)
+                }
             }
         }
     )

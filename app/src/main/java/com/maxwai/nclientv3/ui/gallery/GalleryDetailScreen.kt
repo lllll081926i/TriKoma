@@ -146,6 +146,7 @@ import com.maxwai.nclientv3.async.database.Queries
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2
 import com.maxwai.nclientv3.components.status.StatusManager
 import com.maxwai.nclientv3.files.GalleryFolder
+import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.CloudFavoriteResult
 import com.maxwai.nclientv3.settings.CloudFavoritesStore
@@ -160,6 +161,7 @@ import com.maxwai.nclientv3.ui.components.Md3ColorPickerDialog
 import com.maxwai.nclientv3.ui.components.Md3ConfirmDialog
 import com.maxwai.nclientv3.ui.components.Md3SheetChoice
 import com.maxwai.nclientv3.ui.components.WithTooltip
+import com.maxwai.nclientv3.ui.components.rememberNotificationPermissionRequester
 import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
 import com.maxwai.nclientv3.ui.components.sharedGalleryCover
 import com.maxwai.nclientv3.ui.navigation.NavTransferCache
@@ -312,7 +314,7 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
 
     fun applyLoadedGallery(gallery: GenericGallery, isLocal: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (!isLocal && gallery is Gallery) {
+            if (!isLocal && gallery is Gallery && Global.isKeepHistory()) {
                 Queries.HistoryTable.addGallery(gallery.toSimpleGallery())
             }
             val directory: GalleryFolder? = try {
@@ -486,32 +488,50 @@ fun GalleryDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
+    val authVersion by AuthStateStore.authVersion.collectAsState()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
+    val gallery = state.gallery
+    val preview = state.previewSimple
+    val displayKey = gallery?.id ?: preview?.id ?: -1
+    val dateFormatter = remember(context) { DateFormat.getDateFormat(context) }
+    val timeFormatter = remember(context) { DateFormat.getTimeFormat(context) }
+    var tagsExpanded by rememberSaveable(displayKey) { mutableStateOf(false) }
+    var titleExpanded by rememberSaveable(displayKey) { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val gridState = rememberLazyGridState()
 
     val pageAngles = remember { mutableStateMapOf<Int, Int>() }
     var showDownloadSheet by remember { mutableStateOf(false) }
+    var pendingDownloadRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showStatusSheet by remember { mutableStateOf(false) }
     var showFolderPickerSheet by remember { mutableStateOf(false) }
     var showCreateStatusDialog by remember { mutableStateOf(false) }
     var pageOptionTarget by remember { mutableStateOf<Int?>(null) }
     var shareCaptionPage by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(cloudSyncVersion) {
+    LaunchedEffect(cloudSyncVersion, authVersion) {
         viewModel.refreshMeta()
     }
 
     val requestStorageThenDownload = rememberStoragePermissionRequester {
         showDownloadSheet = true
     }
+    val requestNotificationThenStartDownload = rememberNotificationPermissionRequester { _ ->
+        val range = pendingDownloadRange
+        pendingDownloadRange = null
+        val targetGallery = state.gallery as? Gallery
+        if (range != null && targetGallery != null) {
+            DownloadGalleryV2.downloadRange(context, targetGallery, range.first, range.second)
+            scope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.downloading_format, targetGallery.title))
+            }
+        }
+    }
 
-    val gallery = state.gallery
-    val preview = state.previewSimple
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val isWidePane = configuration.screenWidthDp >= 720
     val isUltraWide = configuration.screenWidthDp >= 1024
@@ -674,7 +694,7 @@ fun GalleryDetailScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 val coverModel: Any? = when {
-                                    state.directory?.getPage(1)?.exists() == true -> state.directory?.getPage(1)
+                                    state.directory?.getPage(1) != null -> state.directory?.getPage(1)
                                     gallery is Gallery -> gallery.thumbnail ?: gallery.cover
                                     preview != null -> preview.thumbnail
                                     else -> R.drawable.ic_logo
@@ -682,7 +702,7 @@ fun GalleryDetailScreen(
                                 GlideAsyncImage(
                                     model = coverModel,
                                     contentDescription = displayTitle,
-                                    maxSizePx = 540,
+                                    maxSizePx = 480,
                                     modifier = Modifier
                                         .width(92.dp)
                                         .aspectRatio(0.72f)
@@ -701,10 +721,10 @@ fun GalleryDetailScreen(
                                     Text(
                                         text = displayTitle,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 2,
+                                        maxLines = if (titleExpanded) Int.MAX_VALUE else 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.combinedClickable(
-                                            onClick = {},
+                                            onClick = { titleExpanded = !titleExpanded },
                                             onLongClick = {
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 CopyToClipboardActivity.copyTextToClipboard(context, displayTitle)
@@ -715,9 +735,9 @@ fun GalleryDetailScreen(
                                         )
                                     )
 
-                                    Row(
+                                    FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         if (displayId > 0 && displayId != SpecialTagIds.INVALID_ID.toInt()) {
                                             DetailMetaPill(
@@ -737,7 +757,7 @@ fun GalleryDetailScreen(
                                         DetailMetaPill(
                                             text = localizedStatus,
                                             badgeColor = if (state.statusColor != 0) Color(state.statusColor or 0xFF000000.toInt()) else null,
-                                            leadingIcon = if (state.statusColor == 0) Icons.Rounded.Label else null,
+                                            leadingIcon = if (state.statusColor == 0) Icons.AutoMirrored.Rounded.Label else null,
                                             onClick = { if (gallery != null) showStatusSheet = true }
                                         )
                                         if (state.assignedFolders.isNotEmpty()) {
@@ -771,8 +791,8 @@ fun GalleryDetailScreen(
                                         Text(
                                             text = stringResource(
                                                 R.string.upload_date_format,
-                                                DateFormat.getDateFormat(context).format(data.uploadDate),
-                                                DateFormat.getTimeFormat(context).format(data.uploadDate)
+                                                dateFormatter.format(data.uploadDate),
+                                                timeFormatter.format(data.uploadDate)
                                             ),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -914,7 +934,6 @@ fun GalleryDetailScreen(
                             // Unified Tags section right inside the same card!
                             if (orderedPairs.isNotEmpty()) {
                                 HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                                var tagsExpanded by remember { mutableStateOf(false) }
                                 val totalTagCount = orderedPairs.sumOf { it.third.size }
                                 val collapsedLimit = 10
 
@@ -1061,10 +1080,8 @@ fun GalleryDetailScreen(
                                 val angle = pageAngles[oneBased] ?: 0
                                 val localFile = state.directory?.getPage(oneBased)
                                 val model: Any? = when {
-                                    localFile != null && localFile.exists() -> localFile
-                                    gallery is Gallery -> {
-                                        if (pageCols == 1) gallery.getPageUrl(zeroIndex) else gallery.getLowPage(zeroIndex)
-                                    }
+                                    localFile != null -> localFile
+                                    gallery is Gallery -> gallery.getLowPage(zeroIndex)
                                     else -> R.drawable.ic_logo
                                 }
                                 Card(
@@ -1090,7 +1107,7 @@ fun GalleryDetailScreen(
                                             model = model,
                                             contentDescription = "Page $oneBased",
                                             rotationDegrees = angle,
-                                            maxSizePx = if (pageCols == 1) 960 else 320,
+                                            maxSizePx = if (pageCols == 1) 540 else 320,
                                             contentScale = if (pageCols == 1) ContentScale.Fit else ContentScale.Crop,
                                             allowErrorRetry = true,
                                             modifier = Modifier.fillMaxSize()
@@ -1226,10 +1243,9 @@ fun GalleryDetailScreen(
         DownloadRangeBottomSheet(
             totalPages = gallery.pageCount,
             onConfirmRange = { startZero, endZero ->
-                DownloadGalleryV2.downloadRange(context, gallery, startZero, endZero)
-                scope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.downloading_format, gallery.title))
-                }
+                showDownloadSheet = false
+                pendingDownloadRange = startZero to endZero
+                requestNotificationThenStartDownload()
             },
             onDismiss = { showDownloadSheet = false }
         )
@@ -1400,26 +1416,39 @@ fun GalleryDetailScreen(
                 when (act) {
                     "share" -> shareCaptionPage = oneBased
                     "rotate" -> pageAngles[oneBased] = ((pageAngles[oneBased] ?: 0) + 270) % 360
-                    "bookmark" -> gallery?.let {
-                        Queries.ResumeTable.insert(it.id, oneBased)
-                        viewModel.refreshMeta()
+                    "bookmark" -> gallery?.let { g ->
+                        scope.launch(Dispatchers.IO) {
+                            Queries.ResumeTable.insert(g.id, oneBased)
+                            withContext(Dispatchers.Main) { viewModel.refreshMeta() }
+                        }
                     }
                     "save" -> if (gallery != null) {
-                        val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
+                        val fileModel: Any? = state.directory?.getPage(oneBased)
                             ?: (gallery as? Gallery)?.getPageUrl(oneBased - 1)
                         if (fileModel != null) {
+                            val appCtx = context.applicationContext
                             scope.launch {
-                                val drawable = withContext(Dispatchers.IO) {
+                                val saved = withContext(Dispatchers.IO) {
+                                    val rm = Glide.with(appCtx)
+                                    val future = rm.asDrawable()
+                                        .load(fileModel)
+                                        .apply(com.bumptech.glide.request.RequestOptions().disallowHardwareConfig())
+                                        .submit()
                                     try {
-                                        Glide.with(context).asDrawable().load(fileModel).submit().get()
+                                        val d = future.get()
+                                        if (d != null) {
+                                            val outFile = File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.jpg")
+                                            Utility.saveImage(d, outFile)
+                                            true
+                                        } else false
                                     } catch (e: Exception) {
                                         LogUtility.e("Error saving page", e)
-                                        null
+                                        false
+                                    } finally {
+                                        runCatching { rm.clear(future) }
                                     }
                                 }
-                                if (drawable != null) {
-                                    val outFile = File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.jpg")
-                                    Utility.saveImage(drawable, outFile)
+                                if (saved) {
                                     snackbarHostState.showSnackbar(context.getString(R.string.save_page))
                                 }
                             }
@@ -1432,41 +1461,50 @@ fun GalleryDetailScreen(
     }
 
     shareCaptionPage?.let { oneBased ->
-        Md3ConfirmDialog(
-            title = stringResource(R.string.send_with_title),
-            message = stringResource(R.string.caption_send_with_title),
-            icon = Icons.Rounded.Share,
-            confirmText = stringResource(R.string.yes),
-            dismissText = stringResource(R.string.no),
-            onConfirm = {
-                val g = gallery
-                shareCaptionPage = null
-                if (g != null) {
-                    val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
-                        ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
-                    if (fileModel != null) {
-                        scope.launch {
-                            val drawable = withContext(Dispatchers.IO) {
-                                try { Glide.with(context).asDrawable().load(fileModel).submit().get() } catch (_: Exception) { null }
+        fun sharePage(withCaption: Boolean) {
+            val g = gallery
+            shareCaptionPage = null
+            if (g != null) {
+                val fileModel: Any? = state.directory?.getPage(oneBased)
+                    ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
+                if (fileModel != null) {
+                    val appCtx = context.applicationContext
+                    scope.launch(Dispatchers.IO) {
+                        val rm = Glide.with(appCtx)
+                        val future = rm.asDrawable()
+                            .load(fileModel)
+                            .apply(com.bumptech.glide.request.RequestOptions().disallowHardwareConfig())
+                            .submit()
+                        try {
+                            val d = future.get()
+                            if (d != null) {
+                                Utility.sendImage(appCtx, d, if (withCaption) g.sharePageUrl(oneBased - 1) else null)
                             }
-                            if (drawable != null) Utility.sendImage(context, drawable, g.sharePageUrl(oneBased - 1))
+                        } catch (_: Exception) {
+                        } finally {
+                            runCatching { rm.clear(future) }
                         }
                     }
                 }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { shareCaptionPage = null },
+            icon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+            title = { Text(stringResource(R.string.send_with_title)) },
+            text = { Text(stringResource(R.string.caption_send_with_title)) },
+            confirmButton = {
+                FilledTonalButton(onClick = { sharePage(true) }) {
+                    Text(stringResource(R.string.yes))
+                }
             },
-            onDismiss = {
-                val g = gallery
-                shareCaptionPage = null
-                if (g != null) {
-                    val fileModel: Any? = state.directory?.getPage(oneBased)?.takeIf { it.exists() }
-                        ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
-                    if (fileModel != null) {
-                        scope.launch {
-                            val drawable = withContext(Dispatchers.IO) {
-                                try { Glide.with(context).asDrawable().load(fileModel).submit().get() } catch (_: Exception) { null }
-                            }
-                            if (drawable != null) Utility.sendImage(context, drawable, null)
-                        }
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { sharePage(false) }) {
+                        Text(stringResource(R.string.no))
+                    }
+                    TextButton(onClick = { shareCaptionPage = null }) {
+                        Text(stringResource(android.R.string.cancel))
                     }
                 }
             }

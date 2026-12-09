@@ -17,32 +17,46 @@ val keystoreProperties = Properties().apply {
     }
 }
 
-// 仓库内置的发布签名。任何人与 CI 都用同一把密钥，保证构建件与云端构件的签名一致。
-// 如根目录存在 keystore.properties，则优先使用外部密钥（便于高级用户替换）。
+// 签名凭据加载顺序（私有仓库双保险，防本地目录删除后丢失密钥）：
+// 1. 本地 keystore.properties（不入库，便于自定义覆盖）
+// 2. 环境变量 / GitHub Actions Secrets（CI 加密注入）
+// 3. 私有仓库内置 release.jks（兜底保证新设备拉取仓库后零配置直出同签名包）
+val envStorePath = System.getenv("NCLIENT_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val envStorePassword = System.getenv("NCLIENT_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val envKeyAlias = System.getenv("NCLIENT_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val envKeyPassword = System.getenv("NCLIENT_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
 val bundledKeystore: File = rootProject.file("release.jks")
-val useBundledKeystore = !keystorePropertiesFile.exists() && bundledKeystore.exists()
+
+val resolvedStoreFile: File? = when {
+    keystorePropertiesFile.exists() -> {
+        val raw = keystoreProperties.getProperty("storeFile")?.trim().orEmpty()
+        if (raw.isNotEmpty()) rootProject.file(raw).takeIf { it.exists() } else null
+    }
+    envStorePassword != null && envKeyAlias != null && envKeyPassword != null -> {
+        rootProject.file(envStorePath ?: "release.jks").takeIf { it.exists() }
+    }
+    bundledKeystore.exists() -> bundledKeystore
+    else -> null
+}
+val hasReleaseSigning = resolvedStoreFile != null
 
 val majorVersion = 1
 val minorVersion = 0
-val patchVersion = 2
+val patchVersion = 3
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
 android {
     signingConfigs {
-        if (keystorePropertiesFile.exists()) {
+        if (hasReleaseSigning) {
             create("release") {
-                keyAlias = keystoreProperties["keyAlias"] as String
-                keyPassword = keystoreProperties["keyPassword"] as String
-                storeFile = file(keystoreProperties["storeFile"] as String)
-                storePassword = keystoreProperties["storePassword"] as String
-            }
-        } else if (useBundledKeystore) {
-            create("release") {
-                keyAlias = "nclientv4"
-                keyPassword = "NClientV4Release2026"
-                storeFile = bundledKeystore
-                storePassword = "NClientV4Release2026"
+                storeFile = resolvedStoreFile
+                storePassword = keystoreProperties.getProperty("storePassword") ?: envStorePassword ?: "NClientV4Release2026"
+                keyAlias = keystoreProperties.getProperty("keyAlias") ?: envKeyAlias ?: "nclientv4"
+                keyPassword = keystoreProperties.getProperty("keyPassword") ?: envKeyPassword ?: "NClientV4Release2026"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -53,9 +67,7 @@ android {
         // M: Major, m: minor, P: Patch, b: build
         versionCode =
             "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
-        multiDexEnabled = true
         versionName = version
-        vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
     }
     splits {
@@ -85,7 +97,7 @@ android {
             isShrinkResources = true
             versionNameSuffix = "-release"
             resValue("string", "app_name", "NClientV4")
-            signingConfig = if (keystorePropertiesFile.exists() || useBundledKeystore) {
+            signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
@@ -100,6 +112,8 @@ android {
             initWith(buildTypes["release"])
             versionNameSuffix = "-relwithdebinfo"
             isDebuggable = true
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
     compileOptions {
@@ -183,8 +197,6 @@ dependencies {
     androidTestImplementation(composeBom)
 
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material3:material3-adaptive-navigation-suite")
-    implementation("androidx.compose.material3:material3-window-size-class")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.ui:ui")
@@ -197,25 +209,19 @@ dependencies {
 
     implementation("androidx.navigation3:navigation3-runtime:1.2.2")
     implementation("androidx.navigation3:navigation3-ui:1.2.2")
-    implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
 
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1")
+    implementation("me.saket.telephoto:zoomable-image-glide:0.19.0")
     implementation("androidx.window:window:1.5.0")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     implementation("androidx.appcompat:appcompat:1.7.1")
-    implementation("androidx.cardview:cardview:1.0.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.2.1")
-    implementation("androidx.fragment:fragment:1.8.9")
-    implementation("androidx.preference:preference:1.2.1")
-    implementation("androidx.viewpager2:viewpager2:1.1.0")
-    implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.work:work-runtime:2.11.2")
     implementation("androidx.core:core-splashscreen:1.2.0")
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.2.0")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("com.google.android.material:material:1.14.0")
 
@@ -227,15 +233,9 @@ dependencies {
     implementation("com.github.bumptech.glide:okhttp3-integration:5.0.7@aar")
     annotationProcessor("com.github.bumptech.glide:compiler:5.0.7")
     // For Http Connection
-    implementation("com.squareup.okhttp3:okhttp-urlconnection:5.4.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     // Used to store the cookies between runs
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
-    // To parse HTML
-    implementation("org.jsoup:jsoup:1.22.2")
-    // color picker
-    implementation("com.github.yukuku:ambilwarna:2.0.1")
-    // fast scroll
-    implementation("me.zhanghai.android.fastscroll:library:1.3.0")
 }
 
 

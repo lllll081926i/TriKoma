@@ -22,7 +22,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.res.ResourcesCompat;
 import androidx.core.graphics.drawable.DrawableCompat;
-import androidx.recyclerview.widget.RecyclerView;
 
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.CopyToClipboardActivity;
@@ -32,6 +31,7 @@ import com.maxwai.nclientv3.api.enums.Language;
 import com.maxwai.nclientv3.api.enums.SortType;
 import com.maxwai.nclientv3.api.enums.TitleType;
 import com.maxwai.nclientv3.api.local.LocalSortType;
+import com.maxwai.nclientv3.components.CdnMirrorInterceptor;
 import com.maxwai.nclientv3.components.CustomCookieJar;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
@@ -46,9 +46,13 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
-import me.zhanghai.android.fastscroll.FastScrollerBuilder;
-import okhttp3.Cookie;
+import okhttp3.Cache;
+import okhttp3.ConnectionPool;
+import okhttp3.CookieJar;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
 
 public class Global {
@@ -61,7 +65,14 @@ public class Global {
     private static final String ZIPFOLDER_NAME = "ZIP";
     private static final String BACKUPFOLDER_NAME = "Backup";
     private static final DisplayMetrics lastDisplay = new DisplayMetrics();
-    public static OkHttpClient client = null;
+    private static final Object CLIENT_LOCK = new Object();
+    private static final ConnectionPool SHARED_CONNECTION_POOL = new ConnectionPool(16, 5, TimeUnit.MINUTES);
+    private static final ConcurrentHashMap<Integer, File> galleryFolderIndex = new ConcurrentHashMap<>();
+    private static volatile boolean folderIndexBuilt = false;
+    public static volatile OkHttpClient client = null;
+    private static volatile OkHttpClient glideClient = null;
+    private static volatile OkHttpClient refreshClient = null;
+    private static volatile CustomCookieJar activeCookieJar = null;
     public static File MAINFOLDER;
     public static File DOWNLOADFOLDER;
     public static File SCREENFOLDER;
@@ -233,8 +244,40 @@ public class Global {
 
     @NonNull
     public static OkHttpClient getClient(@NonNull Context context) {
-        if (client == null) initHttpClient(context);
-        return client;
+        OkHttpClient local = client;
+        if (local == null) {
+            initHttpClient(context);
+            local = client;
+        }
+        return Objects.requireNonNull(local);
+    }
+
+    @NonNull
+    public static OkHttpClient getGlideClient(@NonNull Context context) {
+        OkHttpClient local = glideClient;
+        if (local == null) {
+            initHttpClient(context);
+            local = glideClient;
+        }
+        return Objects.requireNonNull(local);
+    }
+
+    @NonNull
+    public static OkHttpClient getRefreshClient(@NonNull Context context) {
+        OkHttpClient local = refreshClient;
+        if (local == null) {
+            initHttpClient(context);
+            local = refreshClient;
+        }
+        return Objects.requireNonNull(local);
+    }
+
+    public static void clearCookies(@NonNull Context context) {
+        CustomCookieJar jar = activeCookieJar;
+        if (jar != null) {
+            jar.clear();
+        }
+        context.getApplicationContext().getSharedPreferences("Login", Context.MODE_PRIVATE).edit().clear().apply();
     }
 
     public static int getGalleryWidth() {
@@ -301,8 +344,21 @@ public class Global {
     }
 
     public static void initFromShared(@NonNull Context context) {
+        reloadPreferencesOnly(context);
+        Login.initLogin(context);
+        initHttpClient(context);
+        loadNotificationChannel(context);
+        NotificationSettings.initializeNotificationManager(context);
+    }
+
+    /**
+     * Lightweight preference refresh for UI toggles — avoids repeating disk mkdir() & NotificationChannel IPC.
+     */
+    public static void reloadPreferencesOnly(@NonNull Context context) {
         SharedPreferences shared = context.getSharedPreferences("Settings", 0);
-        shared.edit().remove("local_sort").apply();
+        if (shared.contains("local_sort")) {
+            shared.edit().remove("local_sort").apply();
+        }
         localSortType = new LocalSortType(shared.getInt(context.getString(R.string.key_local_sort), 0));
         useRtl = shared.getBoolean(context.getString(R.string.preference_key_use_rtl), false);
         mirror = shared.getString(context.getString(R.string.preference_key_site_mirror), Utility.ORIGINAL_URL);
@@ -320,8 +376,8 @@ public class Global {
         infiniteScrollFavorite = shared.getBoolean(context.getString(R.string.key_infinite_scroll_favo), false);
         infiniteScrollMain = shared.getBoolean(context.getString(R.string.key_infinite_scroll_main), false);
         maxId = shared.getInt(context.getString(R.string.key_max_id), 300000);
-        offscreenLimit = Math.max(1, shared.getInt(context.getString(R.string.preference_key_offscreen_limit), 5));
-        maxHistory = shared.getInt(context.getString(R.string.preference_key_max_history_size), 2);
+        offscreenLimit = Math.max(1, Math.min(8, shared.getInt(context.getString(R.string.preference_key_offscreen_limit), 5)));
+        maxHistory = Math.max(1, shared.getInt(context.getString(R.string.preference_key_max_history_size), 25));
         defaultZoom = shared.getInt(context.getString(R.string.preference_key_default_zoom), 100);
         colPortMain = shared.getInt(context.getString(R.string.key_column_port_main), 2);
         colLandMain = shared.getInt(context.getString(R.string.key_column_land_main), 4);
@@ -343,13 +399,7 @@ public class Global {
             x = Language.ALL.ordinal();
         }
         onlyLanguage = Language.values()[x];
-
-        Login.initLogin(context);
-        initHttpClient(context);
         initTitleType(context);
-        loadNotificationChannel(context);
-        NotificationSettings.initializeNotificationManager(context);
-        Global.initStorage(context);
     }
 
     public static boolean isButtonChangePage() {
@@ -393,26 +443,62 @@ public class Global {
     }
 
     public static void reloadHttpClient(@NonNull Context context) {
-        SharedPreferences preferences = context.getSharedPreferences("Login", 0);
-        OkHttpClient.Builder builder = new OkHttpClient.Builder()
-            .cookieJar(
-                new CustomCookieJar(
-                    new SetCookieCache(),
-                    new SharedPrefsCookiePersistor(preferences)
-                )
+        Context appCtx = context.getApplicationContext();
+        synchronized (CLIENT_LOCK) {
+            SharedPreferences preferences = appCtx.getSharedPreferences("Login", 0);
+            CustomCookieJar cookieJar = new CustomCookieJar(
+                new SetCookieCache(),
+                new SharedPrefsCookiePersistor(preferences)
             );
-        builder.addInterceptor(new ApiAuthInterceptor(context.getApplicationContext(), true));
-        client = builder.build();
-        client.dispatcher().setMaxRequests(25);
-        client.dispatcher().setMaxRequestsPerHost(25);
-        for (Cookie cookie : client.cookieJar().loadForRequest(Login.BASE_HTTP_URL)) {
-            LogUtility.d("Cookie: " + cookie);
+            activeCookieJar = cookieJar;
+
+            Dispatcher apiDispatcher = new Dispatcher();
+            apiDispatcher.setMaxRequests(64);
+            apiDispatcher.setMaxRequestsPerHost(12);
+
+            Dispatcher imageDispatcher = new Dispatcher();
+            imageDispatcher.setMaxRequests(32);
+            imageDispatcher.setMaxRequestsPerHost(12);
+
+            Cache httpCache = new Cache(new File(appCtx.getCacheDir(), "http_cache"), 20L * 1024L * 1024L);
+
+            OkHttpClient baseClient = new OkHttpClient.Builder()
+                .connectionPool(SHARED_CONNECTION_POOL)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .callTimeout(45, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build();
+
+            client = baseClient.newBuilder()
+                .dispatcher(apiDispatcher)
+                .cache(httpCache)
+                .cookieJar(cookieJar)
+                .addInterceptor(new ApiAuthInterceptor(appCtx, BuildConfig.DEBUG))
+                .addInterceptor(new CdnMirrorInterceptor())
+                .build();
+
+            // Dedicated Glide client: shares ConnectionPool, never starves API calls, strips cookies from image CDNs
+            glideClient = baseClient.newBuilder()
+                .dispatcher(imageDispatcher)
+                .cookieJar(CookieJar.NO_COOKIES)
+                .addInterceptor(new CdnMirrorInterceptor())
+                .build();
+
+            // Dedicated refresh client: shares ConnectionPool, no ApiAuthInterceptor recursion, short timeouts
+            refreshClient = baseClient.newBuilder()
+                .cookieJar(cookieJar)
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(12, TimeUnit.SECONDS)
+                .callTimeout(20, TimeUnit.SECONDS)
+                .build();
         }
-        Login.isLogged(context);
+        Login.isLogged(appCtx);
     }
 
     private static void initHttpClient(@NonNull Context context) {
-        if (client != null) return;
+        if (client != null && glideClient != null && refreshClient != null) return;
         reloadHttpClient(context);
     }
 
@@ -608,28 +694,88 @@ public class Global {
     }
 
     public static boolean hasStoragePermission(Context context) {
-        if(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            return true; //We don't check permission on Android 13
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return true;
         } else {
             return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
         }
     }
 
     public static boolean isJPEGCorrupted(String path) {
-        if (!new File(path).exists()) return true;
-        try (RandomAccessFile fh = new RandomAccessFile(path, "r")) {
-            long length = fh.length();
-            if (length < 10L) {
+        File f = new File(path);
+        if (!f.exists() || f.length() < 10L) return true;
+        try (RandomAccessFile fh = new RandomAccessFile(f, "r")) {
+            byte[] header = new byte[4];
+            fh.readFully(header);
+            // Non-JPEG formats (PNG / GIF / WebP RIFF): validate non-empty header instead of JPEG EOI
+            if ((header[0] == (byte) 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47)
+                || (header[0] == 0x47 && header[1] == 0x49 && header[2] == 0x46)
+                || (header[0] == 0x52 && header[1] == 0x49 && header[2] == 0x46 && header[3] == 0x46)) {
+                return false;
+            }
+            if (header[0] != (byte) 0xFF || header[1] != (byte) 0xD8) {
                 return true;
             }
+            long length = fh.length();
             fh.seek(length - 2);
             byte[] eoi = new byte[2];
-            fh.read(eoi);
+            fh.readFully(eoi);
             return eoi[0] != (byte) 0xFF || eoi[1] != (byte) 0xD9; // FF D9
         } catch (IOException e) {
             LogUtility.e(e.getMessage(), e);
         }
         return true;
+    }
+
+    public static void invalidateFolderIndex() {
+        folderIndexBuilt = false;
+        galleryFolderIndex.clear();
+    }
+
+    public static void indexGalleryFolder(int id, @Nullable File folder) {
+        if (id <= 0) return;
+        if (folder == null) {
+            galleryFolderIndex.remove(id);
+        } else {
+            galleryFolderIndex.put(id, folder);
+        }
+    }
+
+    private static void ensureFolderIndex(@Nullable Context context) {
+        if (folderIndexBuilt) return;
+        synchronized (galleryFolderIndex) {
+            if (folderIndexBuilt) return;
+            List<File> roots = new ArrayList<>(4);
+            if (DOWNLOADFOLDER != null) roots.add(DOWNLOADFOLDER);
+            if (context != null) {
+                for (File base : getUsableFolders(context)) {
+                    if (base == null) continue;
+                    File candidate = new File(new File(base, MAINFOLDER_NAME), DOWNLOADFOLDER_NAME);
+                    if (!roots.contains(candidate)) roots.add(candidate);
+                }
+            }
+            for (File root : roots) {
+                if (root == null || !root.exists() || !root.isDirectory()) continue;
+                File[] children = root.listFiles();
+                if (children == null) continue;
+                for (File dir : children) {
+                    if (!dir.isDirectory()) continue;
+                    String[] names = dir.list();
+                    if (names == null) continue;
+                    for (String name : names) {
+                        if (name.length() >= 2 && name.charAt(0) == '.' && Character.isDigit(name.charAt(1))) {
+                            try {
+                                int gid = Integer.parseInt(name.substring(1));
+                                if (gid > 0) galleryFolderIndex.putIfAbsent(gid, dir);
+                                break;
+                            } catch (NumberFormatException ignore) {
+                            }
+                        }
+                    }
+                }
+            }
+            folderIndexBuilt = true;
+        }
     }
 
     private static File findGalleryFolder(File directory, int id) {
@@ -639,6 +785,7 @@ public class Global {
         if (tmp == null) return null;
         for (File tmp2 : tmp) {
             if (tmp2.isDirectory() && new File(tmp2, fileName).exists()) {
+                galleryFolderIndex.put(id, tmp2);
                 return tmp2;
             }
         }
@@ -646,18 +793,29 @@ public class Global {
     }
 
     @Nullable
-    private static File findGalleryFolder(int id) {
-        return findGalleryFolder(Global.DOWNLOADFOLDER, id);
-    }
-
-    @Nullable
     public static File findGalleryFolder(Context context, int id) {
         if (id < 1) return null;
-        if (context == null) return findGalleryFolder(id);
+        File cached = galleryFolderIndex.get(id);
+        if (cached != null) {
+            if (cached.exists() && cached.isDirectory()) return cached;
+            galleryFolderIndex.remove(id);
+        }
+        if (!folderIndexBuilt) {
+            ensureFolderIndex(context);
+            cached = galleryFolderIndex.get(id);
+            if (cached != null && cached.exists() && cached.isDirectory()) return cached;
+        }
+        // Fallback check on active DOWNLOADFOLDER in case newly created outside index
+        if (DOWNLOADFOLDER != null) {
+            File f = findGalleryFolder(DOWNLOADFOLDER, id);
+            if (f != null) return f;
+        }
+        if (context == null) return null;
         for (File dir : getUsableFolders(context)) {
-            dir = new File(dir, MAINFOLDER_NAME);
-            dir = new File(dir, DOWNLOADFOLDER_NAME);
-            File f = findGalleryFolder(dir, id);
+            if (dir == null) continue;
+            File candidate = new File(new File(dir, MAINFOLDER_NAME), DOWNLOADFOLDER_NAME);
+            if (candidate.equals(DOWNLOADFOLDER)) continue;
+            File f = findGalleryFolder(candidate, id);
             if (f != null) return f;
         }
         return null;
@@ -681,13 +839,6 @@ public class Global {
 
     public static boolean isExternalStorageManager() {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager();
-    }
-
-    public static void applyFastScroller(RecyclerView recycler) {
-        if (recycler == null) return;
-        Drawable drawable = ContextCompat.getDrawable(recycler.getContext(), R.drawable.thumb);
-        if (drawable == null) return;
-        new FastScrollerBuilder(recycler).setThumbDrawable(drawable).build();
     }
 
     @NonNull

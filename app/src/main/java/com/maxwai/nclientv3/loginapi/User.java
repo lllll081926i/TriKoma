@@ -52,6 +52,7 @@ public class User {
             .enqueue(new Callback() {
                 @Override
                 public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                    if (createUser != null) createUser.onCreateUser(null);
                 }
 
                 @Override

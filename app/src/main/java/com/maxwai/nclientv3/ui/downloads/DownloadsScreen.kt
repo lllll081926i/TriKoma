@@ -133,6 +133,7 @@ import com.maxwai.nclientv3.ui.components.ScrollToTopFab
 import com.maxwai.nclientv3.ui.components.TrackScrollDirection
 import com.maxwai.nclientv3.ui.components.WithTooltip
 import com.maxwai.nclientv3.ui.components.computeAdaptiveColumns
+import com.maxwai.nclientv3.ui.components.rememberNotificationPermissionRequester
 import com.maxwai.nclientv3.ui.components.rememberStoragePermissionRequester
 import com.maxwai.nclientv3.ui.components.sharedGalleryCover
 import com.maxwai.nclientv3.ui.theme.MdSpacing
@@ -172,10 +173,12 @@ fun DownloadsScreen(
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showPdfConfirmDialog by remember { mutableStateOf(false) }
     var showZipConfirmDialog by remember { mutableStateOf(false) }
+    var pendingExportJob by remember { mutableStateOf<Pair<List<LocalGallery>, Boolean>?>(null) }
 
     val localGalleries = remember { mutableStateListOf<LocalGallery>() }
     val statusColors = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val folderSizes = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
+    val folderLastModified = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
     val resumePages = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val activeDownloaders = remember { mutableStateListOf<GalleryDownloaderV2>() }
     var isScanning by remember { mutableStateOf(false) }
@@ -184,27 +187,63 @@ fun DownloadsScreen(
     var downloadTick by remember { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
+    // 每次返回下载页时同步设置里的新下载路径
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val latest = Global.DOWNLOADFOLDER
+                if (latest != null && latest != currentFolder) {
+                    currentFolder = latest
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+
     // O(1) lookup selected keys ("local:<dirPath>" or "dl:<id>")
     var selectedKeys by remember { mutableStateOf(emptySet<String>()) }
     val inSelectionMode = selectedKeys.isNotEmpty()
 
-    BackHandler(enabled = inSelectionMode) {
-        selectedKeys = emptySet()
+    BackHandler(enabled = inSelectionMode || showSearchBar) {
+        if (inSelectionMode) {
+            selectedKeys = emptySet()
+        } else if (showSearchBar) {
+            showSearchBar = false
+            searchQuery = ""
+        }
     }
 
     val requestStoragePermission = rememberStoragePermissionRequester(
         onGranted = { reloadNonce++ }
     )
+    val requestNotificationThenExport = rememberNotificationPermissionRequester { _ ->
+        val job = pendingExportJob
+        pendingExportJob = null
+        if (job != null) {
+            val (items, isPdf) = job
+            items.forEach { CreatePdfOrZip.startWork(context, it, isPdf) }
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    context.getString(if (isPdf) R.string.writing_pdf else R.string.created_zip, items.size)
+                )
+            }
+        }
+    }
 
-    // Observe DownloadQueue updates live (节流切回主线程，避免后台高频进度触发卡顿/线程安全问题)
+    // Observe DownloadQueue updates live (线程安全 AtomicLong 节流)
     DisposableEffect(Unit) {
-        var lastUiPush = 0L
+        val lastUiPush = java.util.concurrent.atomic.AtomicLong(0L)
         val observer = object : DownloadObserver {
             private fun postTick(force: Boolean) {
                 val now = android.os.SystemClock.uptimeMillis()
-                if (!force && now - lastUiPush < 160L) return
-                lastUiPush = now
-                scope.launch(Dispatchers.Main) { downloadTick++ }
+                val prev = lastUiPush.get()
+                if (!force && now - prev < 160L) return
+                if (force || lastUiPush.compareAndSet(prev, now)) {
+                    if (force) lastUiPush.set(now)
+                    scope.launch(Dispatchers.Main) { downloadTick++ }
+                }
             }
             override fun triggerStartDownload(downloader: GalleryDownloaderV2) = postTick(true)
             override fun triggerUpdateProgress(downloader: GalleryDownloaderV2, reach: Int, total: Int) =
@@ -221,30 +260,31 @@ fun DownloadsScreen(
         onDispose { DownloadQueue.removeObserver(observer) }
     }
 
-    // Scan folder on IO dispatcher 并同步预加载状态色、目录占用与阅读进度，避免滚动卡片时主线程查库或 I/O
+    // 单遍扫描目录 + 批量查询 SQLite（消除双重 listFiles() 与 2N 次 SQLite 查询！）
     LaunchedEffect(currentFolder, reloadNonce) {
         isScanning = true
         val scanResult = withContext(Dispatchers.IO) {
             Global.initStorage(context)
             val targetDir = currentFolder ?: Global.DOWNLOADFOLDER
             val result = ArrayList<LocalGallery>()
-            val colorMap = HashMap<Int, Int>()
             val sizeMap = HashMap<String, Long>()
-            val resumeMap = HashMap<Int, Int>()
+            val modifiedMap = HashMap<String, Long>()
             targetDir?.listFiles()?.forEach { file ->
                 if (file.isDirectory) {
                     val lg = LocalGallery(file)
                     if (lg.isValid) {
                         result.add(lg)
-                        sizeMap[file.absolutePath] = file.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
-                        if (lg.id > 0) {
-                            colorMap[lg.id] = Queries.StatusMangaTable.getStatus(lg.id).color
-                            resumeMap[lg.id] = Queries.ResumeTable.pageFromId(lg.id)
-                        }
+                        val gf = lg.galleryFolder
+                        sizeMap[file.absolutePath] = gf?.totalSizeBytes ?: 0L
+                        modifiedMap[file.absolutePath] = gf?.lastModifiedMs ?: 0L
                     }
                 }
             }
-            listOf(result, colorMap, sizeMap, resumeMap)
+            val validIds = result.mapNotNull { it.id.takeIf { id -> id > 0 } }
+            val colorMap = Queries.StatusMangaTable.getStatusesForIds(validIds)
+                .mapValues { (_, st) -> st.color }
+            val resumeMap = Queries.ResumeTable.getPagesForIds(validIds)
+            listOf(result, colorMap, sizeMap, resumeMap, modifiedMap)
         }
         @Suppress("UNCHECKED_CAST")
         val scanned = scanResult[0] as List<LocalGallery>
@@ -254,6 +294,8 @@ fun DownloadsScreen(
         val sizes = scanResult[2] as Map<String, Long>
         @Suppress("UNCHECKED_CAST")
         val resumes = scanResult[3] as Map<Int, Int>
+        @Suppress("UNCHECKED_CAST")
+        val modifieds = scanResult[4] as Map<String, Long>
 
         localGalleries.clear()
         localGalleries.addAll(scanned)
@@ -261,6 +303,8 @@ fun DownloadsScreen(
         statusColors.putAll(colors)
         folderSizes.clear()
         folderSizes.putAll(sizes)
+        folderLastModified.clear()
+        folderLastModified.putAll(modifieds)
         resumePages.clear()
         resumePages.putAll(resumes)
         activeDownloaders.clear()
@@ -281,7 +325,7 @@ fun DownloadsScreen(
                 localGalleries.filter { it.title.lowercase(Locale.US).contains(q) }
             }
             val comparator: Comparator<LocalGallery> = when (sortType.type) {
-                LocalSortType.Type.DATE -> compareBy { it.directory.lastModified() }
+                LocalSortType.Type.DATE -> compareBy { folderLastModified[it.directory.absolutePath] ?: 0L }
                 LocalSortType.Type.PAGE_COUNT -> compareBy { it.pageCount }
                 LocalSortType.Type.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
                 LocalSortType.Type.ARTIST -> compareBy(String.CASE_INSENSITIVE_ORDER) {
@@ -454,7 +498,14 @@ fun DownloadsScreen(
                     scrollBehavior = scrollBehavior,
                     actions = {
                         WithTooltip(stringResource(R.string.search)) {
-                            IconButton(onClick = { showSearchBar = !showSearchBar }) {
+                            IconButton(onClick = {
+                                if (showSearchBar) {
+                                    showSearchBar = false
+                                    searchQuery = ""
+                                } else {
+                                    showSearchBar = true
+                                }
+                            }) {
                                 Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.search))
                             }
                         }
@@ -600,8 +651,10 @@ fun DownloadsScreen(
                                     downloadTick++
                                 },
                                 onCancel = {
-                                    DownloadQueue.remove(downloader, true)
                                     activeDownloaders.remove(downloader)
+                                    scope.launch(Dispatchers.IO) {
+                                        DownloadQueue.remove(downloader, true)
+                                    }
                                 },
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = NClientMotion.enterTween(),
@@ -700,15 +753,11 @@ fun DownloadsScreen(
             dismissText = stringResource(R.string.no),
             onConfirm = {
                 val items = selectedLocalGalleries.toList()
-                items.forEach { CreatePdfOrZip.startWork(context, it, isPdf) }
                 selectedKeys = emptySet()
                 showPdfConfirmDialog = false
                 showZipConfirmDialog = false
-                scope.launch {
-                    snackbarHostState.showSnackbar(
-                        context.getString(if (isPdf) R.string.writing_pdf else R.string.created_zip, items.size)
-                    )
-                }
+                pendingExportJob = items to isPdf
+                requestNotificationThenExport()
             },
             onDismiss = {
                 showPdfConfirmDialog = false

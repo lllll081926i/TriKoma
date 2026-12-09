@@ -93,6 +93,9 @@ import com.maxwai.nclientv3.ui.components.Md3ChoiceBottomSheet
 import com.maxwai.nclientv3.ui.components.Md3SheetChoice
 import com.maxwai.nclientv3.ui.components.PageJumpDialog
 import com.maxwai.nclientv3.ui.theme.MdSpacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private var customTagIdCounter = 100_000_000
@@ -106,6 +109,7 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val isExpanded = configuration.screenWidthDp >= 720
 
     var query by rememberSaveable { mutableStateOf("") }
@@ -193,11 +197,11 @@ fun SearchScreen(
             setToDate(toDateVal)
             setToDateUnit(if (toDateUnitOrd >= 0) Ranges.TimeUnit.entries[toDateUnitOrd] else Ranges.UNDEFINED_DATE)
         }
-        val acceptedTags = ArrayList<Tag>()
+        val selectedTags = ArrayList<Tag>()
         if (advancedEnabled) {
-            tagList.filterTo(acceptedTags) { it.status == TagStatus.ACCEPTED }
+            tagList.filterTo(selectedTags) { it.status != TagStatus.DEFAULT }
         }
-        onSubmitSearch(trimmed, advancedEnabled, acceptedTags, ranges)
+        onSubmitSearch(trimmed, advancedEnabled, selectedTags, ranges)
     }
 
     Scaffold(
@@ -540,7 +544,10 @@ fun SearchScreen(
                 }
 
                 AnimatedVisibility(visible = filtersExpanded) {
+                    // Reuse unified filtersSection so phone (<720dp) reads tagStatusVersion and updates chips immediately!
                     Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.md)) {
+                        @Suppress("UNUSED_EXPRESSION")
+                        tagStatusVersion
                         ElevatedCard(
                             shape = MaterialTheme.shapes.large,
                             colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
@@ -616,18 +623,23 @@ fun SearchScreen(
                             }
                         }
 
-                        val tagGroups = listOf(
-                            TagType.PARODY to R.string.parodies,
-                            TagType.CHARACTER to R.string.characters,
-                            TagType.TAG to R.string.tags,
-                            TagType.ARTIST to R.string.artists,
-                            TagType.GROUP to R.string.groups,
-                            TagType.LANGUAGE to R.string.languages,
-                            TagType.CATEGORY to R.string.categories
-                        )
+                        val groupedTags = remember(tagList.size, tagStatusVersion) {
+                            tagList.groupBy { it.type }
+                        }
+                        val tagGroups = remember {
+                            listOf(
+                                TagType.PARODY to R.string.parodies,
+                                TagType.CHARACTER to R.string.characters,
+                                TagType.TAG to R.string.tags,
+                                TagType.ARTIST to R.string.artists,
+                                TagType.GROUP to R.string.groups,
+                                TagType.LANGUAGE to R.string.languages,
+                                TagType.CATEGORY to R.string.categories
+                            )
+                        }
 
                         tagGroups.forEach { (type, titleRes) ->
-                            val groupTags = tagList.filter { it.type == type }
+                            val groupTags = groupedTags[type].orEmpty()
                             val canAdd = type != TagType.LANGUAGE && type != TagType.CATEGORY
                             Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)) {
                                 Text(
@@ -713,10 +725,12 @@ fun SearchScreen(
 
     // Time unit picker (MD3 BottomSheet)
     unitDialogFrom?.let { isFrom ->
+        val currentOrd = if (isFrom) fromDateUnitOrd else toDateUnitOrd
+        val currentUnit = currentOrd.takeIf { it in Ranges.TimeUnit.entries.indices }?.let { Ranges.TimeUnit.entries[it] }
         Md3ChoiceBottomSheet(
             title = stringResource(R.string.choose_unit),
             headerIcon = Icons.Rounded.Schedule,
-            selectedValue = null,
+            selectedValue = currentUnit,
             options = Ranges.TimeUnit.entries.map { unit ->
                 Md3SheetChoice(unit, stringResource(unit.string))
             },
@@ -748,11 +762,13 @@ fun SearchScreen(
 
     // Time numeric picker
     timeValueDialogData?.let { (isFrom, unit) ->
+        val maxVal = if (unit == Ranges.TimeUnit.YEAR) 10 else 100
+        val currentVal = if (isFrom) fromDateVal else toDateVal
         PageJumpDialog(
             title = stringResource(if (isFrom) R.string.from_time else R.string.to_time),
-            initialValue = 1,
+            initialValue = if (currentVal != Ranges.UNDEFINED) currentVal.coerceIn(1, maxVal) else 1,
             minValue = 1,
-            maxValue = if (unit == Ranges.TimeUnit.YEAR) 10 else 100,
+            maxValue = maxVal,
             showReset = true,
             onReset = {
                 if (isFrom) {
@@ -842,12 +858,11 @@ fun SearchScreen(
                     ) { suggestion ->
                         Surface(
                             onClick = {
-                                val normalized = suggestion.name.lowercase(Locale.US)
-                                val tag = Queries.TagTable.searchTag(normalized, type) ?: suggestion
-                                tag.status = TagStatus.ACCEPTED
-                                if (tagList.none { it.name == tag.name && it.type == tag.type }) {
-                                    tagList.add(tag)
+                                suggestion.status = TagStatus.ACCEPTED
+                                if (tagList.none { it.name == suggestion.name && it.type == suggestion.type }) {
+                                    tagList.add(suggestion)
                                 }
+                                tagStatusVersion++
                                 advancedEnabled = true
                                 addTagType = null
                             },
@@ -885,16 +900,20 @@ fun SearchScreen(
                     Button(
                         onClick = {
                             val normalized = tagInput.trim().lowercase(Locale.US)
-                            if (normalized.isNotEmpty()) {
-                                val tag = Queries.TagTable.searchTag(normalized, type)
-                                    ?: Tag(normalized, 0, customTagIdCounter++, type, TagStatus.ACCEPTED)
-                                tag.status = TagStatus.ACCEPTED
-                                if (tagList.none { it.name == tag.name && it.type == tag.type }) {
-                                    tagList.add(tag)
-                                }
-                                advancedEnabled = true
-                            }
                             addTagType = null
+                            if (normalized.isNotEmpty()) {
+                                scope.launch {
+                                    val tag = withContext(Dispatchers.IO) {
+                                        Queries.TagTable.searchTag(normalized, type)
+                                    } ?: Tag(normalized, 0, customTagIdCounter++, type, TagStatus.ACCEPTED)
+                                    tag.status = TagStatus.ACCEPTED
+                                    if (tagList.none { it.name == tag.name && it.type == tag.type }) {
+                                        tagList.add(tag)
+                                    }
+                                    tagStatusVersion++
+                                    advancedEnabled = true
+                                }
+                            }
                         },
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)

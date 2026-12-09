@@ -3,6 +3,7 @@ package com.maxwai.nclientv3
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -66,6 +67,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.maxwai.nclientv3.components.activities.GeneralActivity
 import com.maxwai.nclientv3.settings.Global
+import com.maxwai.nclientv3.settings.PrivacyLockManager
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import com.maxwai.nclientv3.ui.theme.NClientTheme
@@ -73,17 +75,27 @@ import com.maxwai.nclientv3.ui.theme.NClientTheme
 class PINActivity : GeneralActivity() {
     private var authErrorText by mutableStateOf<String?>(null)
     private var isUnlocked by mutableStateOf(false)
+    private var reauthOnly: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        reauthOnly = intent.getBooleanExtra(EXTRA_REAUTH_ONLY, false)
 
         val prefs = getSharedPreferences("Settings", Context.MODE_PRIVATE)
         val useCredentials = prefs.getBoolean(getString(R.string.preference_key_has_credentials), false)
 
         if (!useCredentials) {
-            goToMain()
+            onUnlockComplete()
             return
+        }
+
+        if (reauthOnly) {
+            onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    moveTaskToBack(true)
+                }
+            })
         }
 
         Global.initFromShared(this)
@@ -97,13 +109,22 @@ class PINActivity : GeneralActivity() {
                 )
             }
         }
-        promptBiometric()
+        if (savedInstanceState == null) {
+            promptBiometric()
+        }
     }
 
     private fun promptBiometric() {
         val biometricManager = BiometricManager.from(this)
-        if (biometricManager.canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL) != BiometricManager.BIOMETRIC_SUCCESS) {
-            goToMain()
+        val canAuth = biometricManager.canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL)
+        if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+            canAuth == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+        ) {
+            onUnlockComplete()
+            return
+        }
+        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            authErrorText = getString(R.string.auth_subtitle)
             return
         }
         authErrorText = null
@@ -115,7 +136,7 @@ class PINActivity : GeneralActivity() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
                     isUnlocked = true
-                    goToMain()
+                    onUnlockComplete()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -136,9 +157,25 @@ class PINActivity : GeneralActivity() {
         prompt.authenticate(info)
     }
 
-    private fun goToMain() {
-        startActivity(Intent(this, MainActivity::class.java))
-        finish()
+    private fun onUnlockComplete() {
+        PrivacyLockManager.onUnlocked()
+        if (reauthOnly) {
+            finish()
+        } else {
+            startActivity(Intent(this, MainActivity::class.java))
+            finish()
+        }
+    }
+
+    companion object {
+        private const val EXTRA_REAUTH_ONLY = "extra_reauth_only"
+
+        fun createReauthIntent(context: Context): Intent {
+            return Intent(context, PINActivity::class.java).apply {
+                putExtra(EXTRA_REAUTH_ONLY, true)
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+        }
     }
 }
 

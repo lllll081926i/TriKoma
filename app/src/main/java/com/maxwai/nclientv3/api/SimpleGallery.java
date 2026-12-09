@@ -5,8 +5,10 @@ import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Parcel;
+import android.util.SparseArray;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GalleryData;
@@ -51,8 +53,10 @@ public class SimpleGallery extends GenericGallery {
         title = in.readString();
         id = in.readInt();
         mediaId = in.readInt();
-        thumbnail = Uri.parse(in.readString());
+        String thumbStr = in.readString();
+        thumbnail = (thumbStr == null || thumbStr.isEmpty()) ? Uri.EMPTY : Uri.parse(thumbStr);
         language = Language.values()[in.readByte()];
+        tags = new TagList();
     }
 
     @SuppressLint("Range")
@@ -85,6 +89,15 @@ public class SimpleGallery extends GenericGallery {
      * english_title, japanese_title, tag_ids(int array), num_pages
      */
     public static SimpleGallery fromV2ListItem(Context context, JSONObject json) throws JSONException {
+        return fromV2ListItem(context, json, null, true);
+    }
+
+    public static SimpleGallery fromV2ListItem(
+        @Nullable Context context,
+        JSONObject json,
+        @Nullable SparseArray<Tag> preloadedTags,
+        boolean updateMaxIdImmediately
+    ) throws JSONException {
         int id = json.getInt("id");
         int mediaId;
         try {
@@ -92,10 +105,8 @@ public class SimpleGallery extends GenericGallery {
         } catch (NumberFormatException e) {
             mediaId = 0;
         }
-        // Title: v2 list items use english_title/japanese_title directly
         String englishTitle = json.optString("english_title", "");
         String japaneseTitle = json.optString("japanese_title", "");
-        // But v2 detail/related items may use a title object
         JSONObject titleObj = json.optJSONObject("title");
         String title;
         if (titleObj != null) {
@@ -107,23 +118,30 @@ public class SimpleGallery extends GenericGallery {
             title = !englishTitle.isEmpty() ? englishTitle : japaneseTitle;
         }
         String thumbPath = json.optString("thumbnail", "");
-        // Tags: v2 list items only have tag_ids, look them up from local DB
         JSONArray tagIdsArr = json.optJSONArray("tag_ids");
         TagList tags;
         Language language = Language.UNKNOWN;
         if (tagIdsArr != null && tagIdsArr.length() > 0) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < tagIdsArr.length(); i++) {
-                if (i > 0) sb.append(',');
-                sb.append(tagIdsArr.getInt(i));
+            if (preloadedTags != null) {
+                tags = new TagList();
+                for (int i = 0; i < tagIdsArr.length(); i++) {
+                    Tag t = preloadedTags.get(tagIdsArr.getInt(i));
+                    if (t != null) tags.addTag(t);
+                }
+            } else {
+                StringBuilder sb = new StringBuilder(tagIdsArr.length() * 6);
+                for (int i = 0; i < tagIdsArr.length(); i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(tagIdsArr.getInt(i));
+                }
+                tags = Queries.TagTable.getTagsFromListOfInt(sb.toString());
             }
-            tags = Queries.TagTable.getTagsFromListOfInt(sb.toString());
             language = Gallery.loadLanguage(tags);
         } else {
-            // v2 detail related items may have full tag objects
             JSONArray tagsArray = json.optJSONArray("tags");
             if (tagsArray != null && tagsArray.length() > 0) {
-                StringBuilder sb = new StringBuilder();
+                tags = new TagList();
+                java.util.ArrayList<Tag> batch = new java.util.ArrayList<>(tagsArray.length());
                 for (int i = 0; i < tagsArray.length(); i++) {
                     JSONObject tagObj = tagsArray.getJSONObject(i);
                     Tag tag = new Tag(
@@ -133,22 +151,30 @@ public class SimpleGallery extends GenericGallery {
                         TagType.typeByName(tagObj.getString("type")),
                         TagStatus.DEFAULT
                     );
-                    Queries.TagTable.insert(tag);
-                    if (i > 0) sb.append(',');
-                    sb.append(tag.getId());
+                    tags.addTag(tag);
+                    batch.add(tag);
                 }
-                tags = Queries.TagTable.getTagsFromListOfInt(sb.toString());
+                Queries.TagTable.insertAll(batch);
                 language = Gallery.loadLanguage(tags);
             } else {
                 tags = new TagList();
             }
         }
-        if (context != null && id > Global.getMaxId()) Global.updateMaxId(context, id);
-        return new SimpleGallery(title, id, mediaId, Uri.parse("https://t1." + Utility.getHost() + "/" + thumbPath), language, tags);
+        if (updateMaxIdImmediately && context != null && id > Global.getMaxId()) {
+            Global.updateMaxId(context, id);
+        }
+        Uri thumbUri;
+        if (thumbPath.startsWith("http://") || thumbPath.startsWith("https://")) {
+            thumbUri = Uri.parse(thumbPath);
+        } else {
+            String trimmed = thumbPath.startsWith("/") ? thumbPath.substring(1) : thumbPath;
+            thumbUri = Uri.parse("https://t1." + Utility.getHost() + "/" + trimmed);
+        }
+        return new SimpleGallery(title, id, mediaId, thumbUri, language, tags);
     }
 
     public boolean hasTags(Collection<Tag> tags) {
-        return this.tags.hasTags(tags);
+        return this.tags != null && this.tags.hasTags(tags);
     }
 
     public Language getLanguage() {
@@ -211,7 +237,7 @@ public class SimpleGallery extends GenericGallery {
         dest.writeString(title);
         dest.writeInt(id);
         dest.writeInt(mediaId);
-        dest.writeString(thumbnail.toString());
+        dest.writeString(thumbnail != null ? thumbnail.toString() : "");
         dest.writeByte((byte) language.ordinal());
         //TAGS AREN'T WRITTEN
     }

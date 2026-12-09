@@ -28,7 +28,7 @@ public class Exporter {
         "Settings",
         "ScrapedTags",
     };
-    private static final String[] SCHEMAS = new String[]{
+    static final String[] SCHEMAS = new String[]{
         Queries.GalleryTable.TABLE_NAME,
         Queries.TagTable.TABLE_NAME,
         Queries.GalleryBridgeTable.TABLE_NAME,
@@ -39,6 +39,8 @@ public class Exporter {
         Queries.ResumeTable.TABLE_NAME,
         Queries.StatusTable.TABLE_NAME,
         Queries.StatusMangaTable.TABLE_NAME,
+        Queries.FavoriteFolderTable.FOLDER_TABLE,
+        Queries.FavoriteFolderTable.ITEM_TABLE,
     };
 
     private static void dumpDB(OutputStream stream) throws IOException {

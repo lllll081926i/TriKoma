@@ -8,6 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.os.Build;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.widget.Toast;
@@ -115,16 +116,32 @@ public class Utility {
     }
 
     private static void saveImage(@NonNull Bitmap bitmap, @NonNull File output) {
+        Bitmap softwareCopy = null;
         try {
+            File parent = output.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
             if (!output.exists())
                 //noinspection ResultOfMethodCallIgnored
                 output.createNewFile();
+            Bitmap toCompress = bitmap;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.getConfig() == Bitmap.Config.HARDWARE) {
+                softwareCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+                if (softwareCopy == null) return;
+                toCompress = softwareCopy;
+            }
             try (FileOutputStream ostream = new FileOutputStream(output)) {
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, ostream);
+                toCompress.compress(Bitmap.CompressFormat.JPEG, 95, ostream);
                 ostream.flush();
             }
         } catch (IOException e) {
             LogUtility.e(e.getLocalizedMessage(), e);
+        } finally {
+            if (softwareCopy != null) {
+                softwareCopy.recycle();
+            }
         }
     }
 
@@ -133,7 +150,7 @@ public class Utility {
              FileOutputStream outputStream = new FileOutputStream(filePath)) {
             int read;
             long totalByte = 0;
-            byte[] bytes = new byte[1024];
+            byte[] bytes = new byte[65536];
             while ((read = inputStream.read(bytes)) != -1) {
                 outputStream.write(bytes, 0, read);
                 totalByte += read;

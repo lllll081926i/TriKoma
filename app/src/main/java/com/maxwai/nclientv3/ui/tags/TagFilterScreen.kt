@@ -104,6 +104,7 @@ fun TagFilterScreen(
     initialTabIndex: Int = 0,
     showBackButton: Boolean = true,
     onBack: () -> Unit,
+    onOpenApiKey: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -197,8 +198,8 @@ fun TagFilterScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 760.dp)
+                    .fillMaxWidth()
                     .padding(horizontal = MdSpacing.md, vertical = MdSpacing.sm),
                 placeholder = { Text(stringResource(R.string.search)) },
                 singleLine = true,
@@ -207,7 +208,7 @@ fun TagFilterScreen(
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null)
+                            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cancel))
                         }
                     }
                 }
@@ -216,8 +217,8 @@ fun TagFilterScreen(
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
-                    .fillMaxSize()
                     .widthIn(max = 760.dp)
+                    .fillMaxSize()
             ) { pageIndex ->
                 val tab = tabs[pageIndex]
                 TagFilterPage(
@@ -227,6 +228,7 @@ fun TagFilterScreen(
                     minCount = minCount,
                     reloadNonce = reloadNonce,
                     onTagUpdated = { reloadNonce++ },
+                    onOpenApiKey = onOpenApiKey,
                     onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                 )
             }
@@ -278,45 +280,74 @@ private fun TagFilterPage(
     minCount: Int,
     reloadNonce: Int,
     onTagUpdated: () -> Unit,
+    onOpenApiKey: (() -> Unit)?,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val tags = remember { mutableStateListOf<Tag>() }
     var isLoading by remember { mutableStateOf(true) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var hasMore by remember { mutableStateOf(true) }
     var localVersion by remember { mutableIntStateOf(0) }
+    val pageSize = 100
 
     LaunchedEffect(tab, searchQuery, sortByName, minCount, reloadNonce) {
         if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
         isLoading = true
+        hasMore = true
         val loaded = withContext(Dispatchers.IO) {
-            val result = ArrayList<Tag>()
-            Queries.TagTable.getFilterCursor(
+            Queries.TagTable.getFilterPage(
                 searchQuery.lowercase(Locale.US),
                 tab.type,
                 tab.isOnlineBlacklist,
-                sortByName
-            )?.use { c ->
-                if (c.moveToFirst()) {
-                    do {
-                        val t = Queries.TagTable.cursorToTag(c)
-                        if (t != null && (t.count >= minCount || t.status != TagStatus.DEFAULT || tab.isOnlineBlacklist)) {
-                            result.add(t)
-                        }
-                    } while (c.moveToNext())
-                }
-            }
-            result
+                sortByName,
+                pageSize,
+                0
+            )
         }
         tags.clear()
         tags.addAll(loaded)
+        hasMore = loaded.size >= pageSize
         isLoading = false
+    }
+
+    val shouldLoadMore by remember {
+        androidx.compose.runtime.derivedStateOf {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            hasMore && !isLoading && !isLoadingMore && total > 0 && lastVisible >= total - 15
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore, tags.size) {
+        if (!shouldLoadMore) return@LaunchedEffect
+        isLoadingMore = true
+        val offset = tags.size
+        val nextChunk = withContext(Dispatchers.IO) {
+            Queries.TagTable.getFilterPage(
+                searchQuery.lowercase(Locale.US),
+                tab.type,
+                tab.isOnlineBlacklist,
+                sortByName,
+                pageSize,
+                offset
+            )
+        }
+        if (nextChunk.isNotEmpty()) {
+            tags.addAll(nextChunk)
+        }
+        hasMore = nextChunk.size >= pageSize
+        isLoadingMore = false
     }
 
     fun toggleTag(tag: Tag) {
         if (tab.isOnlineBlacklist) {
             if (!Login.isLogged()) {
-                context.startActivity(Intent(context, ApiKeyActivity::class.java))
+                if (onOpenApiKey != null) onOpenApiKey()
+                else context.startActivity(Intent(context, ApiKeyActivity::class.java))
                 return
             }
             scope.launch(Dispatchers.IO) {
@@ -356,17 +387,22 @@ private fun TagFilterPage(
             TagStatus.ACCEPTED -> TagStatus.AVOIDED
             TagStatus.AVOIDED -> TagStatus.DEFAULT
         }
-        if (next != TagStatus.DEFAULT && tag.status == TagStatus.DEFAULT && TagV2.maxTagReached()) {
-            onShowMessage(context.getString(R.string.tags_max_reached, TagV2.MAXTAGS))
-            return
-        }
-        tag.status = next
-        localVersion++
-        scope.launch(Dispatchers.IO) {
-            Queries.TagTable.updateTag(tag)
-        }
-        if (tab.type == null && next == TagStatus.DEFAULT) {
-            onTagUpdated()
+        scope.launch {
+            if (next != TagStatus.DEFAULT && tag.status == TagStatus.DEFAULT) {
+                val reached = withContext(Dispatchers.IO) { TagV2.maxTagReached() }
+                if (reached) {
+                    onShowMessage(context.getString(R.string.tags_max_reached, TagV2.MAXTAGS))
+                    return@launch
+                }
+            }
+            tag.status = next
+            localVersion++
+            withContext(Dispatchers.IO) {
+                Queries.TagTable.updateTag(tag)
+            }
+            if (tab.type == null && next == TagStatus.DEFAULT) {
+                onTagUpdated()
+            }
         }
     }
 
@@ -382,6 +418,7 @@ private fun TagFilterPage(
         @Suppress("UNUSED_EXPRESSION")
         localVersion
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = MdSpacing.xl * 2)
         ) {

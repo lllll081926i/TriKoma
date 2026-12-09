@@ -32,13 +32,15 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
         }
     };
     private static final Pattern FILE_PATTERN = Pattern.compile("^0*(\\d{1,9})\\.(gif|png|jpg|webp)$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern IDFILE_PATTERN = Pattern.compile("^\\.(\\d{1,6})$");
+    private static final Pattern IDFILE_PATTERN = Pattern.compile("^\\.(\\d{1,10})$");
     private static final String NOMEDIA_FILE = ".nomedia";
     private final SparseArrayCompat<PageFile> pageArray = new SparseArrayCompat<>();
     private final File folder;
     private int id = SpecialTagIds.INVALID_ID;
     private int max = -1;
     private int min = Integer.MAX_VALUE;
+    private long totalSizeBytes = 0L;
+    private long lastModifiedMs = 0L;
     private File nomedia;
 
     public GalleryFolder(@NonNull String child) {
@@ -84,11 +86,23 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
     }
 
     private void parseFiles() {
+        lastModifiedMs = folder.lastModified();
         File[] files = folder.listFiles();
         if (files == null) return;
         for (File f : files) {
+            if (f.isFile()) {
+                totalSizeBytes += f.length();
+            }
             elaborateFile(f);
         }
+    }
+
+    public long getTotalSizeBytes() {
+        return totalSizeBytes;
+    }
+
+    public long getLastModifiedMs() {
+        return lastModifiedMs;
     }
 
     private void elaborateFile(File f) {
@@ -141,13 +155,7 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
     }
 
     public PageFile getFirstPage() {
-        int minPage = Integer.MAX_VALUE;
-        for(int i = 0; i < pageArray.size(); i++) {
-            if (minPage > pageArray.keyAt(i)) {
-                minPage = pageArray.keyAt(i);
-            }
-        }
-        return pageArray.get(minPage);
+        return pageArray.size() > 0 ? pageArray.valueAt(0) : null;
     }
 
     public int getId() {

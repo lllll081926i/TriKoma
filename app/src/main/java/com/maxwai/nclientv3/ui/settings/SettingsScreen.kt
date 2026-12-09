@@ -99,11 +99,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.async.ScrapeTags
-import com.maxwai.nclientv3.async.VersionChecker
 import com.maxwai.nclientv3.async.database.export.Exporter
 import com.maxwai.nclientv3.async.database.export.Manager
 import com.maxwai.nclientv3.components.launcher.LauncherCalculator
 import com.maxwai.nclientv3.components.launcher.LauncherReal
+import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
@@ -202,6 +202,7 @@ fun SettingsScreen(
         if (uri != null) {
             Manager(uri, context, false) {
                 Global.initFromShared(context)
+                com.maxwai.nclientv3.settings.PrivacyLockManager.refreshFromPrefs(context)
                 prefVersion++
                 scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.import_finished)) }
             }.start()
@@ -296,9 +297,10 @@ fun SettingsScreen(
                     SettingsSection.MAIN -> {
                         // 1. Account & Login
                         item {
-                            val hasValidKey = remember(prefVersion) { AuthStore.hasValidApiKey(context) }
-                            val userName = remember(prefVersion) {
-                                if (Login.isLogged() && Login.getUser() != null) Login.getUser().username else null
+                            val authVersion by AuthStateStore.authVersion.collectAsState()
+                            val hasValidKey = remember(prefVersion, authVersion) { AuthStore.hasValidApiKey(context) }
+                            val userName = remember(prefVersion, authVersion) {
+                                if (Login.isLogged(context) && Login.getUser() != null) Login.getUser().username else null
                             }
                             SettingsCardContainer {
                                 SingleRowNavigationItem(
@@ -399,9 +401,13 @@ fun SettingsScreen(
                                         title = stringResource(R.string.clear_cookies),
                                         value = null,
                                         onClick = {
-                                            CookieManager.getInstance().removeAllCookies(null)
-                                            Global.reloadHttpClient(context)
-                                            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.clear_cookies)) }
+                                            scope.launch {
+                                                CookieManager.getInstance().removeAllCookies(null)
+                                                withContext(Dispatchers.IO) {
+                                                    Global.clearCookies(context)
+                                                }
+                                                snackbarHostState.showSnackbar(context.getString(R.string.clear_cookies))
+                                            }
                                         }
                                     )
                                     SingleRowValueItem(
@@ -410,10 +416,14 @@ fun SettingsScreen(
                                         value = stringResource(R.string.app_version_format, versionStr),
                                         onClick = {
                                             scope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
                                                 snackbarHostState.showSnackbar(context.getString(R.string.update_checking))
                                             }
                                             AppUpdateManager.checkForUpdates(context, silent = false) { msg ->
-                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                scope.launch {
+                                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                                    snackbarHostState.showSnackbar(msg)
+                                                }
                                             }
                                         }
                                     )
@@ -422,9 +432,11 @@ fun SettingsScreen(
                                         title = stringResource(R.string.send_bug_on_github),
                                         value = null,
                                         onClick = {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lllll081926i/NClientV4/issues/new"))
-                                            )
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lllll081926i/NClientV4/issues/new"))
+                                                )
+                                            }
                                         },
                                         showDivider = false
                                     )
@@ -498,13 +510,15 @@ fun SettingsScreen(
                                         title = stringResource(R.string.show_gallery_titles),
                                         key = stringResource(R.string.preference_key_show_titles),
                                         defaultVal = true,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.remove_ignored_galleries),
                                         key = stringResource(R.string.preference_key_remove_ignored),
-                                        defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ },
+                                        defaultVal = true,
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ },
                                         showDivider = false
                                     )
                                 }
@@ -519,49 +533,59 @@ fun SettingsScreen(
                                         title = stringResource(R.string.enable_right_to_left),
                                         key = stringResource(R.string.preference_key_use_rtl),
                                         defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.volume_change_setting),
                                         key = stringResource(R.string.preference_key_override_volume),
                                         defaultVal = true,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.disable_lock_title),
                                         key = stringResource(R.string.preference_key_disable_lock),
                                         defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.title_change_page_buttons),
                                         key = stringResource(R.string.preference_key_change_page_buttons),
                                         defaultVal = true,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.zoom_one_column),
-                                        key = stringResource(R.string.preference_key_zoom_one_column),
-                                        defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.exact_title_match_title),
                                         key = stringResource(R.string.preference_key_exact_title_match),
                                         defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.keep_history),
                                         key = stringResource(R.string.preference_key_keep_history),
                                         defaultVal = true,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
+                                    )
+                                    PrefSliderRow(
+                                        title = stringResource(R.string.history_size),
+                                        key = stringResource(R.string.preference_key_max_history_size),
+                                        defaultVal = 25,
+                                        range = 5f..100f,
+                                        steps = 18,
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSwitchRow(
                                         title = stringResource(R.string.use_account_tag),
                                         key = stringResource(R.string.preference_key_use_account_tag),
                                         defaultVal = false,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSliderRow(
                                         title = stringResource(R.string.default_zoom),
@@ -570,14 +594,16 @@ fun SettingsScreen(
                                         range = 100f..300f,
                                         steps = 19,
                                         formatValue = { "$it%" },
-                                        onChanged = { Global.initFromShared(context); prefVersion++ }
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
                                     )
                                     PrefSliderRow(
                                         title = stringResource(R.string.title_offscreen_limit),
                                         key = stringResource(R.string.preference_key_offscreen_limit),
                                         defaultVal = 5,
-                                        range = 1f..20f,
-                                        onChanged = { Global.initFromShared(context); prefVersion++ },
+                                        range = 1f..8f,
+                                        refreshVersion = prefVersion,
+                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ },
                                         showDivider = false
                                     )
                                 }
@@ -678,8 +704,10 @@ fun SettingsScreen(
                                         title = stringResource(R.string.title_hide_multitasking),
                                         key = stringResource(R.string.preference_key_hide_multitasking),
                                         defaultVal = true,
+                                        refreshVersion = prefVersion,
                                         onChanged = { enabled ->
-                                            Global.initFromShared(context)
+                                            Global.reloadPreferencesOnly(context)
+                                            com.maxwai.nclientv3.settings.PrivacyLockManager.setHideMultitask(enabled)
                                             val act = context as? android.app.Activity
                                             if (act != null) {
                                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -697,6 +725,7 @@ fun SettingsScreen(
                                         title = stringResource(R.string.disguise_app_in_drawer),
                                         key = stringResource(R.string.preference_key_fake_icon),
                                         defaultVal = false,
+                                        refreshVersion = prefVersion,
                                         onChanged = { enabled ->
                                             val pm = context.packageManager
                                             val real = ComponentName(context, LauncherReal::class.java)
@@ -711,6 +740,7 @@ fun SettingsScreen(
                                                 if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                                                 PackageManager.DONT_KILL_APP
                                             )
+                                            com.maxwai.nclientv3.settings.PrivacyLockManager.setDisguisedAsCalculator(enabled)
                                             prefVersion++
                                         }
                                     )
@@ -718,16 +748,25 @@ fun SettingsScreen(
                                         title = stringResource(R.string.title_fetch_metadata),
                                         key = stringResource(R.string.preference_key_fetch_metadata),
                                         defaultVal = true,
+                                        refreshVersion = prefVersion,
                                         onChanged = { on ->
                                             if (on) ScrapeTags.startWork(context)
-                                            Global.initFromShared(context)
+                                            Global.reloadPreferencesOnly(context)
                                             prefVersion++
                                         }
                                     )
                                     PrefSwitchRow(
+                                        title = stringResource(R.string.check_for_update_on_startup),
+                                        key = stringResource(R.string.preference_key_check_update),
+                                        defaultVal = true,
+                                        refreshVersion = prefVersion,
+                                        onChanged = { prefVersion++ }
+                                    )
+                                    PrefSwitchRow(
                                         title = stringResource(R.string.check_beta_releases),
                                         key = stringResource(R.string.preference_key_enable_beta),
-                                        defaultVal = false,
+                                        defaultVal = true,
+                                        refreshVersion = prefVersion,
                                         onChanged = { on -> Global.setEnableBeta(on); prefVersion++ },
                                         showDivider = false
                                     )
@@ -1055,12 +1094,13 @@ private fun PrefSwitchRow(
     title: String,
     key: String,
     defaultVal: Boolean,
+    refreshVersion: Int = 0,
     onChanged: (Boolean) -> Unit,
     showDivider: Boolean = true
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
-    var checked by remember(key) { mutableStateOf(prefs.getBoolean(key, defaultVal)) }
+    var checked by remember(key, refreshVersion) { mutableStateOf(prefs.getBoolean(key, defaultVal)) }
     ListItem(
         headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         trailingContent = {
@@ -1093,12 +1133,13 @@ private fun PrefSliderRow(
     range: ClosedFloatingPointRange<Float>,
     steps: Int = (range.endInclusive - range.start).roundToInt() - 1,
     formatValue: (Int) -> String = { it.toString() },
+    refreshVersion: Int = 0,
     onChanged: (Int) -> Unit,
     showDivider: Boolean = true
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
-    var sliderVal by remember(key) {
+    var sliderVal by remember(key, refreshVersion) {
         mutableFloatStateOf(prefs.getInt(key, defaultVal).toFloat().coerceIn(range.start, range.endInclusive))
     }
     Column(

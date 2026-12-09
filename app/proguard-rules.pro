@@ -18,6 +18,7 @@
 -assumenosideeffects class com.maxwai.nclientv3.utility.LogUtility {
     public static void d(...);
     public static void i(...);
+    public static void w(...);
     public static void e(...);
 }
 
@@ -64,10 +65,10 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class com.maxwai.nclientv3.**$$serializer { *; }
--keepclassmembers class com.maxwai.nclientv3.** {
+-keep,includedescriptorclasses class com.maxwai.nclientv3.ui.navigation.**$$serializer { *; }
+-keepclassmembers class com.maxwai.nclientv3.ui.navigation.** {
     *** Companion;
 }
--keepclasseswithmembers class com.maxwai.nclientv3.** {
+-keepclasseswithmembers class com.maxwai.nclientv3.ui.navigation.** {
     kotlinx.serialization.KSerializer serializer(...);
 }

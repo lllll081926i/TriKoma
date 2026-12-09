@@ -28,14 +28,13 @@ public class TagList implements Parcelable {
     private final Tags[] tagList = new Tags[TagType.values.length];
 
     protected TagList(Parcel in) {
-        this();
         ArrayList<Tag> list = new ArrayList<>();
         in.readTypedList(list, Tag.CREATOR);
         addTags(list);
     }
 
     public TagList() {
-        for (TagType type : TagType.values) tagList[type.getId()] = new Tags();
+        // Buckets are allocated lazily in addTag() to save ~8 ArrayList allocations per card
     }
 
     @Override
@@ -49,19 +48,24 @@ public class TagList implements Parcelable {
     }
 
     public Set<Tag> getAllTagsSet() {
-        HashSet<Tag> tags = new HashSet<>();
-        for (Tags t : tagList) tags.addAll(t);
+        int total = 0;
+        for (Tags t : tagList) if (t != null) total += t.size();
+        HashSet<Tag> tags = new HashSet<>(Math.max(4, total * 4 / 3 + 1));
+        for (Tags t : tagList) if (t != null) tags.addAll(t);
         return tags;
     }
 
     public List<Tag> getAllTagsList() {
-        List<Tag> tags = new ArrayList<>();
-        for (Tags t : tagList) tags.addAll(t);
+        int total = 0;
+        for (Tags t : tagList) if (t != null) total += t.size();
+        List<Tag> tags = new ArrayList<>(total);
+        for (Tags t : tagList) if (t != null) tags.addAll(t);
         return tags;
     }
 
     public int getCount(TagType type) {
-        return tagList[type.getId()].size();
+        Tags bucket = tagList[type.getId()];
+        return bucket == null ? 0 : bucket.size();
     }
 
     public Tag getTag(TagType type, int index) {
@@ -69,7 +73,14 @@ public class TagList implements Parcelable {
     }
 
     public void addTag(Tag tag) {
-        tagList[tag.getType().getId()].add(tag);
+        if (tag == null || tag.getType() == null) return;
+        int id = tag.getType().getId();
+        Tags bucket = tagList[id];
+        if (bucket == null) {
+            bucket = new Tags();
+            tagList[id] = bucket;
+        }
+        bucket.add(tag);
     }
 
     public void addTags(Collection<? extends Tag> tags) {
@@ -77,15 +88,18 @@ public class TagList implements Parcelable {
     }
 
     public List<Tag> retrieveForType(TagType type) {
-        return tagList[type.getId()];
+        Tags bucket = tagList[type.getId()];
+        return bucket == null ? java.util.Collections.emptyList() : bucket;
     }
 
     public void sort(Comparator<Tag> comparator) {
-        for (Tags t : tagList) t.sort(comparator);
+        for (Tags t : tagList) if (t != null) t.sort(comparator);
     }
 
     public boolean hasTag(Tag tag) {
-        return tagList[tag.getType().getId()].contains(tag);
+        if (tag == null || tag.getType() == null) return false;
+        Tags bucket = tagList[tag.getType().getId()];
+        return bucket != null && bucket.contains(tag);
     }
 
     public boolean hasTags(Collection<Tag> tags) {

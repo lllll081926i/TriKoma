@@ -107,7 +107,7 @@ public class ApiAuthInterceptor implements Interceptor {
                     .header("User-Agent", "NClientV4/" + BuildConfig.VERSION_NAME + " (https://github.com/lllll081926i/NClientV4)")
                     .post(RequestBody.create(payload.toString(), JSON_TYPE))
                     .build();
-                OkHttpClient refreshClient = new OkHttpClient.Builder().build();
+                OkHttpClient refreshClient = Global.getRefreshClient(context);
                 try (Response resp = refreshClient.newCall(refreshReq).execute()) {
                     if (!resp.isSuccessful() || resp.body() == null) {
                         return null;

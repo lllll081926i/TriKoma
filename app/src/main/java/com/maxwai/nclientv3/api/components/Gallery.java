@@ -33,8 +33,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 public class Gallery extends GenericGallery {
+    private static final Pattern INVALID_PATH_CHARS = Pattern.compile("[/|\\\\*\"'?:<>\\s]+");
     public static final Creator<Gallery> CREATOR = new Creator<>() {
         @Override
         public Gallery createFromParcel(Parcel in) {
@@ -50,18 +52,21 @@ public class Gallery extends GenericGallery {
     @NonNull
     private final GalleryData galleryData;
     @Nullable
-    private final GalleryFolder folder;
+    private volatile GalleryFolder folder;
+    private volatile boolean folderResolved;
     private final boolean onlineFavorite;
+    private final boolean relatedLoaded;
     private List<SimpleGallery> related = new ArrayList<>();
     private Language language = Language.UNKNOWN;
     private Size maxSize = new Size(0, 0), minSize = new Size(Integer.MAX_VALUE, Integer.MAX_VALUE);
 
     public Gallery(Context context, String json, List<SimpleGallery> relatedList, boolean isFavorite) throws IOException {
-        LogUtility.d("Found JSON: " + json);
         JsonReader reader = new JsonReader(new StringReader(json));
+        this.relatedLoaded = relatedList != null;
         this.related = relatedList != null ? relatedList : new ArrayList<>();
-        galleryData = new GalleryData(reader);
+        galleryData = new GalleryData(reader, true);
         folder = GalleryFolder.fromId(context, galleryData.getId());
+        folderResolved = true;
         calculateSizes(galleryData);
         language = loadLanguage(getTags());
         onlineFavorite = isFavorite;
@@ -73,16 +78,20 @@ public class Gallery extends GenericGallery {
         minSize.setWidth(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_WIDTH)));
         minSize.setHeight(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_HEIGHT)));
         galleryData = new GalleryData(context, cursor, tags);
-        folder = GalleryFolder.fromId(null, galleryData.getId());
+        // Lazy folder resolution avoids O(N*D) filesystem scans when reading rows from SQLite
+        folder = null;
+        folderResolved = false;
+        relatedLoaded = false;
         this.language = loadLanguage(tags);
         onlineFavorite = false;
-        LogUtility.d(toString());
     }
 
     private Gallery() {
         onlineFavorite = false;
         galleryData = GalleryData.fakeData();
         folder = null;
+        folderResolved = true;
+        relatedLoaded = false;
     }
 
     public Gallery(Parcel in) {
@@ -97,17 +106,16 @@ public class Gallery extends GenericGallery {
             galleryData = Objects.requireNonNull(in.readParcelable(GalleryData.class.getClassLoader()));
             folder = in.readParcelable(GalleryFolder.class.getClassLoader());
         }
+        folderResolved = folder != null;
         in.readTypedList(related, SimpleGallery.CREATOR);
+        relatedLoaded = !related.isEmpty();
         onlineFavorite = in.readByte() == 1;
         language = loadLanguage(getTags());
     }
 
     public static String getPathTitle(@Nullable String title, @NonNull String defaultValue) {
         if (title == null) return defaultValue;
-        String pathTitle = title.replace('/', ' ').replaceAll("[/|\\\\*\"'?:<>]", " ");
-        while (pathTitle.contains("  "))
-            pathTitle = pathTitle.replace("  ", " ");
-        return pathTitle.trim();
+        return INVALID_PATH_CHARS.matcher(title).replaceAll(" ").trim();
     }
 
     public static String getPathTitle(@Nullable String title) {
@@ -133,15 +141,13 @@ public class Gallery extends GenericGallery {
     }
 
     private void calculateSizes(GalleryData galleryData) {
-        Size actualSize;
         for (Page page : galleryData.getPages()) {
-            actualSize = page.getSize();
-            if (actualSize.getWidth() > maxSize.getWidth()) maxSize.setWidth(actualSize.getWidth());
-            if (actualSize.getHeight() > maxSize.getHeight())
-                maxSize.setHeight(actualSize.getHeight());
-            if (actualSize.getWidth() < minSize.getWidth()) minSize.setWidth(actualSize.getWidth());
-            if (actualSize.getHeight() < minSize.getHeight())
-                minSize.setHeight(actualSize.getHeight());
+            int w = page.getWidth();
+            int h = page.getHeight();
+            if (w > maxSize.getWidth()) maxSize.setWidth(w);
+            if (h > maxSize.getHeight()) maxSize.setHeight(h);
+            if (w < minSize.getWidth()) minSize.setWidth(w);
+            if (h < minSize.getHeight()) minSize.setHeight(h);
         }
     }
 
@@ -165,8 +171,9 @@ public class Gallery extends GenericGallery {
 
     private @Nullable
     Uri getFileUri(int page) {
-        if (folder == null) return null;
-        PageFile f = folder.getPage(page + 1);
+        GalleryFolder resolved = getGalleryFolder();
+        if (resolved == null) return null;
+        PageFile f = resolved.getPage(page + 1);
         if (f == null) return null;
         return f.toUri();
     }
@@ -197,7 +204,7 @@ public class Gallery extends GenericGallery {
     }
 
     public boolean isRelatedLoaded() {
-        return related != null;
+        return relatedLoaded;
     }
 
     public List<SimpleGallery> getRelated() {
@@ -221,6 +228,10 @@ public class Gallery extends GenericGallery {
 
     @Override
     public GalleryFolder getGalleryFolder() {
+        if (!folderResolved) {
+            folder = GalleryFolder.fromId(null, galleryData.getId());
+            folderResolved = true;
+        }
         return folder;
     }
 

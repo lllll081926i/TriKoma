@@ -9,18 +9,27 @@ import androidx.annotation.DeprecatedSinceApi;
 import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.content.ContextCompat;
 
-import com.bumptech.glide.Glide;
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.async.database.DatabaseHelper;
+import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.async.downloader.DownloadGalleryV2;
-import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.TagV2;
 import com.maxwai.nclientv3.ui.theme.ThemeStateHolder;
+import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.network.NetworkUtil;
 
+import java.io.File;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 public class CrashApplication extends Application {
+    private static final ExecutorService STARTUP_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "nclient-startup-io");
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        return t;
+    });
 
     /**
      * Don't use on API >= 31 (S)
@@ -37,25 +46,39 @@ public class CrashApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        AppCompatDelegate.setCompatVectorFromResourcesEnabled(true);
-        Global.initStorage(this);
-        //noinspection resource
-        Database.setDatabase(new DatabaseHelper(getApplicationContext()).getWritableDatabase());
-        String version = Global.getLastVersion(this);
+        final Context appCtx = getApplicationContext();
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
-        if (!BuildConfig.VERSION_NAME.equals(version))
-            afterUpdateChecks(preferences, version);
 
+        // Fast synchronous init needed before first Compose frame
+        ThemeStateHolder.INSTANCE.init(this);
+        Global.initStorage(this);
+        // DatabaseHelper.onOpen() invokes Database.setDatabase(db) once (no duplicate init)
+        //noinspection resource
+        new DatabaseHelper(appCtx).getWritableDatabase();
         Global.initFromShared(this);
+        com.maxwai.nclientv3.settings.PrivacyLockManager.init(this);
         NetworkUtil.initConnectivity(this);
         TagV2.initMinCount(this);
         TagV2.initSortByName(this);
-        DownloadGalleryV2.loadDownloads(this);
-        ThemeStateHolder.INSTANCE.init(this);
+
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             String theme = preferences.getString(getString(R.string.preference_key_theme_select), "");
             setDarkLightTheme(theme, this);
         }
+
+        // Defer heavy disk/DB maintenance & download queue hydration off the Main Thread
+        final String lastVersion = Global.getLastVersion(this);
+        STARTUP_IO.execute(() -> {
+            try {
+                if (!BuildConfig.VERSION_NAME.equals(lastVersion)) {
+                    afterUpdateChecks(preferences, lastVersion);
+                }
+                Queries.GalleryTable.clearGalleries();
+                DownloadGalleryV2.loadDownloads(appCtx);
+            } catch (Throwable t) {
+                LogUtility.w("Background startup task failed", t);
+            }
+        });
     }
 
     private void afterUpdateChecks(SharedPreferences preferences, String oldVersion) {
@@ -67,19 +90,22 @@ public class CrashApplication extends Application {
         Global.setLastVersion(this);
     }
 
-
     private void removeOldUpdates() {
-        if (!Global.hasStoragePermission(this)) return;
-        Global.recursiveDelete(Global.UPDATEFOLDER);
-        //noinspection ResultOfMethodCallIgnored
-        Global.UPDATEFOLDER.mkdir();
+        File cacheUpdates = new File(getCacheDir(), "updates");
+        if (cacheUpdates.exists()) {
+            Global.recursiveDelete(cacheUpdates);
+        }
+        if (Global.UPDATEFOLDER != null && Global.hasStoragePermission(this)) {
+            Global.recursiveDelete(Global.UPDATEFOLDER);
+            //noinspection ResultOfMethodCallIgnored
+            Global.UPDATEFOLDER.mkdir();
+        }
     }
 
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         try {
-            Glide.get(this).trimMemory(level);
             if (level >= TRIM_MEMORY_UI_HIDDEN) {
                 com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(level >= TRIM_MEMORY_MODERATE);
             }
@@ -91,7 +117,6 @@ public class CrashApplication extends Application {
     public void onLowMemory() {
         super.onLowMemory();
         try {
-            Glide.get(this).clearMemory();
             com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(true);
             com.maxwai.nclientv3.ui.components.CoverAspectRatioCache.INSTANCE.clear();
         } catch (Throwable ignored) {
