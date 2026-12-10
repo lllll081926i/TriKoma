@@ -217,7 +217,7 @@ dependencies {
     implementation("me.saket.telephoto:zoomable-image-glide:0.19.0")
     implementation("androidx.window:window:1.5.0")
     implementation("androidx.core:core-ktx:1.16.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     implementation("androidx.appcompat:appcompat:1.7.1")
     implementation("androidx.work:work-runtime:2.11.2")
