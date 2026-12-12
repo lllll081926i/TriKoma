@@ -15,6 +15,8 @@
         tools:ignore="RequestInstallPackagesPolicy" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
@@ -22,6 +24,7 @@
     <application
         android:name=".components.activities.CrashApplication"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="@xml/backup_content"
         android:icon="@mipmap/ic_launcher"
@@ -32,7 +35,6 @@
         android:theme="@style/AppTheme"
         tools:ignore="UnusedAttribute">
 
-        <activity android:name=".StatusManagerActivity" />
         <activity
             android:name=".PINActivity"
             android:exported="true"
@@ -69,15 +71,6 @@
             </intent-filter>
         </activity-alias>
 
-        <activity android:name=".StatusViewerActivity" />
-        <activity android:name=".HistoryActivity" />
-        <activity android:name=".BookmarkActivity" />
-        <activity
-            android:name=".CommentActivity"
-            android:windowSoftInputMode="adjustResize" />
-        <activity
-            android:name=".SearchActivity"
-            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -87,10 +80,8 @@
             android:parentActivityName=".PINActivity">
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
-
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-
                 <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:host="nhentai.net" />
@@ -104,90 +95,20 @@
                 <data android:pathPrefix="/group/" />
                 <data android:pathPrefix="/language/" />
                 <data android:pathPrefix="/category/" />
-            </intent-filter>
-        </activity>
-        <activity
-            android:name=".GalleryActivity"
-            android:exported="true"
-            android:label="@string/title_activity_gallery"
-            android:parentActivityName=".MainActivity">
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:host="nhentai.net" />
                 <data android:pathPattern="/g/.*" />
-            </intent-filter>
-
-            <meta-data
-                android:name="android.support.PARENT_ACTIVITY"
-                android:value="com.maxwai.nclientv3.MainActivity" />
-        </activity>
-        <activity
-            android:name=".ZoomActivity"
-            android:label="@string/title_activity_zoom"
-            android:parentActivityName=".GalleryActivity" />
-        <activity
-            android:name=".LocalActivity"
-            android:parentActivityName=".MainActivity" />
-        <activity
-            android:name=".TagFilterActivity"
-            android:exported="true"
-            android:label="@string/title_activity_tag_filter"
-            android:windowSoftInputMode="adjustResize"
-            android:parentActivityName=".MainActivity">
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:host="nhentai.net" />
                 <data android:pathPrefix="/tags" />
                 <data android:pathPrefix="/artists" />
                 <data android:pathPrefix="/characters" />
                 <data android:pathPrefix="/parodies" />
                 <data android:pathPrefix="/groups" />
-            </intent-filter>
-
-            <meta-data
-                android:name="android.support.PARENT_ACTIVITY"
-                android:value="com.maxwai.nclientv3.MainActivity" />
-        </activity>
-        <activity android:name=".SettingsActivity" />
-        <activity
-            android:name=".RandomActivity"
-            android:exported="true">
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-
                 <data android:pathPrefix="/random" />
-                <data android:scheme="http" />
-                <data android:scheme="https" />
-                <data android:host="nhentai.net" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".FavoriteActivity"
-            android:parentActivityName=".MainActivity" />
+
         <activity
             android:name=".CopyToClipboardActivity"
             android:icon="@drawable/ic_content_copy"
             android:label="@string/copyURL" />
-        <activity
-            android:name=".ApiKeyActivity"
-            android:windowSoftInputMode="adjustResize"
-            android:label="@string/title_activity_api_key">
-        </activity>
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -198,6 +119,11 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/provider_paths" />
         </provider>
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"

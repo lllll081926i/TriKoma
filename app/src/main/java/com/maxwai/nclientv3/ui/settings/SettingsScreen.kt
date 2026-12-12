@@ -9,11 +9,9 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.text.format.Formatter
-import android.webkit.CookieManager
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -37,10 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -49,7 +44,6 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ColorLens
-import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Folder
@@ -58,8 +52,11 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -67,6 +64,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -77,7 +75,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,8 +85,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -97,17 +96,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.async.ScrapeTags
 import com.maxwai.nclientv3.async.database.export.Exporter
-import com.maxwai.nclientv3.async.database.export.Manager
+import com.maxwai.nclientv3.async.database.export.Importer
 import com.maxwai.nclientv3.components.launcher.LauncherCalculator
 import com.maxwai.nclientv3.components.launcher.LauncherReal
 import com.maxwai.nclientv3.settings.AuthStateStore
 import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
-import com.maxwai.nclientv3.ui.components.AppUpdateDialogHost
+import com.maxwai.nclientv3.settings.PrivacyLockManager
 import com.maxwai.nclientv3.ui.components.AppUpdateManager
 import com.maxwai.nclientv3.ui.components.Md3ChoiceBottomSheet
 import com.maxwai.nclientv3.ui.components.Md3InputDialog
@@ -117,7 +117,6 @@ import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import com.maxwai.nclientv3.ui.theme.ThemeStateHolder
 import com.maxwai.nclientv3.utility.LogUtility
-import com.maxwai.nclientv3.utility.Utility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,17 +136,18 @@ fun SettingsScreen(
     section: SettingsSection = SettingsSection.MAIN,
     showBackButton: Boolean = false,
     onBack: () -> Unit = {},
-    onOpenSubSection: (SettingsSection) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenSubSection: (SettingsSection) -> Unit = {},
     onOpenApiKey: () -> Unit = {},
-    onOpenStatuses: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenStatuses: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val configuration = LocalConfiguration.current
     val isTabletDualPane = configuration.screenWidthDp >= 720
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
+    val prefs = remember(appContext) { appContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
 
     var activeSection by rememberSaveable(section) { mutableStateOf(section) }
     var tabletSelectedSection by rememberSaveable {
@@ -167,45 +167,64 @@ fun SettingsScreen(
         }
     }
 
-    val themeConfig by ThemeStateHolder.config.collectAsState()
+    val themeConfig by ThemeStateHolder.config.collectAsStateWithLifecycle()
     var themeMode by remember(themeConfig.mode) { mutableStateOf(themeConfig.mode) }
     var dynamicColor by remember(themeConfig.dynamicColor) { mutableStateOf(themeConfig.dynamicColor) }
 
     var showThemeSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
-    var showMirrorSheet by remember { mutableStateOf(false) }
     var showTitleTypeSheet by remember { mutableStateOf(false) }
     var showMobileUsageSheet by remember { mutableStateOf(false) }
     var showWifiUsageSheet by remember { mutableStateOf(false) }
-    var customPathMode by remember { mutableStateOf<String?>(null) } // "download" | "export"
+    var pathActionTarget by remember { mutableStateOf<String?>(null) } // "download" | "export"
+    var manualPathTarget by remember { mutableStateOf<String?>(null) } // "download" | "export"
     var cacheSizeText by remember { mutableStateOf("…") }
     var prefVersion by remember { mutableIntStateOf(0) }
+    var cacheVersion by remember { mutableIntStateOf(0) }
+    var isTransferring by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit, prefVersion) {
-        val bytes = withContext(Dispatchers.IO) { Global.recursiveSize(context.cacheDir) }
-        cacheSizeText = Formatter.formatFileSize(context, bytes)
+    // Dedicated cacheVersion so toggling unrelated preferences never recursively walks cacheDir
+    LaunchedEffect(cacheVersion) {
+        val bytes = withContext(Dispatchers.IO) { Global.recursiveSize(appContext.cacheDir) }
+        cacheSizeText = Formatter.formatFileSize(appContext, bytes)
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
-        if (uri != null) {
-            Manager(uri, context, true) {
-                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.export_finished)) }
-            }.start()
+        if (uri != null && !isTransferring) {
+            isTransferring = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { Exporter.exportData(appContext, uri) }.isSuccess
+                }
+                isTransferring = false
+                snackbarHostState.showSnackbar(
+                    appContext.getString(if (ok) R.string.export_finished else R.string.failed)
+                )
+            }
         }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            Manager(uri, context, false) {
-                Global.initFromShared(context)
-                com.maxwai.nclientv3.settings.PrivacyLockManager.refreshFromPrefs(context)
-                prefVersion++
-                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.import_finished)) }
-            }.start()
+        if (uri != null && !isTransferring) {
+            isTransferring = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        Importer.importData(appContext, uri)
+                        Global.reloadPreferencesOnly(appContext)
+                        PrivacyLockManager.refreshFromPrefs(appContext)
+                    }.isSuccess
+                }
+                isTransferring = false
+                if (ok) prefVersion++
+                snackbarHostState.showSnackbar(
+                    appContext.getString(if (ok) R.string.import_finished else R.string.failed)
+                )
+            }
         }
     }
 
@@ -213,17 +232,22 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+            scope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                    resolveTreePathOrFallback(uri)?.also { Global.setCustomDownloadPath(appContext, it) }
+                }
+                if (resolved != null) {
+                    prefVersion++
+                } else {
+                    snackbarHostState.showSnackbar(appContext.getString(R.string.failed))
+                }
             }
-            val resolved = resolveTreePathOrFallback(uri)
-            if (resolved != null) {
-                Global.setCustomDownloadPath(context, resolved)
-            }
-            prefVersion++
         }
     }
 
@@ -231,18 +255,19 @@ fun SettingsScreen(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                )
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        appContext.contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }
+                    Global.setCustomExportTreeUri(appContext, uri)
+                    resolveTreePathOrFallback(uri)?.let { Global.setCustomExportPath(appContext, it) }
+                }
+                prefVersion++
             }
-            Global.setCustomExportTreeUri(context, uri)
-            val resolved = resolveTreePathOrFallback(uri)
-            if (resolved != null) {
-                Global.setCustomExportPath(context, resolved)
-            }
-            prefVersion++
         }
     }
 
@@ -296,11 +321,11 @@ fun SettingsScreen(
                 when (currentSection) {
                     SettingsSection.MAIN -> {
                         // 1. Account & Login
-                        item {
-                            val authVersion by AuthStateStore.authVersion.collectAsState()
-                            val hasValidKey = remember(prefVersion, authVersion) { AuthStore.hasValidApiKey(context) }
+                        item(key = "sec_account") {
+                            val authVersion by AuthStateStore.authVersion.collectAsStateWithLifecycle()
+                            val hasValidKey = remember(prefVersion, authVersion) { AuthStore.hasValidApiKey(appContext) }
                             val userName = remember(prefVersion, authVersion) {
-                                if (Login.isLogged(context) && Login.getUser() != null) Login.getUser().username else null
+                                if (Login.isLogged(appContext) && Login.getUser() != null) Login.getUser().username else null
                             }
                             SettingsCardContainer {
                                 SingleRowNavigationItem(
@@ -316,7 +341,7 @@ fun SettingsScreen(
                         }
 
                         // 2. Level-1 Categories
-                        item {
+                        item(key = "sec_categories") {
                             val onPickCat: (SettingsSection) -> Unit = { sec ->
                                 if (isTabletDualPane) tabletSelectedSection = sec else activeSection = sec
                             }
@@ -349,387 +374,359 @@ fun SettingsScreen(
                             }
                         }
 
-            // 3. Data & About (few concise items directly in main level)
-                            item {
-                                val versionStr = remember {
-                                    try {
-                                        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
-                                    } catch (_: Exception) {
-                                        ""
-                                    }
+                        // 3. Data, Updates & About (streamlined: no single-option mirror, no obsolete cookies toggle)
+                        item(key = "sec_data_about") {
+                            val versionStr = remember {
+                                try {
+                                    appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: ""
+                                } catch (_: Exception) {
+                                    ""
                                 }
-                                val mirrorVal = prefs.getString(stringResource(R.string.preference_key_site_mirror), Utility.ORIGINAL_URL)
-                                    ?: Utility.ORIGINAL_URL
-
-                                SettingsCardContainer {
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Language,
-                                        title = stringResource(R.string.title_site_mirror),
-                                        value = mirrorVal,
-                                        onClick = { showMirrorSheet = true }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Upload,
-                                        title = stringResource(R.string.export_data),
-                                        value = null,
-                                        onClick = { exportLauncher.launch(Exporter.defaultExportName(context)) }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Download,
-                                        title = stringResource(R.string.import_data),
-                                        value = null,
-                                        onClick = { importLauncher.launch(arrayOf("application/zip", "*/*")) }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.CleaningServices,
-                                        title = stringResource(R.string.clear_cache),
-                                        value = cacheSizeText,
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching { com.bumptech.glide.Glide.get(context).clearMemory() }
-                                                withContext(Dispatchers.IO) {
-                                                    runCatching { com.bumptech.glide.Glide.get(context).clearDiskCache() }
-                                                    Global.recursiveDelete(context.cacheDir)
+                            }
+                            SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Upload,
+                                    title = stringResource(R.string.export_data),
+                                    value = null,
+                                    enabled = !isTransferring,
+                                    onClick = { exportLauncher.launch(Exporter.defaultExportName(appContext)) }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Download,
+                                    title = stringResource(R.string.import_data),
+                                    value = null,
+                                    enabled = !isTransferring,
+                                    onClick = { importLauncher.launch(arrayOf("application/zip", "*/*")) }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.CleaningServices,
+                                    title = stringResource(R.string.clear_cache),
+                                    value = cacheSizeText,
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { com.bumptech.glide.Glide.get(appContext).clearMemory() }
+                                            withContext(Dispatchers.IO) {
+                                                runCatching { com.bumptech.glide.Glide.get(appContext).clearDiskCache() }
+                                                appContext.cacheDir.listFiles()?.forEach { child ->
+                                                    if (child.name != "updates") {
+                                                        Global.recursiveDelete(child)
+                                                    }
                                                 }
-                                                prefVersion++
-                                                snackbarHostState.showSnackbar(context.getString(R.string.cache_cleared))
                                             }
+                                            cacheVersion++
+                                            snackbarHostState.showSnackbar(appContext.getString(R.string.cache_cleared))
                                         }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Cookie,
-                                        title = stringResource(R.string.clear_cookies),
-                                        value = null,
-                                        onClick = {
-                                            scope.launch {
-                                                CookieManager.getInstance().removeAllCookies(null)
-                                                withContext(Dispatchers.IO) {
-                                                    Global.clearCookies(context)
-                                                }
-                                                snackbarHostState.showSnackbar(context.getString(R.string.clear_cookies))
-                                            }
+                                    }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.title_fetch_metadata),
+                                    key = stringResource(R.string.preference_key_fetch_metadata),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { on ->
+                                        if (on) ScrapeTags.startWork(appContext)
+                                        Global.reloadPreferencesOnly(appContext)
+                                    }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.check_for_update_on_startup),
+                                    key = stringResource(R.string.preference_key_check_update),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    title = stringResource(R.string.check_for_updates),
+                                    value = stringResource(R.string.app_version_format, versionStr),
+                                    onClick = {
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            snackbarHostState.showSnackbar(appContext.getString(R.string.update_checking))
                                         }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.SystemUpdate,
-                                        title = stringResource(R.string.check_for_updates),
-                                        value = stringResource(R.string.app_version_format, versionStr),
-                                        onClick = {
+                                        AppUpdateManager.checkForUpdates(appContext, silent = false) { msg ->
                                             scope.launch {
                                                 snackbarHostState.currentSnackbarData?.dismiss()
-                                                snackbarHostState.showSnackbar(context.getString(R.string.update_checking))
-                                            }
-                                            AppUpdateManager.checkForUpdates(context, silent = false) { msg ->
-                                                scope.launch {
-                                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                                    snackbarHostState.showSnackbar(msg)
-                                                }
+                                                snackbarHostState.showSnackbar(msg)
                                             }
                                         }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.BugReport,
-                                        title = stringResource(R.string.send_bug_on_github),
-                                        value = null,
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lllll081926i/NClientV4/issues/new"))
-                                                )
-                                            }
-                                        },
-                                        showDivider = false
-                                    )
-                                }
-                            }
-                        }
-
-                        // Level-2: Appearance & Theme (clean single-line rows!)
-                        SettingsSection.APPEARANCE -> {
-                            item {
-                                val themeLabel = when (themeMode) {
-                                    AppThemeMode.SYSTEM -> stringResource(R.string.system_default)
-                                    AppThemeMode.LIGHT -> context.resources.getStringArray(R.array.theme).getOrElse(1) { "Light" }
-                                    AppThemeMode.DARK -> context.resources.getStringArray(R.array.theme).getOrElse(2) { "Dark" }
-                                    AppThemeMode.BLACK -> stringResource(R.string.theme_black)
-                                }
-                                val currentLocaleTag = remember(prefVersion) {
-                                    AppCompatDelegate.getApplicationLocales().toLanguageTags().ifBlank {
-                                        context.getString(R.string.system_default)
                                     }
-                                }
-
-                                SettingsCardContainer {
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.DarkMode,
-                                        title = stringResource(R.string.change_theme),
-                                        value = themeLabel,
-                                        onClick = { showThemeSheet = true }
-                                    )
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        ListItem(
-                                            leadingContent = { Icon(Icons.Rounded.ColorLens, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                            headlineContent = { Text(stringResource(R.string.dynamic_color), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            trailingContent = {
-                                                Switch(
-                                                    checked = dynamicColor,
-                                                    onCheckedChange = {
-                                                        dynamicColor = it
-                                                        ThemeStateHolder.setDynamicColor(context, it)
-                                                    }
-                                                )
-                                            },
-                                            modifier = Modifier.clickable {
-                                                val next = !dynamicColor
-                                                dynamicColor = next
-                                                ThemeStateHolder.setDynamicColor(context, next)
-                                            }
-                                        )
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                                    }
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Language,
-                                        title = stringResource(R.string.change_language),
-                                        value = currentLocaleTag,
-                                        onClick = { showLanguageSheet = true }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Palette,
-                                        title = stringResource(R.string.change_title_type),
-                                        value = context.resources.getStringArray(R.array.title_type_array)
-                                            .getOrElse(Global.getTitleType().ordinal) { "" },
-                                        onClick = { showTitleTypeSheet = true }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Palette,
-                                        title = stringResource(R.string.manage_statuses),
-                                        value = null,
-                                        onClick = onOpenStatuses
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.show_gallery_titles),
-                                        key = stringResource(R.string.preference_key_show_titles),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.remove_ignored_galleries),
-                                        key = stringResource(R.string.preference_key_remove_ignored),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ },
-                                        showDivider = false
-                                    )
-                                }
-                            }
-                        }
-
-                        // Level-2: Reader & Browsing
-                        SettingsSection.READER -> {
-                            item {
-                                SettingsCardContainer {
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.enable_right_to_left),
-                                        key = stringResource(R.string.preference_key_use_rtl),
-                                        defaultVal = false,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.volume_change_setting),
-                                        key = stringResource(R.string.preference_key_override_volume),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.disable_lock_title),
-                                        key = stringResource(R.string.preference_key_disable_lock),
-                                        defaultVal = false,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.title_change_page_buttons),
-                                        key = stringResource(R.string.preference_key_change_page_buttons),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.exact_title_match_title),
-                                        key = stringResource(R.string.preference_key_exact_title_match),
-                                        defaultVal = false,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.keep_history),
-                                        key = stringResource(R.string.preference_key_keep_history),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSliderRow(
-                                        title = stringResource(R.string.history_size),
-                                        key = stringResource(R.string.preference_key_max_history_size),
-                                        defaultVal = 25,
-                                        range = 5f..100f,
-                                        steps = 18,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.use_account_tag),
-                                        key = stringResource(R.string.preference_key_use_account_tag),
-                                        defaultVal = false,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSliderRow(
-                                        title = stringResource(R.string.default_zoom),
-                                        key = stringResource(R.string.preference_key_default_zoom),
-                                        defaultVal = 100,
-                                        range = 100f..300f,
-                                        steps = 19,
-                                        formatValue = { "$it%" },
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ }
-                                    )
-                                    PrefSliderRow(
-                                        title = stringResource(R.string.title_offscreen_limit),
-                                        key = stringResource(R.string.preference_key_offscreen_limit),
-                                        defaultVal = 5,
-                                        range = 1f..8f,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { Global.reloadPreferencesOnly(context); prefVersion++ },
-                                        showDivider = false
-                                    )
-                                }
-                            }
-                        }
-
-                        // Level-2: Downloads, Custom Paths & Data Usage
-                        SettingsSection.STORAGE -> {
-                            item {
-                                val usageChoices = listOf(
-                                    stringResource(R.string.data_usage_no),
-                                    stringResource(R.string.data_usage_thumb),
-                                    stringResource(R.string.data_usage_full)
                                 )
-                                val dlPathVal = remember(prefVersion) {
-                                    Global.getCustomDownloadPath(context).ifBlank {
-                                        context.getString(R.string.default_location)
-                                    }
-                                }
-                                val exportPathVal = remember(prefVersion) {
-                                    Global.getCustomExportPath(context).ifBlank {
-                                        Global.getCustomExportTreeUri(context)?.lastPathSegment
-                                            ?: context.getString(R.string.default_location)
-                                    }
-                                }
-                                val mobileVal = prefs.getInt(stringResource(R.string.key_mobile_usage), 2).coerceIn(0, 2)
-                                val wifiVal = prefs.getInt(stringResource(R.string.key_wifi_usage), 2).coerceIn(0, 2)
-
-                                SettingsCardContainer {
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Download,
-                                        title = stringResource(R.string.custom_download_location),
-                                        value = dlPathVal,
-                                        onClick = { downloadDirLauncher.launch(null) }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Folder,
-                                        title = stringResource(R.string.custom_download_manual_path),
-                                        value = null,
-                                        onClick = { customPathMode = "download" }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Upload,
-                                        title = stringResource(R.string.custom_export_location),
-                                        value = exportPathVal,
-                                        onClick = { exportDirLauncher.launch(null) }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Folder,
-                                        title = stringResource(R.string.custom_export_manual_path),
-                                        value = null,
-                                        onClick = { customPathMode = "export" }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Language,
-                                        title = stringResource(R.string.mobile_data_usage_setting),
-                                        value = usageChoices[mobileVal],
-                                        onClick = { showMobileUsageSheet = true }
-                                    )
-                                    SingleRowValueItem(
-                                        icon = Icons.Rounded.Language,
-                                        title = stringResource(R.string.wifi_data_usage_setting),
-                                        value = usageChoices[wifiVal],
-                                        onClick = { showWifiUsageSheet = true },
-                                        showDivider = false
-                                    )
-                                }
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.BugReport,
+                                    title = stringResource(R.string.send_bug_on_github),
+                                    value = null,
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lllll081926i/NClientV4/issues/new"))
+                                            )
+                                        }
+                                    },
+                                    showDivider = false
+                                )
                             }
                         }
+                    }
 
-                        // Level-2: Privacy & Security
-                        SettingsSection.PRIVACY -> {
-                            item {
-                                val canAuth = remember {
-                                    BiometricManager.from(context).canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL)
+                    // Level-2: Appearance & Theme (fixed R.array.theme 0-based indexing!)
+                    SettingsSection.APPEARANCE -> {
+                        item(key = "sec_appearance") {
+                            val themeNames = stringArrayResource(R.array.theme)
+                            val themeLabel = when (themeMode) {
+                                AppThemeMode.SYSTEM -> stringResource(R.string.system_default)
+                                AppThemeMode.LIGHT -> themeNames.getOrElse(0) { "Light" }
+                                AppThemeMode.DARK -> themeNames.getOrElse(1) { "Dark" }
+                                AppThemeMode.BLACK -> stringResource(R.string.theme_black)
+                            }
+                            val currentLocaleTag = remember(prefVersion) {
+                                AppCompatDelegate.getApplicationLocales().toLanguageTags().ifBlank {
+                                    appContext.getString(R.string.system_default)
                                 }
-                                val credKey = stringResource(R.string.preference_key_has_credentials)
-                                var hasCred by remember(prefVersion) { mutableStateOf(prefs.getBoolean(credKey, false)) }
+                            }
 
-                                SettingsCardContainer {
+                            SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.DarkMode,
+                                    title = stringResource(R.string.change_theme),
+                                    value = themeLabel,
+                                    onClick = { showThemeSheet = true }
+                                )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                     ListItem(
-                                        leadingContent = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                        headlineContent = { Text(stringResource(R.string.use_device_credentials), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        leadingContent = { Icon(Icons.Rounded.ColorLens, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                        headlineContent = { Text(stringResource(R.string.dynamic_color), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         trailingContent = {
                                             Switch(
-                                                enabled = canAuth == BiometricManager.BIOMETRIC_SUCCESS,
-                                                checked = hasCred,
-                                                onCheckedChange = { next ->
-                                                    hasCred = next
-                                                    prefs.edit().putBoolean(credKey, next).apply()
-                                                    prefVersion++
+                                                checked = dynamicColor,
+                                                onCheckedChange = {
+                                                    dynamicColor = it
+                                                    ThemeStateHolder.setDynamicColor(appContext, it)
                                                 }
                                             )
+                                        },
+                                        modifier = Modifier.clickable {
+                                            val next = !dynamicColor
+                                            dynamicColor = next
+                                            ThemeStateHolder.setDynamicColor(appContext, next)
                                         }
                                     )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.title_hide_multitasking),
-                                        key = stringResource(R.string.preference_key_hide_multitasking),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { enabled ->
-                                            Global.reloadPreferencesOnly(context)
-                                            com.maxwai.nclientv3.settings.PrivacyLockManager.setHideMultitask(enabled)
-                                            val act = context as? android.app.Activity
-                                            if (act != null) {
-                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                                    act.setRecentsScreenshotEnabled(!enabled)
-                                                    act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                                } else {
-                                                    if (enabled) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                                    else act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                                                }
+                                }
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Language,
+                                    title = stringResource(R.string.change_language),
+                                    value = currentLocaleTag,
+                                    onClick = { showLanguageSheet = true }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Title,
+                                    title = stringResource(R.string.change_title_type),
+                                    value = stringArrayResource(R.array.title_type_array)
+                                        .getOrElse(Global.getTitleType().ordinal) { "" },
+                                    onClick = { showTitleTypeSheet = true }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.show_gallery_titles),
+                                    key = stringResource(R.string.preference_key_show_titles),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.remove_ignored_galleries),
+                                    key = stringResource(R.string.preference_key_remove_ignored),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) },
+                                    showDivider = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Level-2: Reader & Browsing (removed dead default_zoom slider, capped offscreen_limit 1..4 for RAM savings)
+                    SettingsSection.READER -> {
+                        item(key = "sec_reader") {
+                            SettingsCardContainer {
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.enable_right_to_left),
+                                    key = stringResource(R.string.preference_key_use_rtl),
+                                    defaultVal = false,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.volume_change_setting),
+                                    key = stringResource(R.string.preference_key_override_volume),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.disable_lock_title),
+                                    key = stringResource(R.string.preference_key_disable_lock),
+                                    defaultVal = false,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.title_change_page_buttons),
+                                    key = stringResource(R.string.preference_key_change_page_buttons),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.exact_title_match_title),
+                                    key = stringResource(R.string.preference_key_exact_title_match),
+                                    defaultVal = false,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.use_account_tag),
+                                    key = stringResource(R.string.preference_key_use_account_tag),
+                                    defaultVal = false,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.keep_history),
+                                    key = stringResource(R.string.preference_key_keep_history),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSliderRow(
+                                    title = stringResource(R.string.history_size),
+                                    key = stringResource(R.string.preference_key_max_history_size),
+                                    defaultVal = 25,
+                                    range = 5f..100f,
+                                    steps = 18,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) }
+                                )
+                                PrefSliderRow(
+                                    title = stringResource(R.string.title_offscreen_limit),
+                                    key = stringResource(R.string.preference_key_offscreen_limit),
+                                    defaultVal = 2,
+                                    range = 1f..4f,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { Global.reloadPreferencesOnly(appContext) },
+                                    showDivider = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Level-2: Downloads, Paths (consolidated 4 rows -> 2 rows!) & Data Usage
+                    SettingsSection.STORAGE -> {
+                        item(key = "sec_storage") {
+                            val usageChoices = listOf(
+                                stringResource(R.string.data_usage_no),
+                                stringResource(R.string.data_usage_thumb),
+                                stringResource(R.string.data_usage_full)
+                            )
+                            val dlPathVal = remember(prefVersion) {
+                                Global.getCustomDownloadPath(appContext).ifBlank {
+                                    appContext.getString(R.string.default_location)
+                                }
+                            }
+                            val exportPathVal = remember(prefVersion) {
+                                Global.getCustomExportPath(appContext).ifBlank {
+                                    Global.getCustomExportTreeUri(appContext)?.lastPathSegment
+                                        ?: appContext.getString(R.string.default_location)
+                                }
+                            }
+                            val mobileVal = prefs.getInt(stringResource(R.string.key_mobile_usage), 2).coerceIn(0, 2)
+                            val wifiVal = prefs.getInt(stringResource(R.string.key_wifi_usage), 2).coerceIn(0, 2)
+
+                            SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Download,
+                                    title = stringResource(R.string.custom_download_location),
+                                    value = dlPathVal,
+                                    onClick = { pathActionTarget = "download" }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Upload,
+                                    title = stringResource(R.string.custom_export_location),
+                                    value = exportPathVal,
+                                    onClick = { pathActionTarget = "export" }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.SignalCellularAlt,
+                                    title = stringResource(R.string.mobile_data_usage_setting),
+                                    value = usageChoices[mobileVal],
+                                    onClick = { showMobileUsageSheet = true }
+                                )
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Wifi,
+                                    title = stringResource(R.string.wifi_data_usage_setting),
+                                    value = usageChoices[wifiVal],
+                                    onClick = { showWifiUsageSheet = true },
+                                    showDivider = false
+                                )
+                            }
+                        }
+                    }
+
+                    // Level-2: Privacy & Security (purely privacy/security items only!)
+                    SettingsSection.PRIVACY -> {
+                        item(key = "sec_privacy") {
+                            val canAuth = remember {
+                                BiometricManager.from(appContext).canAuthenticate(BIOMETRIC_WEAK or DEVICE_CREDENTIAL)
+                            }
+                            val credKey = stringResource(R.string.preference_key_has_credentials)
+                            var hasCred by remember(prefVersion) { mutableStateOf(prefs.getBoolean(credKey, false)) }
+
+                            SettingsCardContainer {
+                                ListItem(
+                                    leadingContent = { Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    headlineContent = { Text(stringResource(R.string.use_device_credentials), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    trailingContent = {
+                                        Switch(
+                                            enabled = canAuth == BiometricManager.BIOMETRIC_SUCCESS,
+                                            checked = hasCred,
+                                            onCheckedChange = { next ->
+                                                hasCred = next
+                                                prefs.edit().putBoolean(credKey, next).apply()
                                             }
-                                            prefVersion++
+                                        )
+                                    }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.title_hide_multitasking),
+                                    key = stringResource(R.string.preference_key_hide_multitasking),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { enabled ->
+                                        Global.reloadPreferencesOnly(appContext)
+                                        PrivacyLockManager.setHideMultitask(enabled)
+                                        val act = context as? android.app.Activity
+                                        if (act != null) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                act.setRecentsScreenshotEnabled(!enabled)
+                                                act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                            } else {
+                                                if (enabled) act.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                                else act.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                                            }
                                         }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.disguise_app_in_drawer),
-                                        key = stringResource(R.string.preference_key_fake_icon),
-                                        defaultVal = false,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { enabled ->
-                                            val pm = context.packageManager
-                                            val real = ComponentName(context, LauncherReal::class.java)
-                                            val calc = ComponentName(context, LauncherCalculator::class.java)
+                                    }
+                                )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.disguise_app_in_drawer),
+                                    key = stringResource(R.string.preference_key_fake_icon),
+                                    defaultVal = false,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { enabled ->
+                                        runCatching {
+                                            val pm = appContext.packageManager
+                                            val real = ComponentName(appContext, LauncherReal::class.java)
+                                            val calc = ComponentName(appContext, LauncherCalculator::class.java)
                                             pm.setComponentEnabledSetting(
                                                 real,
                                                 if (enabled) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
@@ -740,45 +737,19 @@ fun SettingsScreen(
                                                 if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                                                 PackageManager.DONT_KILL_APP
                                             )
-                                            com.maxwai.nclientv3.settings.PrivacyLockManager.setDisguisedAsCalculator(enabled)
-                                            prefVersion++
+                                            PrivacyLockManager.setDisguisedAsCalculator(enabled)
                                         }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.title_fetch_metadata),
-                                        key = stringResource(R.string.preference_key_fetch_metadata),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { on ->
-                                            if (on) ScrapeTags.startWork(context)
-                                            Global.reloadPreferencesOnly(context)
-                                            prefVersion++
-                                        }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.check_for_update_on_startup),
-                                        key = stringResource(R.string.preference_key_check_update),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { prefVersion++ }
-                                    )
-                                    PrefSwitchRow(
-                                        title = stringResource(R.string.check_beta_releases),
-                                        key = stringResource(R.string.preference_key_enable_beta),
-                                        defaultVal = true,
-                                        refreshVersion = prefVersion,
-                                        onChanged = { on -> Global.setEnableBeta(on); prefVersion++ },
-                                        showDivider = false
-                                    )
-                                }
+                                    },
+                                    showDivider = false
+                                )
                             }
                         }
                     }
                 }
+            }
         }
 
         if (isTabletDualPane) {
-            // 平板横/竖大屏双栏设置：左侧主导航与数据操作，右侧即时切换对应子分类详情
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -839,19 +810,20 @@ fun SettingsScreen(
     }
 
     if (showThemeSheet) {
+        val themeNames = stringArrayResource(R.array.theme)
         Md3ChoiceBottomSheet(
             title = stringResource(R.string.change_theme),
             headerIcon = Icons.Rounded.DarkMode,
             selectedValue = themeMode,
             options = listOf(
                 Md3SheetChoice(AppThemeMode.SYSTEM, stringResource(R.string.system_default)),
-                Md3SheetChoice(AppThemeMode.LIGHT, context.resources.getStringArray(R.array.theme).getOrElse(1) { "Light" }),
-                Md3SheetChoice(AppThemeMode.DARK, context.resources.getStringArray(R.array.theme).getOrElse(2) { "Dark" }),
+                Md3SheetChoice(AppThemeMode.LIGHT, themeNames.getOrElse(0) { "Light" }),
+                Md3SheetChoice(AppThemeMode.DARK, themeNames.getOrElse(1) { "Dark" }),
                 Md3SheetChoice(AppThemeMode.BLACK, stringResource(R.string.theme_black))
             ),
             onSelect = { mode ->
                 themeMode = mode
-                ThemeStateHolder.setThemeMode(context, mode)
+                ThemeStateHolder.setThemeMode(appContext, mode)
                 showThemeSheet = false
             },
             onDismiss = { showThemeSheet = false }
@@ -859,7 +831,7 @@ fun SettingsScreen(
     }
 
     if (showLanguageSheet) {
-        val locales = remember { loadAvailableLocaleTags(context) }
+        val locales = remember { loadAvailableLocaleTags(appContext) }
         val defaultTag = stringResource(R.string.key_default_value)
         val currentTag = remember(prefVersion) {
             AppCompatDelegate.getApplicationLocales().toLanguageTags().ifBlank { defaultTag }
@@ -877,7 +849,7 @@ fun SettingsScreen(
             selectedValue = currentTag,
             options = opts,
             onSelect = { tag ->
-                prefs.edit().putString(context.getString(R.string.preference_key_language), tag).apply()
+                prefs.edit().putString(appContext.getString(R.string.preference_key_language), tag).apply()
                 if (tag == defaultTag) {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
                 } else {
@@ -890,38 +862,20 @@ fun SettingsScreen(
         )
     }
 
-    if (showMirrorSheet) {
-        val mirrors = stringArrayResource(R.array.site_mirrors)
-        val current = prefs.getString(stringResource(R.string.preference_key_site_mirror), Utility.ORIGINAL_URL) ?: Utility.ORIGINAL_URL
-        Md3ChoiceBottomSheet(
-            title = stringResource(R.string.title_site_mirror),
-            headerIcon = Icons.Rounded.Language,
-            selectedValue = current,
-            options = mirrors.map { Md3SheetChoice(it, it) },
-            onSelect = { url ->
-                prefs.edit().putString(context.getString(R.string.preference_key_site_mirror), url).apply()
-                Global.initFromShared(context)
-                showMirrorSheet = false
-                prefVersion++
-            },
-            onDismiss = { showMirrorSheet = false }
-        )
-    }
-
     if (showTitleTypeSheet) {
         val titles = stringArrayResource(R.array.title_type_array)
         val values = stringArrayResource(R.array.title_type_array_data)
         val currentVal = values.getOrElse(Global.getTitleType().ordinal) { "" }
         Md3ChoiceBottomSheet(
             title = stringResource(R.string.change_title_type),
-            headerIcon = Icons.Rounded.Palette,
+            headerIcon = Icons.Rounded.Title,
             selectedValue = currentVal,
             options = titles.mapIndexed { idx, label ->
                 Md3SheetChoice(values.getOrElse(idx) { idx.toString() }, label)
             },
             onSelect = { dataVal ->
-                prefs.edit().putString(context.getString(R.string.preference_key_title_type), dataVal).apply()
-                Global.initFromShared(context)
+                prefs.edit().putString(appContext.getString(R.string.preference_key_title_type), dataVal).apply()
+                Global.reloadPreferencesOnly(appContext)
                 showTitleTypeSheet = false
                 prefVersion++
             },
@@ -944,7 +898,7 @@ fun SettingsScreen(
             options = usageChoices,
             onSelect = { chosen ->
                 prefs.edit().putInt(key, chosen).apply()
-                Global.initFromShared(context)
+                Global.reloadPreferencesOnly(appContext)
                 showMobileUsageSheet = false
                 showWifiUsageSheet = false
                 prefVersion++
@@ -956,9 +910,43 @@ fun SettingsScreen(
         )
     }
 
-    customPathMode?.let { mode ->
+    // Unified 3-in-1 path action sheet (Pick folder / Manual path / Reset default)
+    pathActionTarget?.let { mode ->
         val isDl = mode == "download"
-        val current = if (isDl) Global.getCustomDownloadPath(context) else Global.getCustomExportPath(context)
+        Md3ChoiceBottomSheet(
+            title = stringResource(if (isDl) R.string.custom_download_location else R.string.custom_export_location),
+            headerIcon = Icons.Rounded.Folder,
+            selectedValue = "",
+            options = listOf(
+                Md3SheetChoice("pick", stringResource(R.string.select_folder)),
+                Md3SheetChoice("manual", stringResource(R.string.insert_path)),
+                Md3SheetChoice("reset", stringResource(R.string.default_location))
+            ),
+            onSelect = { action ->
+                pathActionTarget = null
+                when (action) {
+                    "pick" -> if (isDl) downloadDirLauncher.launch(null) else exportDirLauncher.launch(null)
+                    "manual" -> manualPathTarget = mode
+                    "reset" -> scope.launch {
+                        withContext(Dispatchers.IO) {
+                            if (isDl) {
+                                Global.setCustomDownloadPath(appContext, "")
+                            } else {
+                                Global.setCustomExportPath(appContext, "")
+                                Global.setCustomExportTreeUri(appContext, null)
+                            }
+                        }
+                        prefVersion++
+                    }
+                }
+            },
+            onDismiss = { pathActionTarget = null }
+        )
+    }
+
+    manualPathTarget?.let { mode ->
+        val isDl = mode == "download"
+        val current = if (isDl) Global.getCustomDownloadPath(appContext) else Global.getCustomExportPath(appContext)
         Md3InputDialog(
             title = stringResource(if (isDl) R.string.custom_download_location else R.string.custom_export_location),
             initialValue = current,
@@ -966,26 +954,33 @@ fun SettingsScreen(
             icon = Icons.Rounded.Folder,
             onConfirm = { input ->
                 val trimmed = input.trim()
-                if (trimmed.isEmpty()) {
-                    if (isDl) Global.setCustomDownloadPath(context, "")
-                    else {
-                        Global.setCustomExportPath(context, "")
-                        Global.setCustomExportTreeUri(context, null)
+                manualPathTarget = null
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        if (trimmed.isEmpty()) {
+                            if (isDl) Global.setCustomDownloadPath(appContext, "")
+                            else {
+                                Global.setCustomExportPath(appContext, "")
+                                Global.setCustomExportTreeUri(appContext, null)
+                            }
+                            true
+                        } else {
+                            val dir = File(trimmed)
+                            if (dir.exists() || dir.mkdirs()) {
+                                if (isDl) Global.setCustomDownloadPath(appContext, trimmed)
+                                else Global.setCustomExportPath(appContext, trimmed)
+                                true
+                            } else false
+                        }
                     }
-                    prefVersion++
-                } else {
-                    val dir = File(trimmed)
-                    if (dir.exists() || dir.mkdirs()) {
-                        if (isDl) Global.setCustomDownloadPath(context, trimmed)
-                        else Global.setCustomExportPath(context, trimmed)
+                    if (ok) {
                         prefVersion++
                     } else {
-                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.failed)) }
+                        snackbarHostState.showSnackbar(appContext.getString(R.string.failed))
                     }
                 }
-                customPathMode = null
             },
-            onDismiss = { customPathMode = null }
+            onDismiss = { manualPathTarget = null }
         )
     }
 }
@@ -1014,9 +1009,9 @@ private fun SingleRowNavigationItem(
     showDivider: Boolean = true
 ) {
     ListItem(
-        colors = androidx.compose.material3.ListItemDefaults.colors(
+        colors = ListItemDefaults.colors(
             containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-            else androidx.compose.ui.graphics.Color.Transparent
+            else Color.Transparent
         ),
         leadingContent = {
             Icon(
@@ -1066,6 +1061,7 @@ private fun SingleRowValueItem(
     icon: ImageVector,
     title: String,
     value: String?,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     showDivider: Boolean = true
 ) {
@@ -1082,7 +1078,7 @@ private fun SingleRowValueItem(
                 modifier = Modifier.widthIn(max = 140.dp)
             )
         }) else null,
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier.clickable(enabled = enabled, onClick = onClick)
     )
     if (showDivider) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
@@ -1099,7 +1095,7 @@ private fun PrefSwitchRow(
     showDivider: Boolean = true
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
+    val prefs = remember(context) { context.applicationContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
     var checked by remember(key, refreshVersion) { mutableStateOf(prefs.getBoolean(key, defaultVal)) }
     ListItem(
         headlineContent = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1138,7 +1134,7 @@ private fun PrefSliderRow(
     showDivider: Boolean = true
 ) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
+    val prefs = remember(context) { context.applicationContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
     var sliderVal by remember(key, refreshVersion) {
         mutableFloatStateOf(prefs.getInt(key, defaultVal).toFloat().coerceIn(range.start, range.endInclusive))
     }

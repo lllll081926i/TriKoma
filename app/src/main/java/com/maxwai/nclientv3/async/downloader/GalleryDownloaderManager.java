@@ -8,19 +8,20 @@ import android.os.SystemClock;
 
 import androidx.core.app.NotificationCompat;
 
-import com.maxwai.nclientv3.GalleryActivity;
+import com.maxwai.nclientv3.MainActivity;
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.NotificationSettings;
 
-import java.util.ConcurrentModificationException;
+import java.io.File;
 import java.util.Locale;
 
 public class GalleryDownloaderManager {
     private final int notificationId = NotificationSettings.getNotificationId();
     private final GalleryDownloaderV2 downloaderV2;
     private final Context context;
+    private final Object notifyLock = new Object();
     private NotificationCompat.Builder notification;
     private Gallery gallery;
     private long lastNotifyMs;
@@ -28,27 +29,36 @@ public class GalleryDownloaderManager {
     private final DownloadObserver observer = new DownloadObserver() {
         @Override
         public void triggerStartDownload(GalleryDownloaderV2 downloader) {
-            gallery = downloader.getGallery();
-            prepareNotification();
-            lastNotifyMs = SystemClock.elapsedRealtime();
-            notificationUpdate();
+            synchronized (notifyLock) {
+                gallery = downloader.getGallery();
+                prepareNotificationLocked();
+                lastNotifyMs = SystemClock.elapsedRealtime();
+                notificationUpdateLocked();
+            }
         }
 
         @Override
         public void triggerUpdateProgress(GalleryDownloaderV2 downloader, int reach, int total) {
-            setPercentage(reach, total);
-            long now = SystemClock.elapsedRealtime();
-            if (reach >= total || now - lastNotifyMs >= 350L) {
-                lastNotifyMs = now;
-                notificationUpdate();
+            synchronized (notifyLock) {
+                if (notification == null) return;
+                notification.setProgress(total, reach, false);
+                long now = SystemClock.elapsedRealtime();
+                if (reach >= total || now - lastNotifyMs >= 350L) {
+                    lastNotifyMs = now;
+                    notificationUpdateLocked();
+                }
             }
         }
 
         @Override
         public void triggerEndDownload(GalleryDownloaderV2 downloader) {
-            endNotification();
-            addClickListener();
-            notificationUpdate();
+            synchronized (notifyLock) {
+                if (notification != null) {
+                    endNotificationLocked();
+                    addClickListenerLocked();
+                    notificationUpdateLocked();
+                }
+            }
             DownloadQueue.remove(downloader, false);
         }
 
@@ -59,7 +69,9 @@ public class GalleryDownloaderManager {
 
         @Override
         public void triggerPauseDownload(GalleryDownloaderV2 downloader) {
-            notificationUpdate();
+            synchronized (notifyLock) {
+                notificationUpdateLocked();
+            }
         }
     };
 
@@ -80,15 +92,19 @@ public class GalleryDownloaderManager {
         NotificationSettings.cancel(notificationId);
     }
 
-    private void addClickListener() {
-        Intent notifyIntent = new Intent(context, GalleryActivity.class);
-        notifyIntent.putExtra(context.getPackageName() + ".GALLERY", downloaderV2.localGallery());
+    private void addClickListenerLocked() {
+        // Route directly into single-Activity MainActivity Navigation 3 shell (zero TransactionTooLargeException)
+        Intent notifyIntent = new Intent(context, MainActivity.class);
+        notifyIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         notifyIntent.putExtra(context.getPackageName() + ".ISLOCAL", true);
-        // Create the PendingIntent
-
+        notifyIntent.putExtra(context.getPackageName() + ".GALLERY_ID", downloaderV2.getId());
+        File dir = downloaderV2.getFolder();
+        if (dir != null) {
+            notifyIntent.putExtra(context.getPackageName() + ".LOCAL_FOLDER_PATH", dir.getAbsolutePath());
+        }
         PendingIntent notifyPendingIntent = PendingIntent.getActivity(
             context,
-            0,
+            notificationId,
             notifyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -99,42 +115,34 @@ public class GalleryDownloaderManager {
         return downloaderV2;
     }
 
-    private void endNotification() {
-        //notification=new NotificationCompat.Builder(context.getApplicationContext(), Global.CHANNEL_ID1);
-        //notification.setOnlyAlertOnce(true).setSmallIcon(R.drawable.ic_check).setAutoCancel(true);
-        hidePercentage();
+    private void endNotificationLocked() {
+        notification.setProgress(0, 0, false);
+        String title = gallery != null ? gallery.getTitle() : downloaderV2.getTitle();
         if (downloaderV2.getStatus() != GalleryDownloaderV2.Status.CANCELED) {
             notification.setSmallIcon(R.drawable.ic_check);
-            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.completed_format), gallery.getTitle()));
+            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.completed_format), title));
         } else {
             notification.setSmallIcon(R.drawable.ic_close);
-            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.cancelled_format), gallery.getTitle()));
+            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.cancelled_format), title));
         }
     }
 
-    private void hidePercentage() {
-        setPercentage(0, 0);
-    }
-
-    private void setPercentage(int reach, int total) {
-        notification.setProgress(total, reach, false);
-    }
-
-    private void prepareNotification() {
-        notification = new NotificationCompat.Builder(context.getApplicationContext(), Global.CHANNEL_ID1);
-        notification.setOnlyAlertOnce(true)
-
-            .setContentTitle(String.format(Locale.US, context.getString(R.string.downloading_format), gallery.getTitle()))
-            .setProgress(gallery.getPageCount(), 0, false)
+    private void prepareNotificationLocked() {
+        String title = gallery != null ? gallery.getTitle() : downloaderV2.getTitle();
+        int total = gallery != null ? Math.max(1, gallery.getPageCount()) : 1;
+        notification = new NotificationCompat.Builder(context.getApplicationContext(), Global.CHANNEL_ID1)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentTitle(String.format(Locale.US, context.getString(R.string.downloading_format), title))
+            .setProgress(total, 0, false)
             .setSmallIcon(R.drawable.ic_file);
-        setPercentage(0, 1);
     }
 
-
-    private synchronized void notificationUpdate() {
+    private void notificationUpdateLocked() {
+        if (notification == null) return;
         try {
             NotificationSettings.notify(context, notificationId, notification.build());
-        } catch (NullPointerException | ConcurrentModificationException ignore) {
+        } catch (RuntimeException ignore) {
         }
     }
 

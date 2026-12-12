@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -110,7 +111,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.maxwai.nclientv3.ui.components.isScrollingUp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.api.enums.Language
 import com.maxwai.nclientv3.api.enums.TagType
@@ -180,11 +181,11 @@ fun DownloadsScreen(
     val folderSizes = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
     val folderLastModified = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
     val resumePages = remember { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
-    val activeDownloaders = remember { mutableStateListOf<GalleryDownloaderV2>() }
+    val downloadTasks by com.maxwai.nclientv3.async.downloader.DownloadQueueState.tasks.collectAsStateWithLifecycle()
+    val queueCompletionVersion by com.maxwai.nclientv3.async.downloader.DownloadQueueState.completionVersion.collectAsStateWithLifecycle()
     var isScanning by remember { mutableStateOf(false) }
     var sortType by remember { mutableStateOf(Global.getLocalSortType()) }
     var randomSeed by remember { mutableIntStateOf(0) }
-    var downloadTick by remember { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
     // 每次返回下载页时同步设置里的新下载路径
@@ -232,36 +233,8 @@ fun DownloadsScreen(
         }
     }
 
-    // Observe DownloadQueue updates live (线程安全 AtomicLong 节流)
-    DisposableEffect(Unit) {
-        val lastUiPush = java.util.concurrent.atomic.AtomicLong(0L)
-        val observer = object : DownloadObserver {
-            private fun postTick(force: Boolean) {
-                val now = android.os.SystemClock.uptimeMillis()
-                val prev = lastUiPush.get()
-                if (!force && now - prev < 160L) return
-                if (force || lastUiPush.compareAndSet(prev, now)) {
-                    if (force) lastUiPush.set(now)
-                    scope.launch(Dispatchers.Main) { downloadTick++ }
-                }
-            }
-            override fun triggerStartDownload(downloader: GalleryDownloaderV2) = postTick(true)
-            override fun triggerUpdateProgress(downloader: GalleryDownloaderV2, reach: Int, total: Int) =
-                postTick(reach >= total)
-            override fun triggerEndDownload(downloader: GalleryDownloaderV2) {
-                scope.launch(Dispatchers.Main) { reloadNonce++ }
-            }
-            override fun triggerCancelDownload(downloader: GalleryDownloaderV2) {
-                scope.launch(Dispatchers.Main) { reloadNonce++ }
-            }
-            override fun triggerPauseDownload(downloader: GalleryDownloaderV2) = postTick(true)
-        }
-        DownloadQueue.addObserver(observer)
-        onDispose { DownloadQueue.removeObserver(observer) }
-    }
-
-    // 单遍扫描目录 + 批量查询 SQLite（消除双重 listFiles() 与 2N 次 SQLite 查询！）
-    LaunchedEffect(currentFolder, reloadNonce) {
+    // 单遍扫描目录 + 批量查询 SQLite（自动响应下载完成/取消 StateFlow，彻底告别 160ms Observer 轮询重建！）
+    LaunchedEffect(currentFolder, reloadNonce, queueCompletionVersion) {
         isScanning = true
         val scanResult = withContext(Dispatchers.IO) {
             Global.initStorage(context)
@@ -307,52 +280,63 @@ fun DownloadsScreen(
         folderLastModified.putAll(modifieds)
         resumePages.clear()
         resumePages.putAll(resumes)
-        activeDownloaders.clear()
-        activeDownloaders.addAll(DownloadQueue.getDownloaders().toList())
         isScanning = false
     }
 
-    // Refresh downloaders list whenever downloadTick bumps
-    LaunchedEffect(downloadTick) {
-        activeDownloaders.clear()
-        activeDownloaders.addAll(DownloadQueue.getDownloaders().toList())
-    }
-
-    val sortedFilteredGalleries by remember(localGalleries.size, searchQuery, sortType, randomSeed, reloadNonce) {
-        derivedStateOf {
+    // Offload search filtering + sorting to Dispatchers.Default with 180ms debounce so typing/scrolling never stalls UI
+    var sortedFilteredGalleries by remember { mutableStateOf<List<LocalGallery>>(emptyList()) }
+    LaunchedEffect(localGalleries.size, searchQuery, sortType, randomSeed, reloadNonce) {
+        if (searchQuery.isNotBlank()) {
+            kotlinx.coroutines.delay(180)
+        }
+        val snapshot = localGalleries.toList()
+        val sizesCopy = folderSizes.toMap()
+        val modifiedCopy = folderLastModified.toMap()
+        val resumeCopy = resumePages.toMap()
+        sortedFilteredGalleries = withContext(Dispatchers.Default) {
             val q = searchQuery.trim().lowercase(Locale.US)
-            val filtered = if (q.isEmpty()) localGalleries.toList() else {
-                localGalleries.filter { it.title.lowercase(Locale.US).contains(q) }
+            val filtered = if (q.isEmpty()) snapshot else {
+                snapshot.filter { it.title.lowercase(Locale.US).contains(q) }
+            }
+            if (sortType.type == LocalSortType.Type.ARTIST || sortType.type == LocalSortType.Type.GROUP) {
+                val tagType = if (sortType.type == LocalSortType.Type.ARTIST) TagType.ARTIST else TagType.GROUP
+                val keyed = filtered.map { lg ->
+                    lg to lg.galleryData.tags.retrieveForType(tagType)?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                }
+                val nameCmp = if (sortType.descending) String.CASE_INSENSITIVE_ORDER.reversed() else String.CASE_INSENSITIVE_ORDER
+                return@withContext keyed.sortedWith { a, b ->
+                    val ka = a.second
+                    val kb = b.second
+                    when {
+                        ka == null && kb == null -> 0
+                        ka == null -> 1
+                        kb == null -> -1
+                        else -> nameCmp.compare(ka, kb)
+                    }
+                }.map { it.first }
             }
             val comparator: Comparator<LocalGallery> = when (sortType.type) {
-                LocalSortType.Type.DATE -> compareBy { folderLastModified[it.directory.absolutePath] ?: 0L }
+                LocalSortType.Type.DATE -> compareBy { modifiedCopy[it.directory.absolutePath] ?: 0L }
                 LocalSortType.Type.PAGE_COUNT -> compareBy { it.pageCount }
                 LocalSortType.Type.TITLE -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
-                LocalSortType.Type.ARTIST -> compareBy(String.CASE_INSENSITIVE_ORDER) {
-                    it.galleryData?.tags?.retrieveForType(TagType.ARTIST)?.firstOrNull()?.name ?: "\uFFFF"
-                }
-                LocalSortType.Type.GROUP -> compareBy(String.CASE_INSENSITIVE_ORDER) {
-                    it.galleryData?.tags?.retrieveForType(TagType.GROUP)?.firstOrNull()?.name ?: "\uFFFF"
-                }
                 LocalSortType.Type.ID -> compareBy { it.id }
-                LocalSortType.Type.FOLDER_SIZE -> compareBy { folderSizes[it.directory.absolutePath] ?: 0L }
+                LocalSortType.Type.FOLDER_SIZE -> compareBy { sizesCopy[it.directory.absolutePath] ?: 0L }
                 LocalSortType.Type.READING_PROGRESS -> compareBy<LocalGallery> { lg ->
-                    val p = resumePages[lg.id] ?: -1
+                    val p = resumeCopy[lg.id] ?: -1
                     if (p <= 0 || lg.pageCount <= 0) -1f else p.toFloat() / lg.pageCount.toFloat()
-                }.thenBy { resumePages[it.id] ?: -1 }
+                }.thenBy { resumeCopy[it.id] ?: -1 }
                 LocalSortType.Type.RANDOM -> compareBy { (it.directory.hashCode() * 2654435761L) xor randomSeed.toLong() }
+                else -> compareBy { it.id }
             }
             val sorted = filtered.sortedWith(comparator)
             if (sortType.descending && sortType.type != LocalSortType.Type.RANDOM) sorted.reversed() else sorted
         }
     }
 
-    val filteredDownloaders by remember(activeDownloaders.size, searchQuery, downloadTick) {
-        derivedStateOf {
-            val q = searchQuery.trim().lowercase(Locale.US)
-            if (q.isEmpty()) activeDownloaders.toList() else {
-                activeDownloaders.filter { it.pathTitle.lowercase(Locale.US).contains(q) }
-            }
+    val filteredDownloaders = remember(downloadTasks, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.US)
+        if (q.isEmpty()) downloadTasks else {
+            downloadTasks.filter { it.title.lowercase(Locale.US).contains(q) }
         }
     }
 
@@ -368,13 +352,12 @@ fun DownloadsScreen(
     }
 
     fun localKey(lg: LocalGallery) = "local:${lg.directory.absolutePath}"
-    fun dlKey(d: GalleryDownloaderV2) = "dl:${d.id}:${d.pathTitle}"
 
-    val selectedLocalGalleries = remember(selectedKeys, localGalleries.size) {
+    val selectedLocalGalleries = remember(selectedKeys, localGalleries.size, reloadNonce) {
         localGalleries.filter { localKey(it) in selectedKeys }
     }
-    val selectedDownloaders = remember(selectedKeys, activeDownloaders.size) {
-        activeDownloaders.filter { dlKey(it) in selectedKeys }
+    val selectedDownloaders = remember(selectedKeys, downloadTasks) {
+        downloadTasks.filter { it.key in selectedKeys }
     }
 
     Scaffold(
@@ -415,7 +398,7 @@ fun DownloadsScreen(
                             IconButton(onClick = {
                                 val all = HashSet<String>()
                                 sortedFilteredGalleries.forEach { all.add(localKey(it)) }
-                                filteredDownloaders.forEach { all.add(dlKey(it)) }
+                                filteredDownloaders.forEach { all.add(it.key) }
                                 selectedKeys = all
                             }) {
                                 Icon(Icons.Rounded.SelectAll, contentDescription = stringResource(R.string.select_all))
@@ -424,21 +407,24 @@ fun DownloadsScreen(
                         if (selectedDownloaders.isNotEmpty()) {
                             WithTooltip(stringResource(R.string.start_selected_downloads)) {
                                 IconButton(onClick = {
-                                    selectedDownloaders.forEach { d ->
-                                        if (d.status == GalleryDownloaderV2.Status.PAUSED) {
+                                    selectedDownloaders.forEach { task ->
+                                        val d = DownloadQueue.findById(task.id)
+                                        if (d != null && d.status == GalleryDownloaderV2.Status.PAUSED) {
                                             d.status = GalleryDownloaderV2.Status.NOT_STARTED
                                         }
                                     }
                                     DownloadGalleryV2.startWork(context)
-                                    downloadTick++
+                                    DownloadQueue.notifyStateChanged()
                                 }) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.start_selected_downloads))
                                 }
                             }
                             WithTooltip(stringResource(R.string.pause_selected_downloads)) {
                                 IconButton(onClick = {
-                                    selectedDownloaders.forEach { d -> d.status = GalleryDownloaderV2.Status.PAUSED }
-                                    downloadTick++
+                                    selectedDownloaders.forEach { task ->
+                                        DownloadQueue.findById(task.id)?.status = GalleryDownloaderV2.Status.PAUSED
+                                    }
+                                    DownloadQueue.notifyStateChanged()
                                 }) {
                                     Icon(Icons.Rounded.Pause, contentDescription = stringResource(R.string.pause_selected_downloads))
                                 }
@@ -620,14 +606,14 @@ fun DownloadsScreen(
                     if (filteredDownloaders.isNotEmpty()) {
                         items(
                             items = filteredDownloaders,
-                            key = { "dl_${it.id}_${it.pathTitle}" },
+                            key = { it.key },
                             contentType = { "active_download" },
                             span = { GridItemSpan(maxLineSpan) }
-                        ) { downloader ->
-                            val key = dlKey(downloader)
+                        ) { task ->
+                            val key = task.key
                             val selected = key in selectedKeys
                             ActiveDownloaderCard(
-                                downloader = downloader,
+                                task = task,
                                 isSelected = selected,
                                 inSelectionMode = inSelectionMode,
                                 onToggleSelect = {
@@ -635,25 +621,25 @@ fun DownloadsScreen(
                                     selectedKeys = if (selected) selectedKeys - key else selectedKeys + key
                                 },
                                 onTogglePlayPause = {
-                                    when (downloader.status) {
+                                    val d = DownloadQueue.findById(task.id) ?: return@ActiveDownloaderCard
+                                    when (d.status) {
                                         GalleryDownloaderV2.Status.PAUSED -> {
-                                            downloader.status = GalleryDownloaderV2.Status.NOT_STARTED
+                                            d.status = GalleryDownloaderV2.Status.NOT_STARTED
                                             DownloadGalleryV2.startWork(context)
                                         }
                                         GalleryDownloaderV2.Status.DOWNLOADING -> {
-                                            downloader.status = GalleryDownloaderV2.Status.PAUSED
+                                            d.status = GalleryDownloaderV2.Status.PAUSED
                                         }
                                         GalleryDownloaderV2.Status.NOT_STARTED -> {
-                                            DownloadQueue.givePriority(downloader)
+                                            DownloadQueue.givePriority(d)
                                         }
                                         else -> {}
                                     }
-                                    downloadTick++
+                                    DownloadQueue.notifyStateChanged()
                                 },
                                 onCancel = {
-                                    activeDownloaders.remove(downloader)
                                     scope.launch(Dispatchers.IO) {
-                                        DownloadQueue.remove(downloader, true)
+                                        DownloadQueue.findById(task.id)?.let { DownloadQueue.remove(it, true) }
                                     }
                                 },
                                 modifier = Modifier.animateItem(
@@ -734,9 +720,17 @@ fun DownloadsScreen(
                 selectedKeys = emptySet()
                 showDeleteDialog = false
                 scope.launch(Dispatchers.IO) {
-                    toDelDl.forEach { DownloadQueue.remove(it, true) }
-                    toDelLocal.forEach { Global.recursiveDelete(it.directory) }
-                    withContext(Dispatchers.Main) { reloadNonce++ }
+                    toDelDl.forEach { task ->
+                        DownloadQueue.findById(task.id)?.let { DownloadQueue.remove(it, true) }
+                    }
+                    toDelLocal.forEach {
+                        Global.indexGalleryFolder(it.id, null)
+                        Global.recursiveDelete(it.directory)
+                    }
+                    withContext(Dispatchers.Main) {
+                        reloadNonce++
+                        snackbarHostState.showSnackbar(context.getString(R.string.delete))
+                    }
                 }
             },
             onDismiss = { showDeleteDialog = false }
@@ -769,7 +763,7 @@ fun DownloadsScreen(
 
 @Composable
 private fun ActiveDownloaderCard(
-    downloader: GalleryDownloaderV2,
+    task: com.maxwai.nclientv3.async.downloader.DownloadTaskUi,
     isSelected: Boolean,
     inSelectionMode: Boolean,
     onToggleSelect: () -> Unit,
@@ -777,8 +771,8 @@ private fun ActiveDownloaderCard(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pct = downloader.percentage
-    val status = downloader.status
+    val pct = task.percentage
+    val status = task.status
     val containerColor by animateColorAsState(
         targetValue = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         label = "dl_card_bg"
@@ -801,8 +795,9 @@ private fun ActiveDownloaderCard(
             horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
         ) {
             GlideAsyncImage(
-                model = downloader.thumbnail,
-                contentDescription = downloader.pathTitle,
+                model = task.thumbnail,
+                contentDescription = task.title,
+                maxSizePx = 192,
                 modifier = Modifier
                     .width(56.dp)
                     .aspectRatio(0.72f)
@@ -813,7 +808,7 @@ private fun ActiveDownloaderCard(
                 verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)
             ) {
                 Text(
-                    text = downloader.pathTitle,
+                    text = task.title,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -1060,7 +1055,7 @@ private fun LocalSortSheet(
                 }
             }
             androidx.compose.foundation.lazy.LazyColumn(
-                modifier = Modifier.height(340.dp),
+                modifier = Modifier.heightIn(max = 340.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(orderedTypes.size, key = { orderedTypes[it].name }) { idx ->

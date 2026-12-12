@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -128,7 +130,6 @@ import com.maxwai.nclientv3.api.enums.Language
 import com.maxwai.nclientv3.api.enums.SortType
 import com.maxwai.nclientv3.api.enums.TagStatus
 import com.maxwai.nclientv3.async.database.Queries
-import com.maxwai.nclientv3.components.classes.History
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.GalleryCard
@@ -216,9 +217,8 @@ fun BrowseScreen(
         val q = searchText.trim()
         if (q.isEmpty()) {
             val hist = withContext(Dispatchers.IO) {
-                val saved = context.getSharedPreferences("History", Context.MODE_PRIVATE)
-                    .getStringSet("history", emptySet()) ?: emptySet()
-                History.setToList(saved).take(6).map { QuickSuggestion.HistoryItem(it.value) }
+                Queries.SearchHistoryTable.getAll(context.applicationContext, 6)
+                    .map { QuickSuggestion.HistoryItem(it) }
             }
             fuzzySuggestions.clear()
             fuzzySuggestions.addAll(hist)
@@ -231,35 +231,23 @@ fun BrowseScreen(
             val results = ArrayList<QuickSuggestion>()
             val lower = q.lowercase(Locale.US)
 
-            val saved = context.getSharedPreferences("History", Context.MODE_PRIVATE)
-                .getStringSet("history", emptySet()) ?: emptySet()
-            History.setToList(saved)
-                .filter { it.value.contains(lower, ignoreCase = true) }
-                .take(3)
-                .forEach { results.add(QuickSuggestion.HistoryItem(it.value)) }
+            Queries.SearchHistoryTable.search(context.applicationContext, lower, 3)
+                .forEach { results.add(QuickSuggestion.HistoryItem(it)) }
 
-            Queries.TagTable.getFilterCursor(lower, null, false, false)?.use { cursor ->
+            Queries.TagTable.getFilterCursor(lower, null, false, false, 8)?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    var count = 0
                     do {
                         val tag = Queries.TagTable.cursorToTag(cursor)
                         if (tag != null) {
                             results.add(QuickSuggestion.TagItem(tag))
-                            count++
                         }
-                    } while (cursor.moveToNext() && count < 8)
+                    } while (cursor.moveToNext())
                 }
             }
             results
         }
         fuzzySuggestions.clear()
         fuzzySuggestions.addAll(matched)
-
-        // Instant live search after 650ms idle typing (skip if pure numeric ID so user finishes typing digits)
-        if (q.length >= 2 && q.removePrefix("#").toIntOrNull() == null && q != state.quickSearchQuery) {
-            delay(430)
-            viewModel.quickSearch(q)
-        }
     }
 
     // 同步状态颜色与屏蔽标签（从详情/标签页返回时自动生效）
@@ -297,12 +285,7 @@ fun BrowseScreen(
         if (trimmed.isNotEmpty() && Global.isKeepHistory()) {
             val appCtx = context.applicationContext
             scope.launch(Dispatchers.IO) {
-                val prefs = appCtx.getSharedPreferences("History", Context.MODE_PRIVATE)
-                val list = History.setToList(prefs.getStringSet("history", emptySet()) ?: emptySet()).toMutableList()
-                val entry = History(trimmed, false)
-                list.remove(entry)
-                list.add(0, entry)
-                prefs.edit().putStringSet("history", History.listToSet(list)).apply()
+                Queries.SearchHistoryTable.add(appCtx, trimmed)
             }
         }
         viewModel.quickSearch(trimmed)
@@ -338,7 +321,7 @@ fun BrowseScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
+    LaunchedEffect(shouldLoadMore, state.galleries.size, state.isLoading, state.isLoadingMore) {
         if (shouldLoadMore) {
             viewModel.loadNextPageIfNeeded()
         }
@@ -356,13 +339,13 @@ fun BrowseScreen(
 
     LaunchedEffect(state.errorMessage, state.galleries.isEmpty()) {
         val err = state.errorMessage
-        if (err != null && !state.isEmptyResult) {
+        if (err != null && !state.isEmptyResult && state.galleries.isNotEmpty()) {
             val res = snackbarHostState.showSnackbar(
                 message = err,
                 actionLabel = context.getString(R.string.retry)
             )
             if (res == SnackbarResult.ActionPerformed) {
-                if (state.galleries.isNotEmpty() && state.currentPage < state.totalPages) {
+                if (state.currentPage < state.totalPages) {
                     viewModel.loadNextPageIfNeeded()
                 } else {
                     viewModel.refresh()
@@ -719,11 +702,10 @@ fun BrowseScreen(
             }
         }
     ) { innerPadding ->
-        val bottomPad by animateDpAsState(
-            targetValue = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md,
-            animationSpec = NClientMotion.snappySpring(),
-            label = "browseBottomPad"
-        )
+        val layoutDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val bottomPad = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md
+        val startPad = innerPadding.calculateStartPadding(layoutDir) + MdSpacing.sm
+        val endPad = innerPadding.calculateEndPadding(layoutDir) + MdSpacing.sm
 
         Box(
             modifier = Modifier
@@ -759,18 +741,14 @@ fun BrowseScreen(
                     launch { contentOffsetY.animateTo(0f, tween(durationMillis = 250, easing = NClientMotion.EmphasizedDecelerate)) }
                 }
 
-                // 预先计算每条作品是否命中屏蔽标签，避免 Lazy 列表滚动时在 Item 组合期间重复扫描字符串
-                val ignoredGalleryIds = remember(state.galleries, state.avoidedTagsQuery) {
-                    if (state.avoidedTagsQuery.isEmpty()) emptySet()
-                    else state.galleries
-                        .filter { it.hasIgnoredTags(state.avoidedTagsQuery) }
-                        .mapTo(HashSet()) { it.id }
-                }
+                // 屏蔽标签命中集合已在 ViewModel 后台 IO 线程增量计算，主线程零开销直接读取
+                val ignoredGalleryIds = state.ignoredGalleryIds
                 val showLangBadge = state.language == Language.ALL
+                val waterfallCoverShape = remember { RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp) }
 
                 val listContentPadding = PaddingValues(
-                    start = MdSpacing.sm,
-                    end = MdSpacing.sm,
+                    start = startPad,
+                    end = endPad,
                     top = MdSpacing.xs,
                     bottom = bottomPad
                 )
@@ -830,13 +808,19 @@ fun BrowseScreen(
                                         showLanguageBadge = showLangBadge,
                                         sharedCoverModifier = Modifier.sharedGalleryCover(
                                             galleryId = item.id,
-                                            clipShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+                                            clipShape = waterfallCoverShape
                                         ),
-                                        onClick = { openGalleryItem(item) }
+                                        onClick = { openGalleryItem(item) },
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = NClientMotion.quickTween(),
+                                            fadeOutSpec = NClientMotion.exitTween(),
+                                            placementSpec = NClientMotion.snappySpring()
+                                        )
                                     )
                                 }
                                 if (state.isLoadingMore) {
                                     item(
+                                        key = "wf_loading_footer",
                                         span = StaggeredGridItemSpan.FullLine,
                                         contentType = "loading_footer"
                                     ) {
@@ -878,11 +862,16 @@ fun BrowseScreen(
                                             galleryId = item.id,
                                             clipShape = MaterialTheme.shapes.medium
                                         ),
-                                        onClick = { openGalleryItem(item) }
+                                        onClick = { openGalleryItem(item) },
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = NClientMotion.quickTween(),
+                                            fadeOutSpec = NClientMotion.exitTween(),
+                                            placementSpec = NClientMotion.snappySpring()
+                                        )
                                     )
                                 }
                                 if (state.isLoadingMore) {
-                                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "loading_footer") {
+                                    item(key = "rich_loading_footer", span = { GridItemSpan(maxLineSpan) }, contentType = "loading_footer") {
                                         Box(
                                             modifier = Modifier.fillMaxWidth().padding(MdSpacing.md),
                                             contentAlignment = Alignment.Center
@@ -909,6 +898,7 @@ fun BrowseScreen(
                                         title = item.title,
                                         thumbnailModel = item.thumbnail,
                                         language = item.language,
+                                        pageCount = item.pageCount,
                                         statusColorInt = state.statusColors[item.id] ?: 0,
                                         hasIgnoredTags = item.id in ignoredGalleryIds,
                                         showLanguageBadge = showLangBadge,
@@ -916,11 +906,16 @@ fun BrowseScreen(
                                             galleryId = item.id,
                                             clipShape = MaterialTheme.shapes.large
                                         ),
-                                        onClick = { openGalleryItem(item) }
+                                        onClick = { openGalleryItem(item) },
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = NClientMotion.quickTween(),
+                                            fadeOutSpec = NClientMotion.exitTween(),
+                                            placementSpec = NClientMotion.snappySpring()
+                                        )
                                     )
                                 }
                                 if (state.isLoadingMore) {
-                                    item(span = { GridItemSpan(maxLineSpan) }, contentType = "loading_footer") {
+                                    item(key = "grid_loading_footer", span = { GridItemSpan(maxLineSpan) }, contentType = "loading_footer") {
                                         Box(
                                             modifier = Modifier.fillMaxWidth().padding(MdSpacing.md),
                                             contentAlignment = Alignment.Center

@@ -8,20 +8,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
-import android.content.res.Resources;
-import android.graphics.Point;
-import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
-import android.util.DisplayMetrics;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
-import androidx.core.content.res.ResourcesCompat;
-import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.maxwai.nclientv3.BuildConfig;
 import com.maxwai.nclientv3.CopyToClipboardActivity;
@@ -32,12 +25,9 @@ import com.maxwai.nclientv3.api.enums.SortType;
 import com.maxwai.nclientv3.api.enums.TitleType;
 import com.maxwai.nclientv3.api.local.LocalSortType;
 import com.maxwai.nclientv3.components.CdnMirrorInterceptor;
-import com.maxwai.nclientv3.components.CustomCookieJar;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
 import com.maxwai.nclientv3.utility.network.NetworkUtil;
-import com.franmontiel.persistentcookiejar.cache.SetCookieCache;
-import com.franmontiel.persistentcookiejar.persistence.SharedPrefsCookiePersistor;
 
 import java.io.File;
 import java.io.IOException;
@@ -64,7 +54,6 @@ public class Global {
     private static final String UPDATEFOLDER_NAME = "Update";
     private static final String ZIPFOLDER_NAME = "ZIP";
     private static final String BACKUPFOLDER_NAME = "Backup";
-    private static final DisplayMetrics lastDisplay = new DisplayMetrics();
     private static final Object CLIENT_LOCK = new Object();
     private static final ConnectionPool SHARED_CONNECTION_POOL = new ConnectionPool(16, 5, TimeUnit.MINUTES);
     private static final ConcurrentHashMap<Integer, File> galleryFolderIndex = new ConcurrentHashMap<>();
@@ -72,7 +61,6 @@ public class Global {
     public static volatile OkHttpClient client = null;
     private static volatile OkHttpClient glideClient = null;
     private static volatile OkHttpClient refreshClient = null;
-    private static volatile CustomCookieJar activeCookieJar = null;
     public static File MAINFOLDER;
     public static File DOWNLOADFOLDER;
     public static File SCREENFOLDER;
@@ -84,14 +72,13 @@ public class Global {
     private static TitleType titleType;
     private static SortType sortType;
     private static LocalSortType localSortType;
-    private static boolean buttonChangePage, hideMultitask, enableBeta, volumeOverride, zoomOneColumn, keepHistory, lockScreen, onlyTag, showTitles, removeAvoidedGalleries, useRtl;
+    private static boolean buttonChangePage, hideMultitask, enableBeta, volumeOverride, keepHistory, lockScreen, onlyTag, showTitles, removeAvoidedGalleries, useRtl;
     private static DataUsageType usageMobile, usageWifi;
     private static String lastVersion, mirror;
-    private static int maxHistory, columnCount, maxId, galleryWidth = -1, galleryHeight = -1;
+    private static int maxHistory, columnCount, maxId;
     private static int colPortStat, colLandStat, colPortHist, colLandHist, colPortMain, colLandMain, colPortDownload, colLandDownload, colLandFavorite, colPortFavorite;
-    private static boolean infiniteScrollMain, infiniteScrollFavorite, exactTagMatch;
-    private static int defaultZoom, offscreenLimit;
-    private static Point screenSize;
+    private static boolean exactTagMatch;
+    private static int offscreenLimit;
 
     public static long recursiveSize(File path) {
         if (path.isFile()) return path.length();
@@ -273,45 +260,12 @@ public class Global {
     }
 
     public static void clearCookies(@NonNull Context context) {
-        CustomCookieJar jar = activeCookieJar;
-        if (jar != null) {
-            jar.clear();
-        }
         context.getApplicationContext().getSharedPreferences("Login", Context.MODE_PRIVATE).edit().clear().apply();
-    }
-
-    public static int getGalleryWidth() {
-        return galleryWidth;
-    }
-
-    public static void initScreenSize(AppCompatActivity activity) {
-        if (screenSize == null) {
-            screenSize = new Point();
-            activity.getWindowManager().getDefaultDisplay().getSize(screenSize);
-        }
-    }
-
-    private static void initGallerySize() {
-        galleryHeight = screenSize.y / 2;
-        galleryWidth = (galleryHeight * 3) / 4;//the ratio is 3:4
-    }
-
-    public static int getGalleryHeight() {
-        return galleryHeight;
     }
 
     public static int getMaxHistory() {
         return maxHistory;
     }
-
-    public static boolean isInfiniteScrollMain() {
-        return infiniteScrollMain;
-    }
-
-    public static boolean isInfiniteScrollFavorite() {
-        return infiniteScrollFavorite;
-    }
-
 
     private static void initTitleType(@NonNull Context context) {
         String s = context.getSharedPreferences("Settings", 0).getString(context.getString(R.string.preference_key_title_type), "pretty");
@@ -326,21 +280,6 @@ public class Global {
                 titleType = TitleType.JAPANESE;
                 break;
         }
-    }
-
-    public static int getDeviceWidth(@Nullable Activity activity) {
-        getDeviceMetrics(activity);
-        return lastDisplay.widthPixels;
-    }
-
-    public static int getDeviceHeight(@Nullable Activity activity) {
-        getDeviceMetrics(activity);
-        return lastDisplay.heightPixels;
-    }
-
-    private static void getDeviceMetrics(Activity activity) {
-        if (activity != null)
-            activity.getWindowManager().getDefaultDisplay().getMetrics(lastDisplay);
     }
 
     public static void initFromShared(@NonNull Context context) {
@@ -373,12 +312,9 @@ public class Global {
         buttonChangePage = shared.getBoolean(context.getString(R.string.preference_key_change_page_buttons), true);
         lockScreen = shared.getBoolean(context.getString(R.string.preference_key_disable_lock), false);
         hideMultitask = shared.getBoolean(context.getString(R.string.preference_key_hide_multitasking), true);
-        infiniteScrollFavorite = shared.getBoolean(context.getString(R.string.key_infinite_scroll_favo), false);
-        infiniteScrollMain = shared.getBoolean(context.getString(R.string.key_infinite_scroll_main), false);
         maxId = shared.getInt(context.getString(R.string.key_max_id), 300000);
-        offscreenLimit = Math.max(1, Math.min(8, shared.getInt(context.getString(R.string.preference_key_offscreen_limit), 5)));
+        offscreenLimit = Math.max(1, Math.min(4, shared.getInt(context.getString(R.string.preference_key_offscreen_limit), 2)));
         maxHistory = Math.max(1, shared.getInt(context.getString(R.string.preference_key_max_history_size), 25));
-        defaultZoom = shared.getInt(context.getString(R.string.preference_key_default_zoom), 100);
         colPortMain = shared.getInt(context.getString(R.string.key_column_port_main), 2);
         colLandMain = shared.getInt(context.getString(R.string.key_column_land_main), 4);
         colPortDownload = shared.getInt(context.getString(R.string.key_column_port_down), 2);
@@ -389,7 +325,6 @@ public class Global {
         colLandHist = shared.getInt(context.getString(R.string.key_column_land_hist), 4);
         colPortStat = shared.getInt(context.getString(R.string.key_column_port_stat), 2);
         colLandStat = shared.getInt(context.getString(R.string.key_column_land_stat), 4);
-        zoomOneColumn = shared.getBoolean(context.getString(R.string.preference_key_zoom_one_column), false);
         int x = Math.max(0, shared.getInt(context.getString(R.string.key_only_language), Language.ALL.ordinal()));
         sortType = SortType.values()[shared.getInt(context.getString(R.string.key_by_popular), SortType.RECENT_ALL_TIME.ordinal())];
         usageMobile = DataUsageType.values()[shared.getInt(context.getString(R.string.key_mobile_usage), DataUsageType.FULL.ordinal())];
@@ -438,20 +373,16 @@ public class Global {
         return volumeOverride;
     }
 
-    public static boolean isZoomOneColumn() {
-        return zoomOneColumn;
-    }
-
     public static void reloadHttpClient(@NonNull Context context) {
         Context appCtx = context.getApplicationContext();
         synchronized (CLIENT_LOCK) {
-            SharedPreferences preferences = appCtx.getSharedPreferences("Login", 0);
-            CustomCookieJar cookieJar = new CustomCookieJar(
-                new SetCookieCache(),
-                new SharedPrefsCookiePersistor(preferences)
-            );
-            activeCookieJar = cookieJar;
-
+            OkHttpClient previous = client;
+            if (previous != null && previous.cache() != null) {
+                try {
+                    previous.cache().close();
+                } catch (IOException ignored) {
+                }
+            }
             Dispatcher apiDispatcher = new Dispatcher();
             apiDispatcher.setMaxRequests(64);
             apiDispatcher.setMaxRequestsPerHost(12);
@@ -460,10 +391,12 @@ public class Global {
             imageDispatcher.setMaxRequests(32);
             imageDispatcher.setMaxRequestsPerHost(12);
 
-            Cache httpCache = new Cache(new File(appCtx.getCacheDir(), "http_cache"), 20L * 1024L * 1024L);
+            Cache httpCache = new Cache(new File(appCtx.getCacheDir(), "http_cache"), 16L * 1024L * 1024L);
 
+            // API v2 uses Bearer Authorization headers exclusively — no PersistentCookieJar disk I/O needed!
             OkHttpClient baseClient = new OkHttpClient.Builder()
                 .connectionPool(SHARED_CONNECTION_POOL)
+                .cookieJar(CookieJar.NO_COOKIES)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(25, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
@@ -474,21 +407,16 @@ public class Global {
             client = baseClient.newBuilder()
                 .dispatcher(apiDispatcher)
                 .cache(httpCache)
-                .cookieJar(cookieJar)
                 .addInterceptor(new ApiAuthInterceptor(appCtx, BuildConfig.DEBUG))
                 .addInterceptor(new CdnMirrorInterceptor())
                 .build();
 
-            // Dedicated Glide client: shares ConnectionPool, never starves API calls, strips cookies from image CDNs
             glideClient = baseClient.newBuilder()
                 .dispatcher(imageDispatcher)
-                .cookieJar(CookieJar.NO_COOKIES)
                 .addInterceptor(new CdnMirrorInterceptor())
                 .build();
 
-            // Dedicated refresh client: shares ConnectionPool, no ApiAuthInterceptor recursion, short timeouts
             refreshClient = baseClient.newBuilder()
-                .cookieJar(cookieJar)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(12, TimeUnit.SECONDS)
                 .callTimeout(20, TimeUnit.SECONDS)
@@ -508,14 +436,6 @@ public class Global {
 
     public static boolean shouldCheckForUpdates(Context context) {
         return context.getSharedPreferences("Settings", 0).getBoolean(context.getString(R.string.preference_key_check_update), true);
-    }
-
-    public static Drawable getLogo(Resources resources) {
-        return ResourcesCompat.getDrawable(resources, R.drawable.ic_logo, null);
-    }
-
-    public static float getDefaultZoom() {
-        return ((float) defaultZoom) / 100f;
     }
 
     public static TitleType getTitleType() {
@@ -639,14 +559,6 @@ public class Global {
         maxId = id;
     }
 
-    public static int getStatusBarHeight(Context context) {
-        return context.getResources().getDimensionPixelSize(R.dimen.status_bar_height);
-    }
-
-    public static int getNavigationBarHeight(Context context) {
-        return context.getResources().getDimensionPixelSize(R.dimen.nav_header_height);
-    }
-
     public static void shareURL(Context context, String title, String url) {
         Intent sendIntent = new Intent();
         sendIntent.setAction(Intent.ACTION_SEND);
@@ -661,11 +573,6 @@ public class Global {
 
     public static void shareGallery(Context context, GenericGallery gallery) {
         shareURL(context, gallery.getTitle(), Utility.getBaseUrl() + "g/" + gallery.getId());
-    }
-
-    public static void setTint(Context context, Drawable drawable) {
-        if (drawable == null) return;
-        DrawableCompat.setTint(drawable, context.getColor(R.color.tint_dark));
     }
 
     private static void loadNotificationChannel(@NonNull Context context) {
@@ -805,25 +712,8 @@ public class Global {
             cached = galleryFolderIndex.get(id);
             if (cached != null && cached.exists() && cached.isDirectory()) return cached;
         }
-        // Fallback check on active DOWNLOADFOLDER in case newly created outside index
-        if (DOWNLOADFOLDER != null) {
-            File f = findGalleryFolder(DOWNLOADFOLDER, id);
-            if (f != null) return f;
-        }
-        if (context == null) return null;
-        for (File dir : getUsableFolders(context)) {
-            if (dir == null) continue;
-            File candidate = new File(new File(dir, MAINFOLDER_NAME), DOWNLOADFOLDER_NAME);
-            if (candidate.equals(DOWNLOADFOLDER)) continue;
-            File f = findGalleryFolder(candidate, id);
-            if (f != null) return f;
-        }
+        // Index is already built and kept fresh on download creation/deletion — O(1) negative miss instead of O(N) disk scan!
         return null;
-    }
-
-    public static void initActivity(AppCompatActivity context) {
-        initScreenSize(context);
-        initGallerySize();
     }
 
     public static void recursiveDelete(File file) {

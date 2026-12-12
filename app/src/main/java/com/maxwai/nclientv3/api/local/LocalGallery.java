@@ -137,6 +137,7 @@ public class LocalGallery extends GenericGallery {
         options.outWidth = 0;
         options.outHeight = 0;
         BitmapFactory.decodeFile(f.getAbsolutePath(), options);
+        if (options.outWidth <= 0 || options.outHeight <= 0) return;
         if (options.outWidth > maxSize.getWidth()) maxSize.setWidth(options.outWidth);
         if (options.outWidth < minSize.getWidth()) minSize.setWidth(options.outWidth);
         if (options.outHeight > maxSize.getHeight()) maxSize.setHeight(options.outHeight);

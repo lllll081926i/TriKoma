@@ -34,9 +34,9 @@ public class Page implements Parcelable {
     @Nullable
     private String rawThumbPath;
     @Nullable
-    private transient Uri cachedPathUri;
+    private transient volatile Uri cachedPathUri;
     @Nullable
-    private transient Uri cachedThumbUri;
+    private transient volatile Uri cachedThumbUri;
     private int width;
     private int height;
 
@@ -51,6 +51,22 @@ public class Page implements Parcelable {
 
     public Page(ImageType type, Uri path) {
         this(type, path, null, 0);
+    }
+
+    public Page(ImageType type, @Nullable String rawPath, @Nullable String rawThumbPath, int page) {
+        this.imageType = type;
+        this.rawPath = rawPath;
+        this.rawThumbPath = rawThumbPath;
+        this.page = page;
+    }
+
+    public Page(ImageType type, @Nullable String rawPath, @Nullable String rawThumbPath, int page, int width, int height) {
+        this.imageType = type;
+        this.rawPath = rawPath;
+        this.rawThumbPath = rawThumbPath;
+        this.page = page;
+        this.width = width;
+        this.height = height;
     }
 
     public Page(ImageType type, Uri path, @Nullable Uri thumbPath, int page) {

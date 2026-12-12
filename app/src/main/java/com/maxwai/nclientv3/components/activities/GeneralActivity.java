@@ -24,7 +24,6 @@ public abstract class GeneralActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         syncPrivacyProtectionFlag();
         applyRecentsAppearance();
-        Global.initActivity(this);
     }
 
     protected void syncPrivacyProtectionFlag() {

@@ -9,18 +9,22 @@ import android.util.JsonReader;
 
 import androidx.annotation.NonNull;
 
+import com.maxwai.nclientv3.async.database.Queries;
+import com.maxwai.nclientv3.components.status.StatusManager;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.utility.LogUtility;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
-class Importer {
+public class Importer {
     private static void importSharedPreferences(Context context, String sharedName, InputStream stream) throws IOException {
         JsonReader reader = new JsonReader(new InputStreamReader(stream));
         if (sharedName.contains("/")) {
@@ -74,9 +78,11 @@ class Importer {
         SQLiteDatabase db = Database.getDatabase();
         if (db == null)
             throw new IOException("Can't import Database, don't have database connection yet");
-        db.beginTransaction();
+        // Temporarily disable FK checks during bulk restore so table order in backup ZIP never fails on RESTRICT/CASCADE.
+        db.setForeignKeyConstraintsEnabled(false);
+        db.beginTransactionNonExclusive();
         try {
-            JsonReader reader = new JsonReader(new InputStreamReader(stream));
+            JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8), 32768));
             reader.beginObject();
             while (reader.hasNext()) {
                 String tableName = reader.nextName();
@@ -122,7 +128,10 @@ class Importer {
             db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
+            db.setForeignKeyConstraintsEnabled(true);
         }
+        StatusManager.clear();
+        Queries.StatusTable.initStatuses();
     }
 
     public static void importData(@NonNull Context context, Uri selectedFile) throws IOException {

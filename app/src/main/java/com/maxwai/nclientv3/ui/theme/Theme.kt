@@ -4,16 +4,36 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Build
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -21,20 +41,25 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.maxwai.nclientv3.R
+import com.maxwai.nclientv3.settings.PrivacyLockManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -326,10 +351,11 @@ val NClientTypography = Typography(
 @Composable
 fun NClientTheme(
     forceDark: Boolean? = null,
+    showPrivacyShield: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val themeConfig by ThemeStateHolder.config.collectAsState()
+    val themeConfig by ThemeStateHolder.config.collectAsStateWithLifecycle()
     val systemDark = isSystemInDarkTheme()
 
     val isDark = forceDark ?: when (themeConfig.mode) {
@@ -338,6 +364,7 @@ fun NClientTheme(
         AppThemeMode.DARK, AppThemeMode.BLACK -> true
     }
 
+    // Pass targetScheme directly without 9 root animateColorAsState calls so theme switches never trigger 60fps full-app recomposition
     val targetScheme = remember(themeConfig.dynamicColor, themeConfig.mode, isDark, context) {
         val baseScheme = when {
             themeConfig.dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -353,47 +380,10 @@ fun NClientTheme(
         }
     }
 
-    // 仅在切换主题时产生平滑渐变，前景与背景同步过渡避免短暂白字白底/黑字黑底闪烁
-    val colorAnimSpec = remember { tween<Color>(durationMillis = 200, easing = NClientMotion.EmphasizedDecelerate) }
-    val primary by animateColorAsState(targetScheme.primary, colorAnimSpec, label = "primary")
-    val background by animateColorAsState(targetScheme.background, colorAnimSpec, label = "bg")
-    val onBackground by animateColorAsState(targetScheme.onBackground, colorAnimSpec, label = "onBg")
-    val surface by animateColorAsState(targetScheme.surface, colorAnimSpec, label = "surface")
-    val onSurface by animateColorAsState(targetScheme.onSurface, colorAnimSpec, label = "onSurface")
-    val onSurfaceVariant by animateColorAsState(targetScheme.onSurfaceVariant, colorAnimSpec, label = "onSurfaceVariant")
-    val surfaceContainer by animateColorAsState(targetScheme.surfaceContainer, colorAnimSpec, label = "surfaceContainer")
-    val surfaceContainerLow by animateColorAsState(targetScheme.surfaceContainerLow, colorAnimSpec, label = "surfaceContainerLow")
-    val surfaceContainerHigh by animateColorAsState(targetScheme.surfaceContainerHigh, colorAnimSpec, label = "surfaceContainerHigh")
-
-    val animatedScheme = remember(
-        targetScheme,
-        primary,
-        background,
-        onBackground,
-        surface,
-        onSurface,
-        onSurfaceVariant,
-        surfaceContainer,
-        surfaceContainerLow,
-        surfaceContainerHigh
-    ) {
-        targetScheme.copy(
-            primary = primary,
-            background = background,
-            onBackground = onBackground,
-            surface = surface,
-            onSurface = onSurface,
-            onSurfaceVariant = onSurfaceVariant,
-            surfaceContainer = surfaceContainer,
-            surfaceContainerLow = surfaceContainerLow,
-            surfaceContainerHigh = surfaceContainerHigh
-        )
-    }
-
     val view = LocalView.current
     if (!view.isInEditMode) {
         val targetBgArgb = targetScheme.background.toArgb()
-        val isDisguised by com.maxwai.nclientv3.settings.PrivacyLockManager.isDisguisedAsCalculator.collectAsState()
+        val isDisguised by PrivacyLockManager.isDisguisedAsCalculator.collectAsStateWithLifecycle()
         LaunchedEffect(isDark, targetBgArgb, isDisguised, view) {
             val activity = view.context as? Activity ?: return@LaunchedEffect
             val window = activity.window ?: return@LaunchedEffect
@@ -401,8 +391,8 @@ fun NClientTheme(
             controller.isAppearanceLightStatusBars = !isDark
             controller.isAppearanceLightNavigationBars = !isDark
             window.decorView.setBackgroundColor(targetBgArgb)
-            val taskLabel = com.maxwai.nclientv3.settings.PrivacyLockManager.getTaskLabel(activity)
-            val taskIcon = com.maxwai.nclientv3.settings.PrivacyLockManager.getTaskIconRes()
+            val taskLabel = PrivacyLockManager.getTaskLabel(activity)
+            val taskIcon = PrivacyLockManager.getTaskIconRes()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val desc = android.app.ActivityManager.TaskDescription.Builder()
                     .setLabel(taskLabel)
@@ -424,9 +414,98 @@ fun NClientTheme(
     }
 
     MaterialTheme(
-        colorScheme = animatedScheme,
+        colorScheme = targetScheme,
         shapes = NClientShapes,
-        typography = NClientTypography,
-        content = content
-    )
+        typography = NClientTypography
+    ) {
+        if (!showPrivacyShield) {
+            content()
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                content()
+                GlobalPrivacyShieldHost()
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalPrivacyShieldHost() {
+    val isAppBackgrounded by PrivacyLockManager.isAppBackgrounded.collectAsStateWithLifecycle()
+    val isAppLocked by PrivacyLockManager.isLocked.collectAsStateWithLifecycle()
+    val hideMultitaskEnabled by PrivacyLockManager.hideMultitask.collectAsStateWithLifecycle()
+    val isDisguised by PrivacyLockManager.isDisguisedAsCalculator.collectAsStateWithLifecycle()
+    val visible = isAppLocked || (isAppBackgrounded && hideMultitaskEnabled)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(NClientMotion.quickTween()),
+        exit = fadeOut(NClientMotion.quickTween()),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val bgBrush = Brush.verticalGradient(
+            colors = listOf(
+                MaterialTheme.colorScheme.surfaceContainerLowest,
+                MaterialTheme.colorScheme.background,
+                MaterialTheme.colorScheme.surfaceContainerLow
+            )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgBrush)
+                // Consume all touches so locked/backgrounded content can never be tapped through
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(32.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 4.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                modifier = Modifier.padding(MdSpacing.xl)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 36.dp, vertical = 32.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isDisguised) Icons.Rounded.Calculate else Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(MdSpacing.md))
+                    Text(
+                        text = if (isDisguised) stringResource(R.string.app_name_fake_calculator) else stringResource(R.string.app_name),
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!isDisguised) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(R.string.privacy_shield_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

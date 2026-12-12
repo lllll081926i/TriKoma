@@ -33,6 +33,8 @@ object PrivacyLockManager {
 
     private var startedActivities = 0
     private var lastBackgroundedAtMs = 0L
+    private var isChangingConfigurations = false
+    private var hasAuthenticatedThisSession = false
     private var initialized = false
 
     @JvmStatic
@@ -44,7 +46,10 @@ object PrivacyLockManager {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
             override fun onActivityStarted(activity: Activity) {
-                if (activity.isChangingConfigurations) return
+                if (isChangingConfigurations) {
+                    isChangingConfigurations = false
+                    return
+                }
                 val wasBackgrounded = startedActivities == 0
                 startedActivities++
                 if (wasBackgrounded) {
@@ -60,7 +65,10 @@ object PrivacyLockManager {
             override fun onActivityPaused(activity: Activity) = Unit
 
             override fun onActivityStopped(activity: Activity) {
-                if (activity.isChangingConfigurations) return
+                if (activity.isChangingConfigurations) {
+                    isChangingConfigurations = true
+                    return
+                }
                 startedActivities = (startedActivities - 1).coerceAtLeast(0)
                 if (startedActivities == 0) {
                     lastBackgroundedAtMs = SystemClock.elapsedRealtime()
@@ -92,6 +100,7 @@ object PrivacyLockManager {
 
     @JvmStatic
     fun onUnlocked() {
+        hasAuthenticatedThisSession = true
         _isLocked.value = false
         lastBackgroundedAtMs = 0L
     }
@@ -112,6 +121,8 @@ object PrivacyLockManager {
         val prefs = context.applicationContext.getSharedPreferences("Settings", Context.MODE_PRIVATE)
         val useCredentials = prefs.getBoolean(context.getString(R.string.preference_key_has_credentials), false)
         if (!useCredentials) return false
+        // Cold-starting any exported Deep Link Activity without passing PINActivity first must still authenticate
+        if (!hasAuthenticatedThisSession) return true
         if (lastBackgroundedAtMs <= 0L) return false
         return (SystemClock.elapsedRealtime() - lastBackgroundedAtMs) >= REAUTH_GRACE_MS
     }

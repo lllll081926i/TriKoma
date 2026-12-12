@@ -25,14 +25,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
+import okhttp3.Call;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -47,7 +51,9 @@ public class GalleryDownloaderV2 {
     private final int id;
     private final CopyOnWriteArraySet<DownloadObserver> observers = new CopyOnWriteArraySet<>();
     private final ConcurrentLinkedQueue<PageContainer> urls = new ConcurrentLinkedQueue<>();
+    private final Set<Call> activeCalls = ConcurrentHashMap.newKeySet();
     private final AtomicInteger remainingCount = new AtomicInteger(0);
+    private final AtomicBoolean activeDownloading = new AtomicBoolean(false);
     private volatile Status status = Status.NOT_STARTED;
     private volatile String title;
     private volatile Uri thumbnail;
@@ -85,8 +91,7 @@ public class GalleryDownloaderV2 {
         if (new File(file, "." + id).exists()) return true;
         File[] files = file.listFiles((dir, name) -> ID_FILE.matcher(name).matches());
         if (files != null && files.length > 0) return false;
-        LocalGallery localGallery = new LocalGallery(file);
-        return localGallery.getId() == id;
+        return false;
     }
 
     public boolean hasData() {
@@ -109,9 +114,9 @@ public class GalleryDownloaderV2 {
         this.gallery = gallery;
         title = gallery.getPathTitle();
         thumbnail = gallery.getThumbnail();
-        Queries.DownloadTable.addGallery(this);
         if (start == -1) start = 0;
         if (end == -1) end = Math.max(0, gallery.getPageCount() - 1);
+        Queries.DownloadTable.addGallery(this);
     }
 
     private int getTotalPage() {
@@ -225,77 +230,107 @@ public class GalleryDownloaderV2 {
         return status;
     }
 
+    private void cancelActiveCalls() {
+        for (Call c : activeCalls) {
+            c.cancel();
+        }
+        activeCalls.clear();
+    }
+
+    private void cleanupCanceledResources() {
+        Global.indexGalleryFolder(id, null);
+        Global.recursiveDelete(folder);
+        Queries.DownloadTable.removeGallery(id);
+    }
+
     public void setStatus(Status status) {
         if (this.status == status) return;
         this.status = status;
-        if (status == Status.CANCELED) {
+        if (status == Status.PAUSED || status == Status.CANCELED) {
+            cancelActiveCalls();
+        }
+        if (status == Status.CANCELED && !activeDownloading.get()) {
             onCancel();
-            Global.indexGalleryFolder(id, null);
-            Global.recursiveDelete(folder);
-            Queries.DownloadTable.removeGallery(id);
+            cleanupCanceledResources();
         }
     }
 
     public void download() {
-        initDownload();
-        if (status == Status.PAUSED || status == Status.CANCELED) return;
-        onStart();
-        if (urls.isEmpty()) {
-            onEnd();
-            return;
-        }
-
-        int workers = Math.min(CONCURRENT_PAGE_WORKERS, Math.max(1, urls.size()));
-        ExecutorService pool = Executors.newFixedThreadPool(workers);
-        List<Future<?>> futures = new ArrayList<>(workers);
-        AtomicInteger failedPages = new AtomicInteger(0);
-
+        if (!activeDownloading.compareAndSet(false, true)) return;
         try {
-            for (int w = 0; w < workers; w++) {
-                futures.add(pool.submit(() -> {
-                    while (status == Status.DOWNLOADING) {
-                        PageContainer page = urls.poll();
-                        if (page == null) break;
-                        boolean ok = downloadPageWithRetry(page);
-                        if (ok) {
-                            remainingCount.decrementAndGet();
-                            onUpdate();
-                        } else if (status == Status.DOWNLOADING) {
-                            // Failed after bounded retries: do not spin infinitely and deadlock queue
-                            failedPages.incrementAndGet();
-                            remainingCount.decrementAndGet();
-                            onUpdate();
-                        } else {
-                            // Paused or canceled mid-download: put back so resume picks it up
-                            urls.add(page);
-                            break;
-                        }
-                    }
-                }));
-            }
-            for (Future<?> f : futures) {
-                try {
-                    f.get();
-                } catch (Exception e) {
-                    LogUtility.w("Download worker interrupted", e);
+            initDownload();
+            if (status == Status.PAUSED || status == Status.CANCELED) {
+                if (status == Status.CANCELED) {
+                    onCancel();
+                    cleanupCanceledResources();
                 }
+                return;
             }
-        } finally {
-            pool.shutdownNow();
-        }
+            onStart();
+            if (urls.isEmpty()) {
+                onEnd();
+                return;
+            }
 
-        if (status == Status.PAUSED) {
-            onPause();
-            return;
+            int workers = Math.min(CONCURRENT_PAGE_WORKERS, Math.max(1, urls.size()));
+            ExecutorService pool = Executors.newFixedThreadPool(workers);
+            List<Future<?>> futures = new ArrayList<>(workers);
+            ConcurrentLinkedQueue<PageContainer> failedQueue = new ConcurrentLinkedQueue<>();
+
+            try {
+                for (int w = 0; w < workers; w++) {
+                    futures.add(pool.submit(() -> {
+                        while (status == Status.DOWNLOADING) {
+                            PageContainer page = urls.poll();
+                            if (page == null) break;
+                            boolean ok = downloadPageWithRetry(page);
+                            if (ok) {
+                                remainingCount.decrementAndGet();
+                                onUpdate();
+                            } else if (status == Status.DOWNLOADING) {
+                                // Keep failed page for resume instead of silently declaring gallery finished
+                                failedQueue.add(page);
+                            } else {
+                                // Paused or canceled mid-download: put back so resume picks it up
+                                urls.add(page);
+                                break;
+                            }
+                        }
+                    }));
+                }
+                for (Future<?> f : futures) {
+                    try {
+                        f.get();
+                    } catch (Exception e) {
+                        LogUtility.w("Download worker interrupted", e);
+                    }
+                }
+            } finally {
+                cancelActiveCalls();
+                pool.shutdownNow();
+            }
+
+            if (status == Status.CANCELED) {
+                onCancel();
+                cleanupCanceledResources();
+                return;
+            }
+            if (!failedQueue.isEmpty()) {
+                urls.addAll(failedQueue);
+                remainingCount.set(urls.size());
+                LogUtility.w("Gallery " + id + " paused with " + failedQueue.size() + " failed pages for retry");
+                status = Status.PAUSED;
+                onPause();
+                return;
+            }
+            if (status == Status.PAUSED || !urls.isEmpty() || status != Status.DOWNLOADING) {
+                onPause();
+                return;
+            }
+            onEnd();
+        } finally {
+            activeDownloading.set(false);
         }
-        if (status == Status.CANCELED) {
-            onCancel();
-            return;
-        }
-        if (failedPages.get() > 0 && urls.isEmpty()) {
-            LogUtility.w("Gallery " + id + " finished with " + failedPages.get() + " failed pages");
-        }
-        onEnd();
     }
 
     private boolean downloadPageWithRetry(PageContainer page) {
@@ -304,31 +339,33 @@ public class GalleryDownloaderV2 {
             if (savePage(page)) return true;
             if (status != Status.DOWNLOADING) return false;
             if (attempt + 1 < MAX_RETRIES_PER_PAGE) {
-                Utility.threadSleep(250L << attempt);
+                Utility.threadSleep(500L << attempt);
             }
         }
         return false;
     }
 
-    private boolean isCorrupted(File file) {
-        String path = file.getAbsolutePath();
-        String lower = path.toLowerCase(Locale.US);
+    private boolean isCorrupted(File file, String effectiveFileName) {
+        String lower = effectiveFileName.toLowerCase(Locale.US);
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
-            return Global.isJPEGCorrupted(path);
+            return Global.isJPEGCorrupted(file.getAbsolutePath());
         }
         if (file.length() < 16L) return true;
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
-        BitmapFactory.decodeFile(path, options);
+        BitmapFactory.decodeFile(file.getAbsolutePath(), options);
         return options.outWidth <= 0 || options.outHeight <= 0;
     }
 
     private boolean savePage(PageContainer page) {
         if (page == null || folder == null) return true;
-        File filePath = new File(folder, page.getPageName());
-        if (filePath.exists() && !isCorrupted(filePath)) return true;
-        File tempFile = new File(folder, page.getPageName() + ".part");
-        try (Response r = Global.getGlideClient(context).newCall(new Request.Builder().url(page.url.toString()).build()).execute()) {
+        String pageName = page.getPageName();
+        File filePath = new File(folder, pageName);
+        if (filePath.exists() && !isCorrupted(filePath, pageName)) return true;
+        File tempFile = new File(folder, pageName + ".part");
+        Call call = Global.getGlideClient(context).newCall(new Request.Builder().url(page.url.toString()).build());
+        activeCalls.add(call);
+        try (Response r = call.execute()) {
             if (!r.isSuccessful()) {
                 return false;
             }
@@ -343,7 +380,7 @@ public class GalleryDownloaderV2 {
                 }
             }
             long written = Utility.writeStreamToFile(body.byteStream(), tempFile);
-            if (written <= 0 || (expectedSize > 0 && written != expectedSize) || isCorrupted(tempFile)) {
+            if (written <= 0 || (expectedSize > 0 && written != expectedSize) || isCorrupted(tempFile, pageName)) {
                 //noinspection ResultOfMethodCallIgnored
                 tempFile.delete();
                 return false;
@@ -361,7 +398,11 @@ public class GalleryDownloaderV2 {
         } catch (IOException e) {
             //noinspection ResultOfMethodCallIgnored
             tempFile.delete();
-            LogUtility.w("Failed downloading page " + page.page + ": " + e.getMessage());
+            if (status == Status.DOWNLOADING) {
+                LogUtility.w("Failed downloading page " + page.page + ": " + e.getMessage());
+            }
+        } finally {
+            activeCalls.remove(call);
         }
         return false;
     }
@@ -379,8 +420,9 @@ public class GalleryDownloaderV2 {
         List<PageContainer> pending = new ArrayList<>(urls.size());
         PageContainer item;
         while ((item = urls.poll()) != null) {
-            File filePath = new File(folder, item.getPageName());
-            if (!filePath.exists() || isCorrupted(filePath)) {
+            String pageName = item.getPageName();
+            File filePath = new File(folder, pageName);
+            if (!filePath.exists() || isCorrupted(filePath, pageName)) {
                 pending.add(item);
             }
         }
@@ -432,18 +474,13 @@ public class GalleryDownloaderV2 {
     public boolean equals(Object o) {
         if (this == o) return true;
         if (o == null || getClass() != o.getClass()) return false;
-
         GalleryDownloaderV2 that = (GalleryDownloaderV2) o;
-
-        if (id != that.id) return false;
-        return Objects.equals(folder, that.folder);
+        return id == that.id;
     }
 
     @Override
     public int hashCode() {
-        int result = id;
-        result = 31 * result + (folder != null ? folder.hashCode() : 0);
-        return result;
+        return id;
     }
 
     public enum Status {NOT_STARTED, DOWNLOADING, PAUSED, FINISHED, CANCELED}

@@ -77,7 +77,7 @@ public class TagList implements Parcelable {
         int id = tag.getType().getId();
         Tags bucket = tagList[id];
         if (bucket == null) {
-            bucket = new Tags();
+            bucket = new Tags(tag.getType() == TagType.TAG ? 6 : 2);
             tagList[id] = bucket;
         }
         bucket.add(tag);
@@ -114,6 +114,11 @@ public class TagList implements Parcelable {
     public static class Tags extends ArrayList<Tag> {
 
         public Tags() {
+            super(2);
+        }
+
+        public Tags(int initialCapacity) {
+            super(initialCapacity);
         }
 
     }

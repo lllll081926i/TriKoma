@@ -13,6 +13,8 @@
 
 # 三方库缺失类只告警不阻断构建
 -ignorewarnings
+-dontwarn androidx.window.extensions.**
+-dontwarn androidx.window.sidecar.**
 
 # ===== 日志剥离 =====
 -assumenosideeffects class com.maxwai.nclientv3.utility.LogUtility {

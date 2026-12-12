@@ -119,26 +119,33 @@ public class Queries {
             ");";
 
         public static void clearGalleries() {
-            db.delete(GalleryTable.TABLE_NAME, String.format(Locale.US,
-                    "%s NOT IN (SELECT %s FROM %s) AND " +
+            if (db == null || !db.isOpen()) return;
+            db.beginTransactionNonExclusive();
+            try {
+                db.delete(GalleryTable.TABLE_NAME, String.format(Locale.US,
                         "%s NOT IN (SELECT %s FROM %s) AND " +
+                            "%s NOT IN (SELECT %s FROM %s) AND " +
+                            "%s NOT IN (SELECT %s FROM %s)",
+                        GalleryTable.IDGALLERY, DownloadTable.ID_GALLERY, DownloadTable.TABLE_NAME,
+                        GalleryTable.IDGALLERY, FavoriteTable.ID_GALLERY, FavoriteTable.TABLE_NAME,
+                        GalleryTable.IDGALLERY, StatusMangaTable.GALLERY, StatusMangaTable.TABLE_NAME)
+                    , null);
+                db.delete(GalleryBridgeTable.TABLE_NAME, String.format(Locale.US,
                         "%s NOT IN (SELECT %s FROM %s)",
-                    GalleryTable.IDGALLERY, DownloadTable.ID_GALLERY, DownloadTable.TABLE_NAME,
-                    GalleryTable.IDGALLERY, FavoriteTable.ID_GALLERY, FavoriteTable.TABLE_NAME,
-                    GalleryTable.IDGALLERY, StatusMangaTable.GALLERY, StatusMangaTable.TABLE_NAME)
-                , null);
-            db.delete(GalleryBridgeTable.TABLE_NAME, String.format(Locale.US,
-                    "%s NOT IN (SELECT %s FROM %s)",
-                    GalleryBridgeTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
-                , null);
-            db.delete(FavoriteTable.TABLE_NAME, String.format(Locale.US,
-                    "%s NOT IN (SELECT %s FROM %s)",
-                    FavoriteTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
-                , null);
-            db.delete(DownloadTable.TABLE_NAME, String.format(Locale.US,
-                    "%s NOT IN (SELECT %s FROM %s)",
-                    DownloadTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
-                , null);
+                        GalleryBridgeTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
+                    , null);
+                db.delete(FavoriteTable.TABLE_NAME, String.format(Locale.US,
+                        "%s NOT IN (SELECT %s FROM %s)",
+                        FavoriteTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
+                    , null);
+                db.delete(DownloadTable.TABLE_NAME, String.format(Locale.US,
+                        "%s NOT IN (SELECT %s FROM %s)",
+                        DownloadTable.ID_GALLERY, GalleryTable.IDGALLERY, GalleryTable.TABLE_NAME)
+                    , null);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
 
         /**
@@ -195,7 +202,7 @@ public class Queries {
         }
 
         public static void insert(GenericGallery gallery) {
-            if (db == null || !db.isOpen()) return;
+            if (db == null || !db.isOpen() || gallery == null) return;
             ContentValues values = new ContentValues(12);
             GalleryData data = gallery.getGalleryData();
             values.put(IDGALLERY, gallery.getId());
@@ -212,7 +219,12 @@ public class Queries {
             values.put(MIN_HEIGHT, gallery.getMinSize().getHeight());
             db.beginTransactionNonExclusive();
             try {
-                db.insertWithOnConflict(TABLE_NAME, null, values, gallery instanceof Gallery ? SQLiteDatabase.CONFLICT_REPLACE : SQLiteDatabase.CONFLICT_IGNORE);
+                // 严禁使用 CONFLICT_REPLACE：外键 ON DELETE CASCADE 会静默清空 Favorite/StatusManga/Downloads！
+                long rowId = db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_IGNORE);
+                if (rowId == -1L && gallery instanceof Gallery) {
+                    values.remove(IDGALLERY);
+                    db.update(TABLE_NAME, values, IDGALLERY + "=?", new String[]{String.valueOf(gallery.getId())});
+                }
                 TagTable.insertTagsForGallery(data);
                 db.setTransactionSuccessful();
             } finally {
@@ -221,16 +233,24 @@ public class Queries {
         }
 
         /**
-         * Convert a cursor pointing to galleries to a list of galleries, cursor not closed
-         *
-         * @param cursor Cursor to scroll
-         * @return ArrayList of galleries
+         * Convert a cursor pointing to galleries to a list of galleries using 1 batched tag query (eliminates N+1).
          */
-        static List<Gallery> cursorToList(Context context, Cursor cursor) {
-            List<Gallery> galleries = new ArrayList<>(cursor.getCount());
+        public static List<Gallery> cursorToList(Context context, Cursor cursor) {
+            int count = cursor.getCount();
+            List<Gallery> galleries = new ArrayList<>(count);
+            if (count == 0 || !cursor.moveToFirst()) return galleries;
+            int idIdx = cursor.getColumnIndex(IDGALLERY);
+            List<Integer> ids = new ArrayList<>(count);
+            do {
+                ids.add(cursor.getInt(idIdx));
+            } while (cursor.moveToNext());
+
+            SparseArray<TagList> tagLists = GalleryBridgeTable.getTagsForGalleries(ids);
             if (cursor.moveToFirst()) {
                 do {
-                    galleries.add(GalleryTable.cursorToGallery(context, cursor));
+                    int gid = cursor.getInt(idIdx);
+                    TagList tl = tagLists.get(gid);
+                    galleries.add(new Gallery(context, cursor, tl != null ? tl : new TagList()));
                 } while (cursor.moveToNext());
             }
             return galleries;
@@ -372,12 +392,16 @@ public class Queries {
          * @param sortByName sort by name or by count
          */
         public static Cursor getFilterCursor(@NonNull String query, TagType type, boolean online, boolean sortByName) {
+            return getFilterCursor(query, type, online, sortByName, -1);
+        }
+
+        public static Cursor getFilterCursor(@NonNull String query, TagType type, boolean online, boolean sortByName, int limit) {
             //create query
             StringBuilder sql = new StringBuilder("SELECT * FROM ").append(TABLE_NAME);
             sql.append(" WHERE ");
             sql.append(COUNT).append(">=? ");                                        //min tag count
             if (!query.isEmpty())
-                sql.append("AND ").append(NAME).append(" LIKE ?");  //query if is used
+                sql.append("AND ").append(NAME).append(" LIKE ? ");  //query if is used
             if (type != null)
                 sql.append("AND ").append(TYPE).append("=? ");            //type if is used
             if (online)
@@ -388,13 +412,15 @@ public class Queries {
             sql.append("ORDER BY ");                                                 //sort first by name if provided, the for count
             if (!sortByName) sql.append(COUNT).append(" DESC,");
             sql.append(NAME).append(" ASC");
+            if (limit > 0) {
+                sql.append(" LIMIT ").append(limit);
+            }
 
             //create parameter list
-            ArrayList<String> list = new ArrayList<>();
+            ArrayList<String> list = new ArrayList<>(3);
             list.add("" + TagV2.getMinCount());               //minium tags (always provided)
             if (!query.isEmpty()) list.add('%' + query + '%');    //query
             if (type != null) list.add("" + type.getId());      //type of the tag
-            LogUtility.d("FILTER URL: " + sql + ", ARGS: " + list);
             return db.rawQuery(sql.toString(), list.toArray(new String[0]));
         }
 
@@ -419,29 +445,47 @@ public class Queries {
         }
 
         /**
-         * Returns a List of all tags of a specific status
-         *
-         * @param status The status to fetch
+         * Returns a List of all tags of a specific status.
+         * Uses literal `status != 0` when querying ACCEPTED/AVOIDED so SQLite partial index `idx_tags_status` hits 100%.
          */
         public static List<Tag> getAllStatus(TagStatus status) {
-            String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " = ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + status.ordinal()}));
+            if (db == null || !db.isOpen()) return new ArrayList<>();
+            int ord = status.ordinal();
+            String query = (ord != 0)
+                ? "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + STATUS + " = " + ord
+                : "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " = 0";
+            return getTagsFromCursor(db.rawQuery(query, null));
         }
 
         /**
-         * Returns a List of all tags which are AVOIDED or ACCEPTED
+         * Returns a List of all tags which are AVOIDED or ACCEPTED (hits partial index `idx_tags_status`).
          */
         public static List<Tag> getAllFiltered() {
-            String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + TagStatus.DEFAULT.ordinal()}));
+            if (db == null || !db.isOpen()) return new ArrayList<>();
+            String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0";
+            return getTagsFromCursor(db.rawQuery(query, null));
         }
 
         /**
-         * Returns a List of all tags which are AVOIDED or ACCEPTED of a specific type
+         * Returns a List of all tags which are AVOIDED or ACCEPTED of a specific type (hits partial index `idx_tags_status`).
          */
         public static List<Tag> getAllFilteredByType(TagType type) {
-            String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != ? AND " + TYPE + " = ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + TagStatus.DEFAULT.ordinal(), "" + type.getId()}));
+            if (db == null || !db.isOpen()) return new ArrayList<>();
+            String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + TYPE + " = ?";
+            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + type.getId()}));
+        }
+
+        /**
+         * Counts preferred/avoided tags via partial index without allocating Tag objects.
+         */
+        public static int countPreferred(boolean includeAvoided) {
+            if (db == null || !db.isOpen()) return 0;
+            String query = includeAvoided
+                ? "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0"
+                : "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + STATUS + " = " + TagStatus.ACCEPTED.ordinal();
+            try (Cursor c = db.rawQuery(query, null)) {
+                return c.moveToFirst() ? c.getInt(0) : 0;
+            }
         }
 
         /**
@@ -484,14 +528,22 @@ public class Queries {
         }
 
         /**
-         * Update status and count of a specific tag
+         * Update status and count of a specific tag in a single transaction.
          */
         public static int updateTag(Tag tag) {
-            insert(tag);
-            ContentValues values = new ContentValues(2);
-            values.put(STATUS, tag.getStatus().ordinal());
-            values.put(COUNT, tag.getCount());
-            return db.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + tag.getId()}, SQLiteDatabase.CONFLICT_IGNORE);
+            if (db == null || !db.isOpen() || tag == null) return 0;
+            db.beginTransactionNonExclusive();
+            try {
+                insert(tag);
+                ContentValues values = new ContentValues(2);
+                values.put(STATUS, tag.getStatus().ordinal());
+                values.put(COUNT, tag.getCount());
+                int updated = db.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + tag.getId()}, SQLiteDatabase.CONFLICT_IGNORE);
+                db.setTransactionSuccessful();
+                return updated;
+            } finally {
+                db.endTransaction();
+            }
         }
 
         public static void insert(Tag tag, boolean replace) {
@@ -533,22 +585,32 @@ public class Queries {
 
         /**
          * Upserts scraped tags while preserving user-set `status` AND online blacklist flag `online`.
+         * Compatible with SQLite < 3.24 (Android 8/9/10 API 26-29) by using prepared UPDATE + INSERT OR IGNORE.
          */
         public static void upsertScrape(@NonNull List<Tag> tags) {
             if (tags.isEmpty() || db == null || !db.isOpen()) return;
             db.beginTransactionNonExclusive();
-            try (SQLiteStatement stmt = db.compileStatement(
-                "INSERT INTO " + TABLE_NAME + " (" + IDTAG + "," + NAME + "," + TYPE + "," + COUNT + "," + STATUS + ") VALUES (?,?,?,?,?) " +
-                "ON CONFLICT(" + IDTAG + ") DO UPDATE SET " + NAME + "=excluded." + NAME + "," + COUNT + "=excluded." + COUNT + "," + TYPE + "=excluded." + TYPE)) {
+            try (SQLiteStatement updateStmt = db.compileStatement(
+                     "UPDATE " + TABLE_NAME + " SET " + NAME + "=?," + COUNT + "=?," + TYPE + "=? WHERE " + IDTAG + "=?");
+                 SQLiteStatement insertStmt = db.compileStatement(
+                     "INSERT OR IGNORE INTO " + TABLE_NAME + " (" + IDTAG + "," + NAME + "," + TYPE + "," + COUNT + "," + STATUS + ") VALUES (?,?,?,?,?)")) {
                 for (Tag tag : tags) {
                     if (tag == null || tag.getType() == null) continue;
-                    stmt.clearBindings();
-                    stmt.bindLong(1, tag.getId());
-                    stmt.bindString(2, tag.getName());
-                    stmt.bindLong(3, tag.getType().getId());
-                    stmt.bindLong(4, tag.getCount());
-                    stmt.bindLong(5, tag.getStatus().ordinal());
-                    stmt.executeInsert();
+                    updateStmt.clearBindings();
+                    updateStmt.bindString(1, tag.getName());
+                    updateStmt.bindLong(2, tag.getCount());
+                    updateStmt.bindLong(3, tag.getType().getId());
+                    updateStmt.bindLong(4, tag.getId());
+                    int rows = updateStmt.executeUpdateDelete();
+                    if (rows == 0) {
+                        insertStmt.clearBindings();
+                        insertStmt.bindLong(1, tag.getId());
+                        insertStmt.bindString(2, tag.getName());
+                        insertStmt.bindLong(3, tag.getType().getId());
+                        insertStmt.bindLong(4, tag.getCount());
+                        insertStmt.bindLong(5, tag.getStatus().ordinal());
+                        insertStmt.executeInsert();
+                    }
                 }
                 db.setTransactionSuccessful();
             } finally {
@@ -598,15 +660,49 @@ public class Queries {
         }
 
         public static void removeAllBlacklisted() {
+            if (db == null || !db.isOpen()) return;
             ContentValues values = new ContentValues(1);
             values.put(ONLINE, 0);
-            db.updateWithOnConflict(TABLE_NAME, values, null, null, SQLiteDatabase.CONFLICT_IGNORE);
+            db.updateWithOnConflict(TABLE_NAME, values, ONLINE + "!=0", null, SQLiteDatabase.CONFLICT_IGNORE);
+        }
+
+        public static void replaceOnlineBlacklist(@NonNull List<Tag> tags) {
+            if (db == null || !db.isOpen()) return;
+            db.beginTransactionNonExclusive();
+            try {
+                ContentValues clear = new ContentValues(1);
+                clear.put(ONLINE, 0);
+                db.updateWithOnConflict(TABLE_NAME, clear, ONLINE + "!=0", null, SQLiteDatabase.CONFLICT_IGNORE);
+                try (SQLiteStatement insertStmt = db.compileStatement(
+                         "INSERT OR IGNORE INTO " + TABLE_NAME + " (" + IDTAG + "," + NAME + "," + TYPE + "," + COUNT + "," + STATUS + "," + ONLINE + ") VALUES (?,?,?,?,?,1)");
+                     SQLiteStatement markStmt = db.compileStatement(
+                         "UPDATE " + TABLE_NAME + " SET " + ONLINE + "=1 WHERE " + IDTAG + "=?")) {
+                    for (Tag tag : tags) {
+                        if (tag == null || tag.getType() == null) continue;
+                        insertStmt.clearBindings();
+                        insertStmt.bindLong(1, tag.getId());
+                        insertStmt.bindString(2, tag.getName());
+                        insertStmt.bindLong(3, tag.getType().getId());
+                        insertStmt.bindLong(4, tag.getCount());
+                        insertStmt.bindLong(5, tag.getStatus().ordinal());
+                        insertStmt.executeInsert();
+
+                        markStmt.clearBindings();
+                        markStmt.bindLong(1, tag.getId());
+                        markStmt.executeUpdateDelete();
+                    }
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
 
         public static void resetAllStatus() {
+            if (db == null || !db.isOpen()) return;
             ContentValues values = new ContentValues(1);
             values.put(STATUS, TagStatus.DEFAULT.ordinal());
-            db.updateWithOnConflict(TABLE_NAME, values, null, null, SQLiteDatabase.CONFLICT_IGNORE);
+            db.updateWithOnConflict(TABLE_NAME, values, STATUS + "!=0", null, SQLiteDatabase.CONFLICT_IGNORE);
         }
 
         /**
@@ -701,18 +797,35 @@ public class Queries {
         }
 
         /**
-         * Insert all tags owned by a gallery and link it using {@link GalleryBridgeTable}
+         * Insert all tags owned by a gallery and link it using {@link GalleryBridgeTable} via prepared statements.
          */
         public static void insertTagsForGallery(GalleryData gallery) {
+            if (db == null || !db.isOpen() || gallery == null) return;
             TagList tags = gallery.getTags();
-            int len;
-            Tag tag;
-            for (TagType t : TagType.values) {
-                len = tags.getCount(t);
-                for (int i = 0; i < len; i++) {
-                    tag = tags.getTag(t, i);
-                    TagTable.insert(tag);//Insert tag
-                    GalleryBridgeTable.insert(gallery.getId(), tag.getId());//Insert link
+            if (tags == null) return;
+            try (SQLiteStatement tagStmt = db.compileStatement(
+                     "INSERT OR IGNORE INTO " + TABLE_NAME + " (" + IDTAG + "," + NAME + "," + TYPE + "," + COUNT + "," + STATUS + ") VALUES (?,?,?,?,?)");
+                 SQLiteStatement bridgeStmt = db.compileStatement(
+                     "INSERT OR IGNORE INTO " + GalleryBridgeTable.TABLE_NAME + " (" + GalleryBridgeTable.ID_GALLERY + "," + GalleryBridgeTable.ID_TAG + ") VALUES (?,?)")) {
+                int gid = gallery.getId();
+                for (TagType t : TagType.values) {
+                    int len = tags.getCount(t);
+                    for (int i = 0; i < len; i++) {
+                        Tag tag = tags.getTag(t, i);
+                        if (tag == null || tag.getType() == null) continue;
+                        tagStmt.clearBindings();
+                        tagStmt.bindLong(1, tag.getId());
+                        tagStmt.bindString(2, tag.getName());
+                        tagStmt.bindLong(3, tag.getType().getId());
+                        tagStmt.bindLong(4, tag.getCount());
+                        tagStmt.bindLong(5, tag.getStatus().ordinal());
+                        tagStmt.executeInsert();
+
+                        bridgeStmt.clearBindings();
+                        bridgeStmt.bindLong(1, gid);
+                        bridgeStmt.bindLong(2, tag.getId());
+                        bridgeStmt.executeInsert();
+                    }
                 }
             }
         }
@@ -750,34 +863,61 @@ public class Queries {
             "); ";
 
         public static void addGallery(GalleryDownloaderV2 downloader) {
+            if (db == null || !db.isOpen() || downloader == null) return;
             Gallery gallery = downloader.getGallery();
-            Queries.GalleryTable.insert(gallery);
-            ContentValues values = new ContentValues(3);
-            values.put(ID_GALLERY, gallery.getId());
-            values.put(RANGE_START, downloader.getStart());
-            values.put(RANGE_END, downloader.getEnd());
-            db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_IGNORE);
+            if (gallery == null) return;
+            db.beginTransactionNonExclusive();
+            try {
+                Queries.GalleryTable.insert(gallery);
+                ContentValues values = new ContentValues(3);
+                values.put(ID_GALLERY, gallery.getId());
+                values.put(RANGE_START, downloader.getStart());
+                values.put(RANGE_END, downloader.getEnd());
+                db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
 
         public static void removeGallery(int id) {
-            boolean favorite = Queries.FavoriteTable.isFavorite(id);
-            if (!favorite) Queries.GalleryTable.delete(id);
-            db.delete(TABLE_NAME, ID_GALLERY + "=?", new String[]{"" + id});
+            if (db == null || !db.isOpen()) return;
+            db.beginTransactionNonExclusive();
+            try {
+                db.delete(TABLE_NAME, ID_GALLERY + "=?", new String[]{"" + id});
+                boolean referencedElsewhere = Queries.FavoriteTable.isFavorite(id)
+                    || Queries.StatusMangaTable.hasStatus(id);
+                if (!referencedElsewhere) {
+                    Queries.GalleryTable.delete(id);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
         }
 
         public static List<GalleryDownloaderManager> getAllDownloads(Context context) {
+            List<GalleryDownloaderManager> managers = new ArrayList<>();
+            if (db == null || !db.isOpen()) return managers;
             String q = "SELECT * FROM %s INNER JOIN %s ON %s=%s";
             String query = String.format(Locale.US, q, GalleryTable.TABLE_NAME, DownloadTable.TABLE_NAME, GalleryTable.IDGALLERY, DownloadTable.ID_GALLERY);
             try (Cursor c = db.rawQuery(query, null)) {
-                List<GalleryDownloaderManager> managers = new ArrayList<>();
-
-                Gallery x;
-                GalleryDownloaderManager m;
+                int count = c.getCount();
+                if (count == 0 || !c.moveToFirst()) return managers;
+                int idIdx = c.getColumnIndex(GalleryTable.IDGALLERY);
+                int startIdx = c.getColumnIndex(RANGE_START);
+                int endIdx = c.getColumnIndex(RANGE_END);
+                List<Integer> ids = new ArrayList<>(count);
+                do {
+                    ids.add(c.getInt(idIdx));
+                } while (c.moveToNext());
+                SparseArray<TagList> tagLists = GalleryBridgeTable.getTagsForGalleries(ids);
                 if (c.moveToFirst()) {
                     do {
-                        x = GalleryTable.cursorToGallery(context, c);
-                        m = new GalleryDownloaderManager(context, x, c.getInt(c.getColumnIndex(RANGE_START)), c.getInt(c.getColumnIndex(RANGE_END)));
-                        managers.add(m);
+                        int gid = c.getInt(idIdx);
+                        TagList tl = tagLists.get(gid);
+                        Gallery x = new Gallery(context, c, tl != null ? tl : new TagList());
+                        managers.add(new GalleryDownloaderManager(context, x, c.getInt(startIdx), c.getInt(endIdx)));
                     } while (c.moveToNext());
                 }
                 return managers;
@@ -830,6 +970,7 @@ public class Queries {
         }
 
         public static void emptyHistory() {
+            if (db == null || !db.isOpen()) return;
             db.delete(TABLE_NAME, null, null);
         }
 
@@ -839,6 +980,116 @@ public class Queries {
                 "DELETE FROM " + TABLE_NAME + " WHERE " + ID + " NOT IN (SELECT " + ID + " FROM " + TABLE_NAME + " ORDER BY " + TIME + " DESC LIMIT ?)",
                 new Object[]{max}
             );
+        }
+    }
+
+    /**
+     * Indexed SQLite search history table replacing legacy SharedPreferences StringSet serialization.
+     */
+    public static class SearchHistoryTable {
+        public static final String TABLE_NAME = "SearchHistory";
+        static final String QUERY = "query";
+        static final String TIME = "time";
+        static final String CREATE_TABLE = "CREATE TABLE IF NOT EXISTS `SearchHistory`(" +
+            "`query` TEXT NOT NULL PRIMARY KEY," +
+            "`time` INT NOT NULL" +
+            ");";
+        private static final int MAX_ENTRIES = 100;
+        private static volatile boolean legacyMigrated = false;
+
+        public static void ensureMigrated(@Nullable Context context) {
+            if (legacyMigrated || context == null || db == null || !db.isOpen()) return;
+            synchronized (SearchHistoryTable.class) {
+                if (legacyMigrated) return;
+                android.content.SharedPreferences prefs = context.getApplicationContext()
+                    .getSharedPreferences("History", Context.MODE_PRIVATE);
+                Set<String> legacy = prefs.getStringSet("history", null);
+                if (legacy != null && !legacy.isEmpty()) {
+                    db.beginTransactionNonExclusive();
+                    try (SQLiteStatement stmt = db.compileStatement(
+                        "INSERT OR IGNORE INTO " + TABLE_NAME + " (" + QUERY + "," + TIME + ") VALUES (?,?)")) {
+                        for (String raw : legacy) {
+                            if (raw == null) continue;
+                            int sep = raw.indexOf('|');
+                            if (sep <= 0 || sep >= raw.length() - 1) continue;
+                            try {
+                                long ts = Long.parseLong(raw.substring(0, sep));
+                                String q = raw.substring(sep + 1).trim();
+                                if (!q.isEmpty()) {
+                                    stmt.clearBindings();
+                                    stmt.bindString(1, q);
+                                    stmt.bindLong(2, ts);
+                                    stmt.executeInsert();
+                                }
+                            } catch (NumberFormatException ignore) {
+                            }
+                        }
+                        db.setTransactionSuccessful();
+                    } finally {
+                        db.endTransaction();
+                    }
+                    prefs.edit().remove("history").apply();
+                }
+                legacyMigrated = true;
+            }
+        }
+
+        public static void add(@Nullable Context context, @NonNull String query) {
+            if (db == null || !db.isOpen()) return;
+            ensureMigrated(context);
+            String trimmed = query.trim();
+            if (trimmed.isEmpty()) return;
+            ContentValues values = new ContentValues(2);
+            values.put(QUERY, trimmed);
+            values.put(TIME, System.currentTimeMillis());
+            db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+            db.execSQL(
+                "DELETE FROM " + TABLE_NAME + " WHERE " + QUERY + " NOT IN (SELECT " + QUERY + " FROM " + TABLE_NAME + " ORDER BY " + TIME + " DESC LIMIT ?)",
+                new Object[]{MAX_ENTRIES}
+            );
+        }
+
+        @NonNull
+        public static List<String> getAll(@Nullable Context context, int limit) {
+            List<String> list = new ArrayList<>();
+            if (db == null || !db.isOpen()) return list;
+            ensureMigrated(context);
+            try (Cursor c = db.query(TABLE_NAME, new String[]{QUERY}, null, null, null, null, TIME + " DESC", limit > 0 ? String.valueOf(limit) : null)) {
+                if (c.moveToFirst()) {
+                    do {
+                        list.add(c.getString(0));
+                    } while (c.moveToNext());
+                }
+            }
+            return list;
+        }
+
+        @NonNull
+        public static List<String> search(@Nullable Context context, @NonNull String prefixOrPart, int limit) {
+            List<String> list = new ArrayList<>();
+            if (db == null || !db.isOpen()) return list;
+            ensureMigrated(context);
+            String q = prefixOrPart.trim();
+            if (q.isEmpty()) return getAll(context, limit);
+            try (Cursor c = db.query(TABLE_NAME, new String[]{QUERY}, QUERY + " LIKE ?", new String[]{'%' + q + '%'}, null, null, TIME + " DESC", String.valueOf(limit))) {
+                if (c.moveToFirst()) {
+                    do {
+                        list.add(c.getString(0));
+                    } while (c.moveToNext());
+                }
+            }
+            return list;
+        }
+
+        public static void delete(@NonNull String query) {
+            if (db == null || !db.isOpen()) return;
+            db.delete(TABLE_NAME, QUERY + "=?", new String[]{query});
+        }
+
+        public static void clear(@Nullable Context context) {
+            if (db == null || !db.isOpen()) return;
+            ensureMigrated(context);
+            db.delete(TABLE_NAME, null, null);
         }
     }
 
@@ -944,11 +1195,56 @@ public class Queries {
         }
 
         public static TagList getTagsForGallery(int id) {
+            if (db == null || !db.isOpen()) return new TagList();
             Cursor c = getTagCursorForGallery(id);
             TagList tagList = new TagList();
             List<Tag> tags = TagTable.getTagsFromCursor(c);
             tagList.addTags(tags);
             return tagList;
+        }
+
+        /**
+         * Batches tag loading for a set of gallery IDs into 1 SQL JOIN per 500 IDs (eliminates N+1 queries).
+         */
+        @NonNull
+        public static SparseArray<TagList> getTagsForGalleries(@NonNull Collection<Integer> galleryIds) {
+            SparseArray<TagList> result = new SparseArray<>(galleryIds.size());
+            if (galleryIds.isEmpty() || db == null || !db.isOpen()) return result;
+            List<Integer> list = new ArrayList<>(galleryIds);
+            TagStatus[] statuses = TagStatus.values();
+            final int chunk = 500;
+            for (int start = 0; start < list.size(); start += chunk) {
+                int end = Math.min(start + chunk, list.size());
+                StringBuilder sb = new StringBuilder((end - start) * 7);
+                for (int i = start; i < end; i++) {
+                    if (i > start) sb.append(',');
+                    sb.append(list.get(i));
+                }
+                String sql = "SELECT gt." + ID_GALLERY + ", t." + TagTable.IDTAG + ", t." + TagTable.NAME +
+                    ", t." + TagTable.COUNT + ", t." + TagTable.TYPE + ", t." + TagTable.STATUS +
+                    " FROM " + TABLE_NAME + " gt INNER JOIN " + TagTable.TABLE_NAME + " t ON gt." + ID_TAG + "=t." + TagTable.IDTAG +
+                    " WHERE gt." + ID_GALLERY + " IN (" + sb + ")";
+                try (Cursor c = db.rawQuery(sql, null)) {
+                    if (c.moveToFirst()) {
+                        do {
+                            int gid = c.getInt(0);
+                            TagList tl = result.get(gid);
+                            if (tl == null) {
+                                tl = new TagList();
+                                result.put(gid, tl);
+                            }
+                            tl.addTag(new Tag(
+                                c.getString(2),
+                                c.getInt(3),
+                                c.getInt(1),
+                                TagType.values[c.getInt(4)],
+                                statuses[c.getInt(5)]
+                            ));
+                        } while (c.moveToNext());
+                    }
+                }
+            }
+            return result;
         }
     }
 
@@ -966,25 +1262,6 @@ public class Queries {
         static final String ID_GALLERY = "id_gallery";
         static final String TIME = "time";
 
-        private static final String TITLE_CLAUSE = String.format(Locale.US, "%s LIKE ? OR %s LIKE ? OR %s LIKE ?",
-            GalleryTable.TITLE_ENG,
-            GalleryTable.TITLE_JP,
-            GalleryTable.TITLE_PRETTY
-        );
-
-        private static final String FAVORITE_JOIN_GALLERY = String.format(Locale.US, "%s INNER JOIN %s ON %s=%s",
-            FavoriteTable.TABLE_NAME,
-            GalleryTable.TABLE_NAME,
-            FavoriteTable.ID_GALLERY,
-            GalleryTable.IDGALLERY
-        );
-
-        public static void addFavorite(Gallery gallery) {
-            GalleryTable.insert(gallery);
-            FavoriteTable.insert(gallery.getId());
-        }
-
-
         static String titleTypeToColumn(TitleType type) {
             switch (type) {
                 case PRETTY:
@@ -997,86 +1274,20 @@ public class Queries {
             return "";
         }
 
-        /**
-         * Get all favorites galleries which title contains <code>query</code>
-         *
-         * @param orderByTitle true if order by title, false order by latest
-         * @return cursor which points to the galleries
-         */
-        public static Cursor getAllFavoriteGalleriesCursor(CharSequence query, boolean orderByTitle, int limit, int offset) {
-            String order = orderByTitle ? titleTypeToColumn(Global.getTitleType()) : FavoriteTable.TIME + " DESC";
-            String param = "%" + query + "%";
-            String limitString = String.format(Locale.US, " %d, %d ", offset, limit);
-            return db.query(FAVORITE_JOIN_GALLERY, null, TITLE_CLAUSE, new String[]{param, param, param}, null, null, order, limitString);
-        }
-
-        /**
-         * Get all favorites galleries
-         *
-         * @return cursor which points to the galleries
-         */
-        public static Cursor getAllFavoriteGalleriesCursor() {
-            String query = String.format(Locale.US, "SELECT * FROM %s WHERE %s IN (SELECT %s FROM %s)",
-                GalleryTable.TABLE_NAME,
-                GalleryTable.IDGALLERY,
-                FavoriteTable.ID_GALLERY,
-                FavoriteTable.TABLE_NAME
-            );
-            return db.rawQuery(query, null);
-        }
-
-        /**
-         * Retrieve all favorite galleries
-         */
-        static List<Gallery> getAllFavoriteGalleries(Context context) {
-            try (Cursor c = getAllFavoriteGalleriesCursor()) {
-                return GalleryTable.cursorToList(context, c);
-            }
-        }
-
         static void insert(int galleryId) {
+            if (db == null || !db.isOpen()) return;
             ContentValues values = new ContentValues(2);
             values.put(ID_GALLERY, galleryId);
             values.put(TIME, new Date().getTime());
             db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_IGNORE);
         }
 
-        public static void removeFavorite(int id) {
-            db.delete(TABLE_NAME, ID_GALLERY + "=?", new String[]{"" + id});
-        }
-
-        public static int countFavorite(@Nullable String text) {
-            if (text == null || text.trim().isEmpty()) return countFavorite();
-            int totalFavorite = 0;
-            String param = "%" + text + "%";
-            try (Cursor c = db.query(FAVORITE_JOIN_GALLERY, new String[]{"COUNT(*)"}, TITLE_CLAUSE, new String[]{param, param, param}, null, null, null)) {
-                if (c.moveToFirst()) {
-                    totalFavorite = c.getInt(0);
-                }
-            }
-            return totalFavorite;
-        }
-
-        public static int countFavorite() {
-            int totalFavorite = 0;
-            String query = "SELECT COUNT(*) FROM " + TABLE_NAME;
-            try (Cursor c = db.rawQuery(query, null)) {
-                if (c.moveToFirst()) {
-                    totalFavorite = c.getInt(0);
-                }
-                return totalFavorite;
-            }
-        }
-
         public static boolean isFavorite(int id) {
+            if (db == null || !db.isOpen()) return false;
             String query = "SELECT 1 FROM " + TABLE_NAME + " WHERE " + ID_GALLERY + "=? LIMIT 1";
             try (Cursor c = db.rawQuery(query, new String[]{"" + id})) {
                 return c.moveToFirst();
             }
-        }
-
-        public static void removeAllFavorite() {
-            db.delete(TABLE_NAME, null, null);
         }
     }
 
@@ -1162,13 +1373,27 @@ public class Queries {
         static final String TIME = "time";
 
         public static void insert(GenericGallery gallery, Status status) {
-            ContentValues values = new ContentValues(3);
-            GalleryTable.insert(gallery);
-            StatusTable.insert(status);
-            values.put(NAME, status.name);
-            values.put(GALLERY, gallery.getId());
-            values.put(TIME, new Date().getTime());
-            db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+            if (db == null || !db.isOpen() || gallery == null || status == null) return;
+            db.beginTransactionNonExclusive();
+            try {
+                ContentValues values = new ContentValues(3);
+                GalleryTable.insert(gallery);
+                StatusTable.insert(status);
+                values.put(NAME, status.name);
+                values.put(GALLERY, gallery.getId());
+                values.put(TIME, new Date().getTime());
+                db.insertWithOnConflict(TABLE_NAME, null, values, SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+
+        public static boolean hasStatus(int id) {
+            if (db == null || !db.isOpen()) return false;
+            try (Cursor c = db.rawQuery("SELECT 1 FROM " + TABLE_NAME + " WHERE " + GALLERY + "=? LIMIT 1", new String[]{"" + id})) {
+                return c.moveToFirst();
+            }
         }
 
         public static void remove(int id) {
@@ -1199,16 +1424,31 @@ public class Queries {
         }
 
         public static Cursor getGalleryOfStatus(String name, String filter, boolean sortByTitle) {
-            String query = String.format("SELECT * FROM %s INNER JOIN %s ON %s=%s WHERE %s=? AND (%s LIKE ? OR %s LIKE ? OR %s LIKE ?) ORDER BY %s",
+            String orderBy = sortByTitle ? FavoriteTable.titleTypeToColumn(Global.getTitleType()) : TIME + " DESC";
+            if (filter == null || filter.isEmpty()) {
+                String query = String.format(Locale.US, "SELECT * FROM %s INNER JOIN %s ON %s=%s WHERE %s=? ORDER BY %s",
+                    GalleryTable.TABLE_NAME, StatusMangaTable.TABLE_NAME,
+                    GalleryTable.IDGALLERY, StatusMangaTable.GALLERY,
+                    StatusMangaTable.NAME, orderBy);
+                return db.rawQuery(query, new String[]{name});
+            }
+            String query = String.format(Locale.US, "SELECT * FROM %s INNER JOIN %s ON %s=%s WHERE %s=? AND (%s LIKE ? OR %s LIKE ? OR %s LIKE ?) ORDER BY %s",
                 GalleryTable.TABLE_NAME, StatusMangaTable.TABLE_NAME,
                 GalleryTable.IDGALLERY, StatusMangaTable.GALLERY,
                 StatusMangaTable.NAME,
                 GalleryTable.TITLE_ENG, GalleryTable.TITLE_JP, GalleryTable.TITLE_PRETTY,
-                sortByTitle ? FavoriteTable.titleTypeToColumn(Global.getTitleType()) : TIME + " DESC"
+                orderBy
             );
             String likeFilter = '%' + filter + '%';
-            LogUtility.d(query);
             return db.rawQuery(query, new String[]{name, likeFilter, likeFilter, likeFilter});
+        }
+
+        @NonNull
+        public static List<Gallery> getGalleriesOfStatus(Context context, String name, String filter, boolean sortByTitle) {
+            if (db == null || !db.isOpen()) return new ArrayList<>();
+            try (Cursor c = getGalleryOfStatus(name, filter, sortByTitle)) {
+                return GalleryTable.cursorToList(context, c);
+            }
         }
 
         public static int getCountPerStatus(String name) {

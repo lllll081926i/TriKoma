@@ -2,9 +2,13 @@ package com.maxwai.nclientv3.ui.search
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,17 +39,20 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -52,26 +60,37 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.api.components.Ranges
@@ -81,24 +100,33 @@ import com.maxwai.nclientv3.api.enums.SpecialTagIds
 import com.maxwai.nclientv3.api.enums.TagStatus
 import com.maxwai.nclientv3.api.enums.TagType
 import com.maxwai.nclientv3.async.database.Queries
-import com.maxwai.nclientv3.components.classes.History
 import com.maxwai.nclientv3.settings.Global
 import com.maxwai.nclientv3.settings.Login
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
-import androidx.compose.material3.rememberModalBottomSheetState
 import com.maxwai.nclientv3.ui.components.Md3ChoiceBottomSheet
 import com.maxwai.nclientv3.ui.components.Md3SheetChoice
 import com.maxwai.nclientv3.ui.components.PageJumpDialog
+import com.maxwai.nclientv3.ui.components.ShimmerPlaceholder
 import com.maxwai.nclientv3.ui.theme.MdSpacing
+import com.maxwai.nclientv3.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 private var customTagIdCounter = 100_000_000
+
+private val SEARCH_TAG_GROUPS: List<Pair<TagType, Int>> = listOf(
+    TagType.PARODY to R.string.parodies,
+    TagType.CHARACTER to R.string.characters,
+    TagType.TAG to R.string.tags,
+    TagType.ARTIST to R.string.artists,
+    TagType.GROUP to R.string.groups,
+    TagType.LANGUAGE to R.string.languages,
+    TagType.CATEGORY to R.string.categories
+)
+
+private fun tagKey(tag: Tag): String = "${tag.type.id}:${tag.name}"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -108,25 +136,45 @@ fun SearchScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val configuration = LocalConfiguration.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val isExpanded = configuration.screenWidthDp >= 720
 
     var query by rememberSaveable { mutableStateOf("") }
     var advancedEnabled by rememberSaveable { mutableStateOf(false) }
-    var filtersExpanded by rememberSaveable { mutableStateOf(true) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
 
-    // Search history backed by the existing History SharedPreferences
-    val historyItems = remember {
-        mutableStateListOf<History>().apply {
+    // SQLite-backed indexed search history (auto-migrates legacy SharedPreferences StringSet)
+    val historyItems = remember { mutableStateListOf<String>() }
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
             if (!Global.isKeepHistory()) {
-                context.getSharedPreferences("History", Context.MODE_PRIVATE).edit().clear().apply()
+                Queries.SearchHistoryTable.clear(appContext)
+                emptyList()
             } else {
-                val saved = context.getSharedPreferences("History", Context.MODE_PRIVATE)
-                    .getStringSet("history", emptySet()) ?: emptySet()
-                addAll(History.setToList(saved))
+                Queries.SearchHistoryTable.getAll(appContext, 50)
             }
         }
+        historyItems.clear()
+        historyItems.addAll(loaded)
+    }
+
+    fun addHistoryEntryAsync(term: String) {
+        historyItems.remove(term)
+        historyItems.add(0, term)
+        scope.launch(Dispatchers.IO) { Queries.SearchHistoryTable.add(appContext, term) }
+    }
+
+    fun deleteHistoryEntryAsync(term: String) {
+        historyItems.remove(term)
+        scope.launch(Dispatchers.IO) { Queries.SearchHistoryTable.delete(term) }
+    }
+
+    fun clearHistoryAsync() {
+        historyItems.clear()
+        scope.launch(Dispatchers.IO) { Queries.SearchHistoryTable.clear(appContext) }
     }
 
     // Ranges state
@@ -137,71 +185,147 @@ fun SearchScreen(
     var toDateVal by rememberSaveable { mutableIntStateOf(Ranges.UNDEFINED) }
     var toDateUnitOrd by rememberSaveable { mutableIntStateOf(-1) }
 
-    // Initial tags asynchronously populated on IO dispatcher so SearchScreen opens without jank
+    // Tag list + reactive status map (local per-chip recomposition instead of recomposing all 7 groups)
     val tagList = remember { mutableStateListOf<Tag>() }
+    val tagStatusMap = remember { mutableStateMapOf<String, TagStatus>() }
     var tagsLoaded by remember { mutableStateOf(false) }
-    var tagStatusVersion by remember { mutableIntStateOf(0) }
 
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    LaunchedEffect(Unit) {
+        val (loaded, initialStatuses) = withContext(Dispatchers.IO) {
             val list = ArrayList<Tag>()
+            val statuses = HashMap<String, TagStatus>()
             val seen = HashSet<String>()
-            fun addUnique(t: Tag) {
-                if (seen.add("${t.type.id}:${t.name}")) list.add(t)
+            fun addUnique(t: Tag, statusOverride: TagStatus? = null) {
+                val k = tagKey(t)
+                if (seen.add(k)) {
+                    list.add(t)
+                    statuses[k] = statusOverride ?: t.status
+                }
             }
             for (type in arrayOf(TagType.TAG, TagType.PARODY, TagType.CHARACTER, TagType.ARTIST, TagType.GROUP)) {
-                Queries.TagTable.getTopTags(type, Global.getFavoriteLimit(context)).forEach { addUnique(it) }
+                Queries.TagTable.getTopTags(type, Global.getFavoriteLimit(appContext)).forEach { addUnique(it) }
             }
             Queries.TagTable.getAllFiltered().forEach { addUnique(it) }
             Queries.TagTable.getTrueAllType(TagType.CATEGORY).forEach { addUnique(it) }
             Queries.TagTable.getTrueAllType(TagType.LANGUAGE).forEach { t ->
-                when {
-                    t.id == SpecialTagIds.LANGUAGE_ENGLISH.toInt() && Global.getOnlyLanguage() == Language.ENGLISH -> t.status = TagStatus.ACCEPTED
-                    t.id == SpecialTagIds.LANGUAGE_JAPANESE.toInt() && Global.getOnlyLanguage() == Language.JAPANESE -> t.status = TagStatus.ACCEPTED
-                    t.id == SpecialTagIds.LANGUAGE_CHINESE.toInt() && Global.getOnlyLanguage() == Language.CHINESE -> t.status = TagStatus.ACCEPTED
+                val langStatus = when {
+                    t.id == SpecialTagIds.LANGUAGE_ENGLISH.toInt() && Global.getOnlyLanguage() == Language.ENGLISH -> TagStatus.ACCEPTED
+                    t.id == SpecialTagIds.LANGUAGE_JAPANESE.toInt() && Global.getOnlyLanguage() == Language.JAPANESE -> TagStatus.ACCEPTED
+                    t.id == SpecialTagIds.LANGUAGE_CHINESE.toInt() && Global.getOnlyLanguage() == Language.CHINESE -> TagStatus.ACCEPTED
+                    else -> t.status
                 }
-                addUnique(t)
+                addUnique(t, langStatus)
             }
             if (Login.useAccountTag()) {
-                Queries.TagTable.getAllOnlineBlacklisted().forEach { addUnique(it) }
+                Queries.TagTable.getAllOnlineBlacklisted().forEach { addUnique(it, TagStatus.AVOIDED) }
             }
-            list
+            list to statuses
         }
         tagList.clear()
         tagList.addAll(loaded)
+        tagStatusMap.clear()
+        tagStatusMap.putAll(initialStatuses)
         tagsLoaded = true
     }
 
+    val groupedTags by remember {
+        derivedStateOf { tagList.groupBy { it.type } }
+    }
+
+    val activeFilterCount by remember {
+        derivedStateOf {
+            var count = 0
+            if (fromPage != Ranges.UNDEFINED) count++
+            if (toPage != Ranges.UNDEFINED) count++
+            if (fromDateVal != Ranges.UNDEFINED && fromDateUnitOrd >= 0) count++
+            if (toDateVal != Ranges.UNDEFINED && toDateUnitOrd >= 0) count++
+            count += tagStatusMap.values.count { it != TagStatus.DEFAULT }
+            count
+        }
+    }
+
     // Dialog states
-    var pageDialogMode by remember { mutableStateOf<String?>(null) } // "from_page", "to_page"
+    var pageDialogMode by remember { mutableStateOf<String?>(null) }
     var unitDialogFrom by remember { mutableStateOf<Boolean?>(null) }
     var timeValueDialogData by remember { mutableStateOf<Pair<Boolean, Ranges.TimeUnit>?>(null) }
     var addTagType by remember { mutableStateOf<TagType?>(null) }
 
+    fun resetAllFilters() {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        fromPage = Ranges.UNDEFINED
+        toPage = Ranges.UNDEFINED
+        fromDateVal = Ranges.UNDEFINED
+        fromDateUnitOrd = -1
+        toDateVal = Ranges.UNDEFINED
+        toDateUnitOrd = -1
+        tagStatusMap.keys.toList().forEach { key ->
+            tagStatusMap[key] = TagStatus.DEFAULT
+        }
+        advancedEnabled = false
+    }
+
     fun submit(explicitQuery: String = query) {
         val trimmed = explicitQuery.trim()
-        if (trimmed.isEmpty() && !advancedEnabled) return
+        val hasFilters = advancedEnabled || activeFilterCount > 0
+        if (trimmed.isEmpty() && !hasFilters) return
         if (trimmed.isNotEmpty() && Global.isKeepHistory()) {
-            val entry = History(trimmed, false)
-            val idx = historyItems.indexOf(entry)
-            if (idx >= 0) historyItems[idx] = entry else historyItems.add(0, entry)
-            context.getSharedPreferences("History", Context.MODE_PRIVATE).edit()
-                .putStringSet("history", History.listToSet(historyItems))
-                .apply()
+            addHistoryEntryAsync(trimmed)
         }
         val ranges = Ranges().apply {
             this.fromPage = fromPage
             this.toPage = toPage
             setFromDate(fromDateVal)
-            setFromDateUnit(if (fromDateUnitOrd >= 0) Ranges.TimeUnit.entries[fromDateUnitOrd] else Ranges.UNDEFINED_DATE)
+            setFromDateUnit(Ranges.TimeUnit.entries.getOrNull(fromDateUnitOrd) ?: Ranges.UNDEFINED_DATE)
             setToDate(toDateVal)
-            setToDateUnit(if (toDateUnitOrd >= 0) Ranges.TimeUnit.entries[toDateUnitOrd] else Ranges.UNDEFINED_DATE)
+            setToDateUnit(Ranges.TimeUnit.entries.getOrNull(toDateUnitOrd) ?: Ranges.UNDEFINED_DATE)
         }
         val selectedTags = ArrayList<Tag>()
-        if (advancedEnabled) {
-            tagList.filterTo(selectedTags) { it.status != TagStatus.DEFAULT }
+        if (hasFilters) {
+            for (tag in tagList) {
+                val st = tagStatusMap[tagKey(tag)] ?: TagStatus.DEFAULT
+                if (st != TagStatus.DEFAULT) {
+                    tag.status = st
+                    selectedTags.add(tag)
+                }
+            }
         }
-        onSubmitSearch(trimmed, advancedEnabled, selectedTags, ranges)
+        onSubmitSearch(trimmed, hasFilters, selectedTags, ranges)
+    }
+
+    val renderFilters: @Composable (Modifier) -> Unit = { filterMod ->
+        SearchFiltersContent(
+            fromPage = fromPage,
+            toPage = toPage,
+            fromDateVal = fromDateVal,
+            fromDateUnitOrd = fromDateUnitOrd,
+            toDateVal = toDateVal,
+            toDateUnitOrd = toDateUnitOrd,
+            tagsLoaded = tagsLoaded,
+            groupedTags = groupedTags,
+            tagStatusMap = tagStatusMap,
+            onOpenFromPage = { pageDialogMode = "from_page" },
+            onOpenToPage = { pageDialogMode = "to_page" },
+            onOpenFromTime = { unitDialogFrom = true },
+            onOpenToTime = { unitDialogFrom = false },
+            onToggleTag = { tag, canAvoid ->
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val k = tagKey(tag)
+                val current = tagStatusMap[k] ?: TagStatus.DEFAULT
+                val next = if (canAvoid) {
+                    when (current) {
+                        TagStatus.DEFAULT -> TagStatus.ACCEPTED
+                        TagStatus.ACCEPTED -> TagStatus.AVOIDED
+                        TagStatus.AVOIDED -> TagStatus.DEFAULT
+                    }
+                } else {
+                    if (current == TagStatus.ACCEPTED) TagStatus.DEFAULT else TagStatus.ACCEPTED
+                }
+                tagStatusMap[k] = next
+                advancedEnabled = true
+            },
+            onAddTag = { type -> addTagType = type },
+            modifier = filterMod
+        )
     }
 
     Scaffold(
@@ -218,12 +342,27 @@ fun SearchScreen(
                     }
                 },
                 actions = {
+                    if (activeFilterCount > 0) {
+                        TextButton(onClick = ::resetAllFilters) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.reset))
+                        }
+                    }
                     if (!isExpanded) {
                         IconButton(onClick = { filtersExpanded = !filtersExpanded }) {
-                            Icon(
-                                imageVector = if (filtersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
-                                contentDescription = stringResource(R.string.options)
-                            )
+                            BadgedBox(
+                                badge = {
+                                    if (activeFilterCount > 0) {
+                                        Badge { Text(activeFilterCount.toString()) }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (filtersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                                    contentDescription = stringResource(R.string.filters)
+                                )
+                            }
                         }
                     }
                 }
@@ -237,239 +376,6 @@ fun SearchScreen(
             )
         }
     ) { innerPadding ->
-        val searchBoxSection: @Composable (Modifier) -> Unit = { boxMod ->
-            Column(
-                modifier = boxMod,
-                verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.search)) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.reset))
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submit() }),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (historyItems.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = stringResource(R.string.history),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    LazyColumn(
-                        modifier = Modifier.weight(1f, fill = false),
-                        contentPadding = PaddingValues(bottom = MdSpacing.md)
-                    ) {
-                        items(
-                            items = historyItems,
-                            key = { it.value },
-                            contentType = { "history_row" }
-                        ) { entry ->
-                            ListItem(
-                                headlineContent = { Text(entry.value) },
-                                leadingContent = {
-                                    Icon(Icons.Rounded.History, contentDescription = null)
-                                },
-                                trailingContent = {
-                                    Row {
-                                        IconButton(onClick = { query = entry.value }) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.edit))
-                                        }
-                                        IconButton(onClick = {
-                                            historyItems.remove(entry)
-                                            context.getSharedPreferences("History", Context.MODE_PRIVATE).edit()
-                                                .putStringSet("history", History.listToSet(historyItems))
-                                                .apply()
-                                        }) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.delete))
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.clickable { submit(entry.value) }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                        }
-                    }
-                }
-            }
-        }
-
-        val filtersSection: @Composable (Modifier) -> Unit = { filterMod ->
-            // Read version so chip status updates recompose smoothly
-            @Suppress("UNUSED_EXPRESSION")
-            tagStatusVersion
-            Column(
-                modifier = filterMod.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(MdSpacing.md)
-            ) {
-                // Ranges card
-                ElevatedCard(
-                    shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MdSpacing.md),
-                        verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.page_range),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
-                        ) {
-                            OutlinedButton(
-                                onClick = { pageDialogMode = "from_page" },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    if (fromPage == Ranges.UNDEFINED) stringResource(R.string.from_page)
-                                    else "${stringResource(R.string.from_page)} $fromPage"
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { pageDialogMode = "to_page" },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    if (toPage == Ranges.UNDEFINED) stringResource(R.string.to_page)
-                                    else "${stringResource(R.string.to_page)} $toPage"
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = stringResource(R.string.upload_time),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = MdSpacing.xs)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
-                        ) {
-                            OutlinedButton(
-                                onClick = { unitDialogFrom = true },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val label = if (fromDateVal == Ranges.UNDEFINED || fromDateUnitOrd < 0) {
-                                    stringResource(R.string.from_time)
-                                } else {
-                                    "$fromDateVal ${Ranges.TimeUnit.entries[fromDateUnitOrd].`val`.uppercaseChar()}"
-                                }
-                                Text(label)
-                            }
-                            OutlinedButton(
-                                onClick = { unitDialogFrom = false },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val label = if (toDateVal == Ranges.UNDEFINED || toDateUnitOrd < 0) {
-                                    stringResource(R.string.to_time)
-                                } else {
-                                    "$toDateVal ${Ranges.TimeUnit.entries[toDateUnitOrd].`val`.uppercaseChar()}"
-                                }
-                                Text(label)
-                            }
-                        }
-                    }
-                }
-
-                // Tag groups
-                val tagGroups = listOf(
-                    TagType.PARODY to R.string.parodies,
-                    TagType.CHARACTER to R.string.characters,
-                    TagType.TAG to R.string.tags,
-                    TagType.ARTIST to R.string.artists,
-                    TagType.GROUP to R.string.groups,
-                    TagType.LANGUAGE to R.string.languages,
-                    TagType.CATEGORY to R.string.categories
-                )
-
-                tagGroups.forEach { (type, titleRes) ->
-                    val groupTags = tagList.filter { it.type == type }
-                    val canAdd = type != TagType.LANGUAGE && type != TagType.CATEGORY
-                    Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)) {
-                        Text(
-                            text = stringResource(titleRes),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(MdSpacing.xxs)
-                        ) {
-                            groupTags.forEach { tag ->
-                                val isAccepted = tag.status == TagStatus.ACCEPTED
-                                val isAvoided = tag.status == TagStatus.AVOIDED
-                                FilterChip(
-                                    selected = isAccepted || isAvoided,
-                                    onClick = {
-                                        if (canAdd) {
-                                            tag.updateStatus()
-                                        } else {
-                                            tag.status = if (isAccepted) TagStatus.DEFAULT else TagStatus.ACCEPTED
-                                        }
-                                        tagStatusVersion++
-                                        advancedEnabled = true
-                                    },
-                                    label = { Text(tag.name) },
-                                    leadingIcon = when {
-                                        isAccepted -> {
-                                            { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                        }
-                                        isAvoided -> {
-                                            { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                        }
-                                        else -> null
-                                    },
-                                    colors = if (isAvoided) {
-                                        FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                                            selectedLeadingIconColor = MaterialTheme.colorScheme.onErrorContainer
-                                        )
-                                    } else {
-                                        FilterChipDefaults.filterChipColors()
-                                    }
-                                )
-                            }
-                            if (canAdd) {
-                                AssistChip(
-                                    onClick = { addTagType = type },
-                                    label = { Text(stringResource(R.string.add)) },
-                                    leadingIcon = {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(104.dp))
-            }
-        }
-
         if (isExpanded) {
             Row(
                 modifier = Modifier
@@ -478,8 +384,69 @@ fun SearchScreen(
                     .padding(horizontal = MdSpacing.lg, vertical = MdSpacing.sm),
                 horizontalArrangement = Arrangement.spacedBy(MdSpacing.lg)
             ) {
-                searchBoxSection(Modifier.weight(0.45f).fillMaxSize())
-                filtersSection(Modifier.weight(0.55f).fillMaxSize())
+                Column(
+                    modifier = Modifier
+                        .weight(0.45f)
+                        .fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+                ) {
+                    SearchInputBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        onSubmit = { submit() }
+                    )
+                    if (historyItems.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.search_history),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(onClick = ::clearHistoryAsync) {
+                                Text(stringResource(R.string.clear_history))
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(bottom = 96.dp)
+                        ) {
+                            items(
+                                items = historyItems,
+                                key = { it },
+                                contentType = { "history_row" }
+                            ) { entry ->
+                                ListItem(
+                                    headlineContent = { Text(entry, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    leadingContent = { Icon(Icons.Rounded.History, contentDescription = null) },
+                                    trailingContent = {
+                                        Row {
+                                            IconButton(onClick = { query = entry }) {
+                                                Icon(Icons.Rounded.Edit, contentDescription = stringResource(R.string.edit))
+                                            }
+                                            IconButton(onClick = { deleteHistoryEntryAsync(entry) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = stringResource(R.string.delete))
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .clickable { submit(entry) }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            }
+                        }
+                    }
+                }
+                renderFilters(
+                    Modifier
+                        .weight(0.55f)
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                )
             }
         } else {
             Column(
@@ -490,52 +457,43 @@ fun SearchScreen(
                     .padding(horizontal = MdSpacing.md, vertical = MdSpacing.sm),
                 verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(stringResource(R.string.search)) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.reset))
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.extraLarge,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submit() }),
-                    modifier = Modifier.fillMaxWidth()
+                SearchInputBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    onSubmit = { submit() }
                 )
 
                 if (historyItems.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.history),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = stringResource(R.string.search_history),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(onClick = ::clearHistoryAsync) {
+                            Text(stringResource(R.string.clear_history))
+                        }
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        historyItems.take(10).forEach { entry ->
+                        historyItems.take(12).forEach { entry ->
                             FilterChip(
                                 selected = false,
-                                onClick = { submit(entry.value) },
-                                label = { Text(entry.value, maxLines = 1) },
+                                onClick = { submit(entry) },
+                                label = { Text(entry, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 trailingIcon = {
                                     Icon(
                                         imageVector = Icons.Rounded.Close,
                                         contentDescription = stringResource(R.string.delete),
                                         modifier = Modifier
                                             .size(16.dp)
-                                            .clickable {
-                                                historyItems.remove(entry)
-                                                context.getSharedPreferences("History", Context.MODE_PRIVATE).edit()
-                                                    .putStringSet("history", History.listToSet(historyItems))
-                                                    .apply()
-                                            }
+                                            .clickable { deleteHistoryEntryAsync(entry) }
                                     )
                                 }
                             )
@@ -543,152 +501,49 @@ fun SearchScreen(
                     }
                 }
 
-                AnimatedVisibility(visible = filtersExpanded) {
-                    // Reuse unified filtersSection so phone (<720dp) reads tagStatusVersion and updates chips immediately!
-                    Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.md)) {
-                        @Suppress("UNUSED_EXPRESSION")
-                        tagStatusVersion
-                        ElevatedCard(
-                            shape = MaterialTheme.shapes.large,
-                            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                // 精简折叠高级筛选开关条：未展开时保持搜索页极其干净，点击即平滑展开
+                Surface(
+                    onClick = { filtersExpanded = !filtersExpanded },
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = MdSpacing.md, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(MdSpacing.md),
-                                verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.page_range),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { pageDialogMode = "from_page" },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            if (fromPage == Ranges.UNDEFINED) stringResource(R.string.from_page)
-                                            else "${stringResource(R.string.from_page)} $fromPage"
-                                        )
-                                    }
-                                    OutlinedButton(
-                                        onClick = { pageDialogMode = "to_page" },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            if (toPage == Ranges.UNDEFINED) stringResource(R.string.to_page)
-                                            else "${stringResource(R.string.to_page)} $toPage"
-                                        )
-                                    }
-                                }
-
-                                Text(
-                                    text = stringResource(R.string.upload_time),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(top = MdSpacing.xs)
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { unitDialogFrom = true },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        val label = if (fromDateVal == Ranges.UNDEFINED || fromDateUnitOrd < 0) {
-                                            stringResource(R.string.from_time)
-                                        } else {
-                                            "$fromDateVal ${Ranges.TimeUnit.entries[fromDateUnitOrd].`val`.uppercaseChar()}"
-                                        }
-                                        Text(label)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { unitDialogFrom = false },
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        val label = if (toDateVal == Ranges.UNDEFINED || toDateUnitOrd < 0) {
-                                            stringResource(R.string.to_time)
-                                        } else {
-                                            "$toDateVal ${Ranges.TimeUnit.entries[toDateUnitOrd].`val`.uppercaseChar()}"
-                                        }
-                                        Text(label)
-                                    }
-                                }
-                            }
-                        }
-
-                        val groupedTags = remember(tagList.size, tagStatusVersion) {
-                            tagList.groupBy { it.type }
-                        }
-                        val tagGroups = remember {
-                            listOf(
-                                TagType.PARODY to R.string.parodies,
-                                TagType.CHARACTER to R.string.characters,
-                                TagType.TAG to R.string.tags,
-                                TagType.ARTIST to R.string.artists,
-                                TagType.GROUP to R.string.groups,
-                                TagType.LANGUAGE to R.string.languages,
-                                TagType.CATEGORY to R.string.categories
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (activeFilterCount > 0) {
+                                    "${stringResource(R.string.filters)} ($activeFilterCount)"
+                                } else {
+                                    stringResource(R.string.filters)
+                                },
+                                style = MaterialTheme.typography.titleSmall
                             )
                         }
-
-                        tagGroups.forEach { (type, titleRes) ->
-                            val groupTags = groupedTags[type].orEmpty()
-                            val canAdd = type != TagType.LANGUAGE && type != TagType.CATEGORY
-                            Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)) {
-                                Text(
-                                    text = stringResource(titleRes),
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
-                                    verticalArrangement = Arrangement.spacedBy(MdSpacing.xxs)
-                                ) {
-                                    groupTags.forEach { tag ->
-                                        val isAccepted = tag.status == TagStatus.ACCEPTED
-                                        val isAvoided = tag.status == TagStatus.AVOIDED
-                                        FilterChip(
-                                            selected = isAccepted || isAvoided,
-                                            onClick = {
-                                                if (canAdd) tag.updateStatus()
-                                                else tag.status = if (isAccepted) TagStatus.DEFAULT else TagStatus.ACCEPTED
-                                                tagStatusVersion++
-                                                advancedEnabled = true
-                                            },
-                                            label = { Text(tag.name) },
-                                            leadingIcon = when {
-                                                isAccepted -> ({ Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) })
-                                                isAvoided -> ({ Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp)) })
-                                                else -> null
-                                            },
-                                            colors = if (isAvoided) {
-                                                FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onErrorContainer
-                                                )
-                                            } else FilterChipDefaults.filterChipColors()
-                                        )
-                                    }
-                                    if (canAdd) {
-                                        AssistChip(
-                                            onClick = { addTagType = type },
-                                            label = { Text(stringResource(R.string.add)) },
-                                            leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(104.dp))
+                        Icon(
+                            imageVector = if (filtersExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Tune,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                }
+
+                AnimatedVisibility(
+                    visible = filtersExpanded,
+                    enter = expandVertically(NClientMotion.snappySpring()) + fadeIn(NClientMotion.enterTween()),
+                    exit = shrinkVertically(NClientMotion.snappySpring()) + fadeOut(NClientMotion.exitTween())
+                ) {
+                    renderFilters(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -723,10 +578,10 @@ fun SearchScreen(
         )
     }
 
-    // Time unit picker (MD3 BottomSheet)
+    // Time unit picker
     unitDialogFrom?.let { isFrom ->
         val currentOrd = if (isFrom) fromDateUnitOrd else toDateUnitOrd
-        val currentUnit = currentOrd.takeIf { it in Ranges.TimeUnit.entries.indices }?.let { Ranges.TimeUnit.entries[it] }
+        val currentUnit = Ranges.TimeUnit.entries.getOrNull(currentOrd)
         Md3ChoiceBottomSheet(
             title = stringResource(R.string.choose_unit),
             headerIcon = Icons.Rounded.Schedule,
@@ -735,7 +590,7 @@ fun SearchScreen(
                 Md3SheetChoice(unit, stringResource(unit.string))
             },
             footerContent = {
-                androidx.compose.material3.FilledTonalButton(
+                FilledTonalButton(
                     onClick = {
                         if (isFrom) {
                             fromDateVal = Ranges.UNDEFINED
@@ -795,25 +650,21 @@ fun SearchScreen(
         )
     }
 
-    // Add tag autocomplete BottomSheet (MD3) - 使用 IO 异步过滤避免大标签库阻塞主线程
+    // Add tag autocomplete BottomSheet (SQL LIMIT 30)
     addTagType?.let { type ->
         var tagInput by remember(type) { mutableStateOf("") }
         val suggestions = remember(type) { mutableStateListOf<Tag>() }
-        androidx.compose.runtime.LaunchedEffect(type, tagInput) {
+        LaunchedEffect(type, tagInput) {
             val q = tagInput.trim().lowercase(Locale.US)
-            if (q.isNotEmpty()) kotlinx.coroutines.delay(150)
-            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (q.isNotEmpty()) delay(150)
+            val loaded = withContext(Dispatchers.IO) {
                 val list = ArrayList<Tag>(30)
-                Queries.TagTable.getFilterCursor(q, type, false, false)?.use { cursor ->
+                Queries.TagTable.getFilterCursor(q, type, false, false, 30)?.use { cursor ->
                     if (cursor.moveToFirst()) {
-                        var count = 0
                         do {
                             val t = Queries.TagTable.cursorToTag(cursor)
-                            if (t != null) {
-                                list.add(t)
-                                count++
-                            }
-                        } while (cursor.moveToNext() && count < 30)
+                            if (t != null) list.add(t)
+                        } while (cursor.moveToNext())
                     }
                 }
                 list
@@ -858,16 +709,17 @@ fun SearchScreen(
                     ) { suggestion ->
                         Surface(
                             onClick = {
-                                suggestion.status = TagStatus.ACCEPTED
-                                if (tagList.none { it.name == suggestion.name && it.type == suggestion.type }) {
+                                val k = tagKey(suggestion)
+                                if (tagList.none { tagKey(it) == k }) {
                                     tagList.add(suggestion)
                                 }
-                                tagStatusVersion++
+                                tagStatusMap[k] = TagStatus.ACCEPTED
                                 advancedEnabled = true
                                 addTagType = null
                             },
                             shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier.animateItem()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -890,7 +742,7 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
                 ) {
-                    androidx.compose.material3.FilledTonalButton(
+                    FilledTonalButton(
                         onClick = { addTagType = null },
                         shape = RoundedCornerShape(50),
                         modifier = Modifier.weight(1f)
@@ -906,11 +758,11 @@ fun SearchScreen(
                                     val tag = withContext(Dispatchers.IO) {
                                         Queries.TagTable.searchTag(normalized, type)
                                     } ?: Tag(normalized, 0, customTagIdCounter++, type, TagStatus.ACCEPTED)
-                                    tag.status = TagStatus.ACCEPTED
-                                    if (tagList.none { it.name == tag.name && it.type == tag.type }) {
+                                    val k = tagKey(tag)
+                                    if (tagList.none { tagKey(it) == k }) {
                                         tagList.add(tag)
                                     }
-                                    tagStatusVersion++
+                                    tagStatusMap[k] = TagStatus.ACCEPTED
                                     advancedEnabled = true
                                 }
                             }
@@ -923,5 +775,191 @@ fun SearchScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SearchInputBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        placeholder = { Text(stringResource(R.string.quick_search_hint)) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.reset))
+                }
+            }
+        },
+        singleLine = true,
+        shape = MaterialTheme.shapes.extraLarge,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SearchFiltersContent(
+    fromPage: Int,
+    toPage: Int,
+    fromDateVal: Int,
+    fromDateUnitOrd: Int,
+    toDateVal: Int,
+    toDateUnitOrd: Int,
+    tagsLoaded: Boolean,
+    groupedTags: Map<TagType, List<Tag>>,
+    tagStatusMap: Map<String, TagStatus>,
+    onOpenFromPage: () -> Unit,
+    onOpenToPage: () -> Unit,
+    onOpenFromTime: () -> Unit,
+    onOpenToTime: () -> Unit,
+    onToggleTag: (Tag, Boolean) -> Unit,
+    onAddTag: (TagType) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MdSpacing.md)
+    ) {
+        ElevatedCard(
+            shape = MaterialTheme.shapes.large,
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(MdSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+            ) {
+                Text(
+                    text = stringResource(R.string.page_range),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
+                ) {
+                    OutlinedButton(onClick = onOpenFromPage, modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (fromPage == Ranges.UNDEFINED) stringResource(R.string.from_page)
+                            else "${stringResource(R.string.from_page)} $fromPage",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(onClick = onOpenToPage, modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (toPage == Ranges.UNDEFINED) stringResource(R.string.to_page)
+                            else "${stringResource(R.string.to_page)} $toPage",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.upload_time),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = MdSpacing.xs)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
+                ) {
+                    OutlinedButton(onClick = onOpenFromTime, modifier = Modifier.weight(1f)) {
+                        val unit = Ranges.TimeUnit.entries.getOrNull(fromDateUnitOrd)
+                        val label = if (fromDateVal == Ranges.UNDEFINED || unit == null) {
+                            stringResource(R.string.from_time)
+                        } else {
+                            "$fromDateVal ${unit.`val`.uppercaseChar()}"
+                        }
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(onClick = onOpenToTime, modifier = Modifier.weight(1f)) {
+                        val unit = Ranges.TimeUnit.entries.getOrNull(toDateUnitOrd)
+                        val label = if (toDateVal == Ranges.UNDEFINED || unit == null) {
+                            stringResource(R.string.to_time)
+                        } else {
+                            "$toDateVal ${unit.`val`.uppercaseChar()}"
+                        }
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        if (!tagsLoaded) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)
+            ) {
+                repeat(12) { idx ->
+                    ShimmerPlaceholder(
+                        modifier = Modifier
+                            .width((64 + (idx % 4) * 20).dp)
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                }
+            }
+        } else {
+            SEARCH_TAG_GROUPS.forEach { (type, titleRes) ->
+                val groupTags = groupedTags[type].orEmpty()
+                val canAdd = type != TagType.LANGUAGE && type != TagType.CATEGORY
+                Column(verticalArrangement = Arrangement.spacedBy(MdSpacing.xs)) {
+                    Text(
+                        text = stringResource(titleRes),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(MdSpacing.xxs)
+                    ) {
+                        groupTags.forEach { tag ->
+                            val status = tagStatusMap[tagKey(tag)] ?: TagStatus.DEFAULT
+                            val isAccepted = status == TagStatus.ACCEPTED
+                            val isAvoided = status == TagStatus.AVOIDED
+                            FilterChip(
+                                selected = isAccepted || isAvoided,
+                                onClick = { onToggleTag(tag, canAdd) },
+                                label = { Text(tag.name) },
+                                leadingIcon = when {
+                                    isAccepted -> ({ Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) })
+                                    isAvoided -> ({ Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp)) })
+                                    else -> null
+                                },
+                                colors = if (isAvoided) {
+                                    FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        selectedLeadingIconColor = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                } else {
+                                    FilterChipDefaults.filterChipColors()
+                                }
+                            )
+                        }
+                        if (canAdd) {
+                            AssistChip(
+                                onClick = { onAddTag(type) },
+                                label = { Text(stringResource(R.string.add)) },
+                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(104.dp))
     }
 }

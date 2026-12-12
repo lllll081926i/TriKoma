@@ -72,7 +72,7 @@ public class TagV2 {
 
 
     public static boolean maxTagReached() {
-        return getListPrefer(Global.removeAvoidedGalleries()).size() >= MAXTAGS;
+        return Queries.TagTable.countPreferred(Global.removeAvoidedGalleries()) >= MAXTAGS;
     }
 
     public static void updateMinCount(Context context, int min) {

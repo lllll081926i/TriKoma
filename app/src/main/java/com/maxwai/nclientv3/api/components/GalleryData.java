@@ -14,14 +14,18 @@ import androidx.annotation.Nullable;
 
 import com.maxwai.nclientv3.api.enums.ImageType;
 import com.maxwai.nclientv3.api.enums.SpecialTagIds;
+import com.maxwai.nclientv3.api.enums.TagStatus;
+import com.maxwai.nclientv3.api.enums.TagType;
 import com.maxwai.nclientv3.api.enums.TitleType;
 import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.files.GalleryFolder;
 import com.maxwai.nclientv3.utility.Utility;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
@@ -39,22 +43,27 @@ public class GalleryData implements Parcelable {
         }
     };
     @NonNull
-    private Date uploadDate = new Date(0);
+    private Date uploadDate;
     private int favoriteCount, id, pageCount, mediaId;
     @NonNull
-    private String[] titles = new String[]{"", "", ""};
+    private String[] titles;
     @NonNull
-    private TagList tags = new TagList();
+    private TagList tags;
     @NonNull
-    private Page cover = new Page(), thumbnail = new Page();
+    private Page cover, thumbnail;
     @NonNull
-    private ArrayList<Page> pages = new ArrayList<>();
+    private ArrayList<Page> pages;
     private boolean valid = true;
     private boolean checkedExt = false;
     private boolean changedInfo = false;
-    private boolean isDeleted = false;
 
     private GalleryData() {
+        uploadDate = new Date(0);
+        titles = new String[]{"", "", ""};
+        tags = new TagList();
+        cover = new Page();
+        thumbnail = new Page();
+        pages = new ArrayList<>(0);
     }
 
     public GalleryData(JsonReader jr) throws IOException {
@@ -62,7 +71,99 @@ public class GalleryData implements Parcelable {
     }
 
     public GalleryData(JsonReader jr, boolean persistTagsToDb) throws IOException {
+        uploadDate = new Date(0);
+        titles = new String[]{"", "", ""};
+        tags = new TagList();
+        cover = new Page();
+        thumbnail = new Page();
+        pages = new ArrayList<>();
         parseJSON(jr, persistTagsToDb);
+    }
+
+    /**
+     * Direct JSONObject constructor used by InspectorV3.doSingleV2() — eliminates re-serializing and double-parsing JSON.
+     */
+    public GalleryData(@NonNull JSONObject obj, boolean persistTagsToDb) {
+        uploadDate = new Date(obj.optLong("upload_date", 0L) * 1000L);
+        favoriteCount = obj.optInt("num_favorites", 0);
+        pageCount = obj.optInt("num_pages", 0);
+        String mediaStr = obj.optString("media_id", "");
+        int parsedMedia = 0;
+        if (!mediaStr.isEmpty()) {
+            try {
+                parsedMedia = Integer.parseInt(mediaStr);
+            } catch (NumberFormatException ignored) {
+                parsedMedia = obj.optInt("media_id", 0);
+            }
+        } else {
+            parsedMedia = obj.optInt("media_id", 0);
+        }
+        mediaId = parsedMedia;
+        id = obj.optInt("id", SpecialTagIds.INVALID_ID);
+        if (obj.has("error")) valid = false;
+
+        titles = new String[]{"", "", ""};
+        JSONObject titleObj = obj.optJSONObject("title");
+        if (titleObj != null) {
+            setTitle(TitleType.JAPANESE, titleObj.isNull("japanese") ? "" : titleObj.optString("japanese", ""));
+            setTitle(TitleType.ENGLISH, titleObj.isNull("english") ? "" : titleObj.optString("english", ""));
+            setTitle(TitleType.PRETTY, titleObj.isNull("pretty") ? "" : titleObj.optString("pretty", ""));
+        }
+
+        JSONObject coverObj = obj.optJSONObject("cover");
+        cover = coverObj != null
+            ? new Page(ImageType.COVER, coverObj.optString("path", null), coverObj.optString("thumbnail", null), 0, coverObj.optInt("width", 0), coverObj.optInt("height", 0))
+            : new Page();
+        JSONObject thumbObj = obj.optJSONObject("thumbnail");
+        thumbnail = thumbObj != null
+            ? new Page(ImageType.THUMBNAIL, thumbObj.optString("path", null), thumbObj.optString("thumbnail", null), 0, thumbObj.optInt("width", 0), thumbObj.optInt("height", 0))
+            : new Page();
+
+        JSONArray pagesArr = obj.optJSONArray("pages");
+        if (pagesArr != null && pagesArr.length() > 0) {
+            int len = pagesArr.length();
+            pages = new ArrayList<>(len);
+            for (int i = 0; i < len; i++) {
+                JSONObject p = pagesArr.optJSONObject(i);
+                if (p == null) continue;
+                pages.add(new Page(
+                    ImageType.PAGE,
+                    p.isNull("path") ? null : p.optString("path", null),
+                    p.isNull("thumbnail") ? null : p.optString("thumbnail", null),
+                    i,
+                    p.optInt("width", 0),
+                    p.optInt("height", 0)
+                ));
+            }
+            if (pageCount <= 0) pageCount = pages.size();
+        } else {
+            pages = new ArrayList<>(0);
+        }
+
+        tags = new TagList();
+        JSONArray tagsArr = obj.optJSONArray("tags");
+        if (tagsArr != null && tagsArr.length() > 0) {
+            List<Tag> batch = persistTagsToDb ? new ArrayList<>(tagsArr.length()) : null;
+            for (int i = 0; i < tagsArr.length(); i++) {
+                JSONObject t = tagsArr.optJSONObject(i);
+                if (t == null) continue;
+                TagType type = TagType.typeByName(t.optString("type", ""));
+                if (type == null) continue;
+                Tag created = new Tag(
+                    t.optString("name", ""),
+                    t.optInt("count", 0),
+                    t.optInt("id", 0),
+                    type,
+                    TagStatus.DEFAULT
+                );
+                if (batch != null) batch.add(created);
+                tags.addTag(created);
+            }
+            if (batch != null && !batch.isEmpty()) {
+                Queries.TagTable.insertAll(batch);
+            }
+            tags.sort((o1, o2) -> o2.getCount() - o1.getCount());
+        }
     }
 
     public GalleryData(@Nullable Context ignored, Cursor cursor, @NonNull TagList tagList) {
@@ -70,11 +171,15 @@ public class GalleryData implements Parcelable {
         mediaId = cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MEDIAID));
         favoriteCount = cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.FAVORITE_COUNT));
 
+        titles = new String[]{"", "", ""};
         titles[TitleType.JAPANESE.ordinal()] = cursor.getString(Queries.getColumnFromName(cursor, Queries.GalleryTable.TITLE_JP));
         titles[TitleType.PRETTY.ordinal()] = cursor.getString(Queries.getColumnFromName(cursor, Queries.GalleryTable.TITLE_PRETTY));
         titles[TitleType.ENGLISH.ordinal()] = cursor.getString(Queries.getColumnFromName(cursor, Queries.GalleryTable.TITLE_ENG));
 
         uploadDate = new Date(cursor.getLong(Queries.getColumnFromName(cursor, Queries.GalleryTable.UPLOAD)));
+        cover = new Page();
+        thumbnail = new Page();
+        pages = new ArrayList<>(0);
         readPagePath(cursor.getString(Queries.getColumnFromName(cursor, Queries.GalleryTable.PAGES)));
         pageCount = pages.size();
         this.tags = tagList;
@@ -113,10 +218,6 @@ public class GalleryData implements Parcelable {
 
     public boolean hasUpdatedInfo() {
         return changedInfo;
-    }
-
-    public boolean isDeleted() {
-        return isDeleted;
     }
 
     private void parseJSON(JsonReader jr, boolean persistTagsToDb) throws IOException {
@@ -331,22 +432,26 @@ public class GalleryData implements Parcelable {
     private void readPagePathNew(String path) {
         String[] parts = path.split(";");
         if (parts.length < 3) return;
+        int pageCountParsed = Math.max(0, parts.length - 3);
+        pages = new ArrayList<>(pageCountParsed);
         if (parts[1].startsWith("http")) {
             changedInfo = true;
-            cover = new Page(ImageType.COVER, Uri.parse(parts[1]));
-            thumbnail = new Page(ImageType.THUMBNAIL, Uri.parse(parts[2]));
+            cover = new Page(ImageType.COVER, parts[1], null, 0);
+            thumbnail = new Page(ImageType.THUMBNAIL, parts[2], null, 0);
             int absolutePage = 0;
             for (int i = 3; i < parts.length; i++) {
-                pages.add(new Page(ImageType.PAGE, Uri.parse(parts[i]), null, absolutePage++));
+                pages.add(new Page(ImageType.PAGE, parts[i], null, absolutePage++));
             }
             return;
         }
         String host = Utility.getHost();
-        cover = new Page(ImageType.COVER, Uri.parse("https://t1." + host + "/galleries/" + mediaId + parts[1]));
-        thumbnail = new Page(ImageType.THUMBNAIL, Uri.parse("https://t1." + host + "/galleries/" + mediaId + parts[2]));
+        String thumbPrefix = "https://t1." + host + "/galleries/" + mediaId;
+        String imgPrefix = "https://i1." + host + "/galleries/" + mediaId;
+        cover = new Page(ImageType.COVER, thumbPrefix + parts[1], null, 0);
+        thumbnail = new Page(ImageType.THUMBNAIL, thumbPrefix + parts[2], null, 0);
         int absolutePage = 0;
         for (int i = 3; i < parts.length; i++) {
-            pages.add(new Page(ImageType.PAGE, Uri.parse("https://i1." + host + "/galleries/" + mediaId + parts[i]), null, absolutePage++));
+            pages.add(new Page(ImageType.PAGE, imgPrefix + parts[i], null, absolutePage++));
         }
     }
 

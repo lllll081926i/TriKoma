@@ -98,10 +98,8 @@ class PINActivity : GeneralActivity() {
             })
         }
 
-        Global.initFromShared(this)
-
         setContent {
-            NClientTheme {
+            NClientTheme(showPrivacyShield = false) {
                 LockGateScreen(
                     isUnlocked = isUnlocked,
                     errorMessage = authErrorText,
@@ -189,7 +187,7 @@ private fun LockGateScreen(
     LaunchedEffect(Unit) { entered = true }
 
     val pulse = rememberInfiniteTransition(label = "lockHalo")
-    val haloScale by pulse.animateFloat(
+    val haloScaleState = pulse.animateFloat(
         initialValue = 0.94f,
         targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
@@ -198,7 +196,7 @@ private fun LockGateScreen(
         ),
         label = "haloScale"
     )
-    val haloAlpha by pulse.animateFloat(
+    val haloAlphaState = pulse.animateFloat(
         initialValue = 0.16f,
         targetValue = 0.34f,
         animationSpec = infiniteRepeatable(
@@ -255,9 +253,10 @@ private fun LockGateScreen(
                                 modifier = Modifier
                                     .size(96.dp)
                                     .graphicsLayer {
-                                        scaleX = haloScale
-                                        scaleY = haloScale
-                                        alpha = haloAlpha
+                                        val s = haloScaleState.value
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = haloAlphaState.value
                                     }
                                     .background(MaterialTheme.colorScheme.primary, CircleShape)
                             )

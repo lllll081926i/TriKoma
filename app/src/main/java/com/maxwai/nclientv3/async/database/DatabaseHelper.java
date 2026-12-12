@@ -25,7 +25,7 @@ import java.util.List;
 
 public class DatabaseHelper extends SQLiteOpenHelper {
     static final String DATABASE_NAME = "Entries.db";
-    private static final int DATABASE_VERSION = 15;
+    private static final int DATABASE_VERSION = 17;
     private final Context context;
 
     public DatabaseHelper(Context context1) {
@@ -54,13 +54,16 @@ public class DatabaseHelper extends SQLiteOpenHelper {
 
     private void createIndexes(SQLiteDatabase db) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_count_name ON Tags(type, count DESC, name ASC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_type_name ON Tags(type, name ASC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_status ON Tags(status) WHERE status != 0");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_online ON Tags(online) WHERE online = 1");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_tags_name ON Tags(name)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_tags_tag ON GalleryTags(id_tag)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_statusmanga_name_time ON StatusManga(name, time DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_favfolderitem_folder_added ON FavoriteFolderItem(folder_id, added_at DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_time ON History(time DESC)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_favorite_time ON Favorite(time DESC)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_search_history_time ON SearchHistory(time DESC)");
     }
 
     private void createAllTables(SQLiteDatabase db) {
@@ -76,9 +79,8 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         db.execSQL(Queries.StatusMangaTable.CREATE_TABLE);
         db.execSQL(Queries.FavoriteFolderTable.CREATE_FOLDER_TABLE);
         db.execSQL(Queries.FavoriteFolderTable.CREATE_ITEM_TABLE);
-
+        db.execSQL(Queries.SearchHistoryTable.CREATE_TABLE);
     }
-    // TODO: 28/10/20 Add search history to DB instead of shared
 
     private void insertCategoryTags() {
         Tag[] types = {
@@ -116,7 +118,10 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         if (oldVersion <= 11) updateFavoriteTable(db);
         if (oldVersion <= 12) addStatusTables(db);
         if (oldVersion <= 13) addFavoriteFoldersTables(db);
-        if (oldVersion <= 14) createIndexes(db);
+        if (oldVersion <= 16) {
+            db.execSQL(Queries.SearchHistoryTable.CREATE_TABLE);
+            createIndexes(db);
+        }
     }
 
     private void addFavoriteFoldersTables(SQLiteDatabase db) {

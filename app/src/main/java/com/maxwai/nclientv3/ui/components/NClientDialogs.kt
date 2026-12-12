@@ -202,7 +202,13 @@ fun Md3InputDialog(
                 singleLine = true,
                 label = { Text(label) },
                 shape = MaterialTheme.shapes.large,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = keyboardType,
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                ),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                    onDone = { onConfirm(value) }
+                ),
                 trailingIcon = {
                     if (value.isNotEmpty()) {
                         IconButton(onClick = { value = "" }) {
@@ -294,7 +300,13 @@ fun <T> Md3ChoiceBottomSheet(
                 )
             }
 
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            androidx.compose.runtime.LaunchedEffect(options, selectedValue) {
+                val idx = options.indexOfFirst { it.value == selectedValue }
+                if (idx > 3) listState.scrollToItem((idx - 2).coerceAtLeast(0))
+            }
             LazyColumn(
+                state = listState,
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -742,8 +754,9 @@ fun Md3ColorPickerDialog(
                         }
                 ) {
                     Canvas(modifier = Modifier.matchParentSize()) {
-                        val x = (hue / 360f) * size.width
-                        drawCircle(Color.White, radius = 10.dp.toPx(), center = Offset(x, size.height / 2))
+                        val r = 10.dp.toPx()
+                        val x = ((hue / 360f) * size.width).coerceIn(r, (size.width - r).coerceAtLeast(r))
+                        drawCircle(Color.White, radius = r, center = Offset(x, size.height / 2))
                         drawCircle(selectedColor, radius = 7.dp.toPx(), center = Offset(x, size.height / 2))
                     }
                 }

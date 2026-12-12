@@ -42,11 +42,23 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import okhttp3.Request;
 import okhttp3.Response;
 
-public class InspectorV3 extends Thread implements Parcelable {
+public class InspectorV3 implements Runnable, Parcelable {
+    private static final AtomicInteger WORKER_SEQ = new AtomicInteger(1);
+    public static final ExecutorService INSPECTOR_EXECUTOR = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "nclient-api-" + WORKER_SEQ.getAndIncrement());
+        t.setDaemon(true);
+        return t;
+    });
     public static final Creator<InspectorV3> CREATOR = new Creator<>() {
         @Override
         public InspectorV3 createFromParcel(Parcel in) {
@@ -71,7 +83,9 @@ public class InspectorV3 extends Thread implements Parcelable {
     private WeakReference<Context> context;
     private String jsonResponse;
     private volatile boolean cancelled = false;
-    private final java.util.concurrent.atomic.AtomicReference<okhttp3.Call> activeCall = new java.util.concurrent.atomic.AtomicReference<>();
+    private final AtomicBoolean submitted = new AtomicBoolean(false);
+    private final AtomicReference<Future<?>> activeFuture = new AtomicReference<>();
+    private final AtomicReference<okhttp3.Call> activeCall = new AtomicReference<>();
 
     protected InspectorV3(Parcel in) {
         sortType = SortType.values()[in.readByte()];
@@ -199,18 +213,22 @@ public class InspectorV3 extends Thread implements Parcelable {
     }
 
     private static Set<Tag> getLanguageTags(Language onlyLanguage) {
-        Set<Tag> tags = new HashSet<>();
+        Set<Tag> tags = new HashSet<>(2);
         if (onlyLanguage == null) return tags;
+        Tag langTag = null;
         switch (onlyLanguage) {
             case ENGLISH:
-                tags.add(Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_ENGLISH));
+                langTag = Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_ENGLISH);
                 break;
             case JAPANESE:
-                tags.add(Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_JAPANESE));
+                langTag = Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_JAPANESE);
                 break;
             case CHINESE:
-                tags.add(Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_CHINESE));
+                langTag = Queries.TagTable.getTagById(SpecialTagIds.LANGUAGE_CHINESE);
                 break;
+        }
+        if (langTag != null) {
+            tags.add(langTag);
         }
         return tags;
     }
@@ -256,7 +274,10 @@ public class InspectorV3 extends Thread implements Parcelable {
         if (call != null) {
             call.cancel();
         }
-        interrupt();
+        Future<?> future = activeFuture.getAndSet(null);
+        if (future != null) {
+            future.cancel(true);
+        }
     }
 
     private Context resolveContext() {
@@ -287,6 +308,9 @@ public class InspectorV3 extends Thread implements Parcelable {
         if (sortType != SortType.RECENT_ALL_TIME) {
             requestType = ApiRequestType.BYSEARCH;
             query = "-nclientv3";
+        } else if ("-nclientv3".equals(query) && (tags == null || tags.isEmpty()) && (ranges == null || ranges.isDefault())) {
+            requestType = ApiRequestType.BYALL;
+            query = "";
         }
     }
 
@@ -369,11 +393,11 @@ public class InspectorV3 extends Thread implements Parcelable {
         }
     }
 
-    @Override
-    public synchronized void start() {
-        if (getState() != State.NEW) return;
-        if (response == null || response.shouldStart(this))
-            super.start();
+    public void start() {
+        if (!submitted.compareAndSet(false, true)) return;
+        if (response == null || response.shouldStart(this)) {
+            activeFuture.set(INSPECTOR_EXECUTOR.submit(this));
+        }
     }
 
     @Override
@@ -454,7 +478,7 @@ public class InspectorV3 extends Thread implements Parcelable {
 
         boolean isFavorite = v2.optBoolean("is_favorited", false);
 
-        Gallery gallery = new Gallery(ctx, v2.toString(), relatedList, isFavorite);
+        Gallery gallery = new Gallery(ctx, v2, relatedList, isFavorite);
         galleries.add(gallery);
     }
 
@@ -501,7 +525,7 @@ public class InspectorV3 extends Thread implements Parcelable {
 
     public void setSortType(SortType sortType) {
         this.sortType = sortType;
-        if (this.requestType == ApiRequestType.BYALL)
+        if (this.requestType == ApiRequestType.BYALL || "-nclientv3".equals(this.query))
             tryByAllPopular();
         createUrl();
     }

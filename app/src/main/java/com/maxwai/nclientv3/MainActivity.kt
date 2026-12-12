@@ -4,49 +4,50 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.rounded.Calculate
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.Surface
-import androidx.compose.runtime.collectAsState
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.unit.sp
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.runtime.produceState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
@@ -56,6 +57,8 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DismissibleDrawerSheet
 import androidx.compose.material3.DismissibleNavigationDrawer
 import androidx.compose.material3.DrawerValue
@@ -69,6 +72,7 @@ import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
@@ -81,19 +85,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
@@ -105,15 +112,19 @@ import com.maxwai.nclientv3.api.local.LocalGallery
 import com.maxwai.nclientv3.async.ScrapeTags
 import com.maxwai.nclientv3.async.database.Queries
 import com.maxwai.nclientv3.components.activities.GeneralActivity
+import com.maxwai.nclientv3.settings.AuthStateStore
+import com.maxwai.nclientv3.settings.AuthStore
 import com.maxwai.nclientv3.settings.Global
-import com.maxwai.nclientv3.settings.PrivacyLockManager
+import com.maxwai.nclientv3.settings.Login
 import com.maxwai.nclientv3.ui.browse.BrowseScreen
 import com.maxwai.nclientv3.ui.browse.BrowseViewModel
 import com.maxwai.nclientv3.ui.comments.CommentScreen
 import com.maxwai.nclientv3.ui.components.AppUpdateDialogHost
 import com.maxwai.nclientv3.ui.components.AppUpdateManager
+import com.maxwai.nclientv3.ui.components.EmptyStateView
 import com.maxwai.nclientv3.ui.components.FloatingIslandTabBar
 import com.maxwai.nclientv3.ui.components.IslandTabItem
+import com.maxwai.nclientv3.ui.components.LocalDisableSharedCover
 import com.maxwai.nclientv3.ui.components.LocalNClientSharedTransitionScope
 import com.maxwai.nclientv3.ui.downloads.DownloadsScreen
 import com.maxwai.nclientv3.ui.favorites.FavoritesScreen
@@ -140,10 +151,12 @@ import com.maxwai.nclientv3.ui.tags.TagFilterScreen
 import com.maxwai.nclientv3.ui.theme.MdSpacing
 import com.maxwai.nclientv3.ui.theme.NClientMotion
 import com.maxwai.nclientv3.ui.theme.NClientTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private val ISLAND_ROUTES: List<NClientRoute> = listOf(
@@ -162,12 +175,59 @@ class MainActivity : GeneralActivity() {
     // Use SharedFlow instead of Compose state at Activity root so volume-key turns NEVER recompose MainActivity/NavDisplay!
     private val _readerPageDeltaFlow = MutableSharedFlow<Pair<Int, Long>>(extraBufferCapacity = 8)
     private val _openSearchShortcutFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val _pendingRouteFlow = MutableSharedFlow<NClientRoute>(replay = 1, extraBufferCapacity = 4)
+
+    private fun resolveSpecialRouteFromIntent(incoming: Intent?): NClientRoute? {
+        if (incoming == null) return null
+        val pkg = packageName
+        val localFolderPath = incoming.getStringExtra("$pkg.LOCAL_FOLDER_PATH")
+        val explicitId = incoming.getIntExtra("$pkg.GALLERY_ID", -1)
+        val isLocal = incoming.getBooleanExtra("$pkg.ISLOCAL", false)
+        if (!localFolderPath.isNullOrBlank() || explicitId > 0) {
+            return NClientRoute.GalleryDetailRoute(
+                galleryId = explicitId,
+                isLocal = isLocal || !localFolderPath.isNullOrBlank(),
+                localFolderPath = localFolderPath
+            )
+        }
+        val uri = incoming.data ?: return null
+        val path = uri.path?.lowercase().orEmpty()
+        val segments = uri.pathSegments
+        return when {
+            segments.size >= 2 && segments[0].equals("g", ignoreCase = true) -> {
+                val gid = segments[1].toIntOrNull() ?: return null
+                NClientRoute.GalleryDetailRoute(galleryId = gid)
+            }
+            path.startsWith("/random") -> NClientRoute.RandomRoute
+            path.startsWith("/tags") || path.startsWith("/artists") ||
+                path.startsWith("/characters") || path.startsWith("/parodies") ||
+                path.startsWith("/groups") -> {
+                val offset = if (Login.isLogged(this)) 1 else 0
+                val tab = when {
+                    path.contains("/tags") -> 1 + offset
+                    path.contains("/artists") -> 2 + offset
+                    path.contains("/characters") -> 3 + offset
+                    path.contains("/parodies") -> 4 + offset
+                    path.contains("/groups") -> 5 + offset
+                    else -> 0
+                }
+                NClientRoute.TagFilterRoute(initialTab = tab)
+            }
+            else -> null
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeSide = getSharedPreferences("Settings", Context.MODE_PRIVATE).getBoolean("volumeSide", true)
         if (savedInstanceState == null) {
-            browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
+            val specialRoute = resolveSpecialRouteFromIntent(intent)
+            if (specialRoute != null) {
+                browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = true)
+                _pendingRouteFlow.tryEmit(specialRoute)
+            } else {
+                browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
+            }
             checkForUpdatesIfNeeded()
             if (getSharedPreferences("Settings", Context.MODE_PRIVATE)
                     .getBoolean(getString(R.string.preference_key_fetch_metadata), true)
@@ -183,6 +243,7 @@ class MainActivity : GeneralActivity() {
                     startRoute = NClientRoute.BrowseRoute(null),
                     readerPageDeltaFlow = _readerPageDeltaFlow.asSharedFlow(),
                     openSearchShortcutFlow = _openSearchShortcutFlow.asSharedFlow(),
+                    pendingRouteFlow = _pendingRouteFlow.asSharedFlow(),
                     onReaderActiveChanged = { active -> isInReader = active }
                 )
             }
@@ -192,7 +253,13 @@ class MainActivity : GeneralActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
+        val specialRoute = resolveSpecialRouteFromIntent(intent)
+        if (specialRoute != null) {
+            _pendingRouteFlow.tryEmit(specialRoute)
+        } else {
+            browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
+            _pendingRouteFlow.tryEmit(NClientRoute.BrowseRoute(null))
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
@@ -275,16 +342,18 @@ private fun NClientAdaptiveApp(
     startRoute: NClientRoute,
     readerPageDeltaFlow: SharedFlow<Pair<Int, Long>>,
     openSearchShortcutFlow: SharedFlow<Unit>,
+    pendingRouteFlow: SharedFlow<NClientRoute>,
     onReaderActiveChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
-    val adaptiveInfo = currentWindowAdaptiveInfo()
+    val adaptiveInfo = androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2()
     val directive = remember(adaptiveInfo) {
         calculatePaneScaffoldDirective(adaptiveInfo)
     }
     val sceneStrategy = rememberListDetailSceneStrategy<NavKey>(directive = directive)
+    val isDualPane = directive.maxHorizontalPartitions > 1
 
     val topKeys = remember {
         ISLAND_ROUTES.map { it as NavKey }.toSet()
@@ -305,14 +374,16 @@ private fun NClientAdaptiveApp(
     val showIslandBar = !isTabletOrMedium && isCoreIslandRoute && islandScrollVisible
     val islandReserveDp = if (!isTabletOrMedium && isCoreIslandRoute) 80.dp else 0.dp
 
-    var isTabSwitching by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(
+        initialValue = if (isDesktopOrLargeTablet) DrawerValue.Open else DrawerValue.Closed
+    )
 
-    LaunchedEffect(currentRoute) {
+    LaunchedEffect(currentRoute, isDesktopOrLargeTablet) {
         islandScrollVisible = true
-        onReaderActiveChanged(currentRoute is NClientRoute.ReaderRoute)
-        if (isTabSwitching) {
-            delay(260)
-            isTabSwitching = false
+        val inReader = currentRoute is NClientRoute.ReaderRoute
+        onReaderActiveChanged(inReader)
+        if (inReader && drawerState.isOpen) {
+            drawerState.close()
         }
     }
 
@@ -322,9 +393,11 @@ private fun NClientAdaptiveApp(
         }
     }
 
-    val drawerState = rememberDrawerState(
-        initialValue = if (isDesktopOrLargeTablet) DrawerValue.Open else DrawerValue.Closed
-    )
+    LaunchedEffect(pendingRouteFlow, navigator) {
+        pendingRouteFlow.collect { route ->
+            navigator.navigate(route)
+        }
+    }
 
     val toggleDrawer: () -> Unit = remember(drawerState, scope) {
         {
@@ -384,10 +457,16 @@ private fun NClientAdaptiveApp(
         }
     }
 
-    val openLocalFolder: (File) -> Unit = remember(navigator) {
+    val openLocalFolder: (File) -> Unit = remember(navigator, context) {
         { folder ->
             scope.launch(Dispatchers.IO) {
-                val local = LocalGallery(folder)
+                val local = runCatching { LocalGallery(folder) }.getOrNull()
+                if (local == null || !local.isValid) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, R.string.no_entry_found, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
                 val key = NavTransferCache.putGallery(local)
                 withContext(Dispatchers.Main) {
                     navigator.navigate(
@@ -570,6 +649,7 @@ private fun NClientAdaptiveApp(
                         navigator.navigate(NClientRoute.BrowseRoute(tKey))
                     },
                     onOpenRelatedGallery = openGallery,
+                    onOpenRelatedSimple = openSimpleGallery,
                     onOpenRelatedLocal = openLocalFolder,
                     onOpenComments = { id -> navigator.navigate(NClientRoute.CommentsRoute(id)) },
                     onOpenApiKey = { navigator.navigate(NClientRoute.ApiKeyRoute(autoReturnOnSuccess = true)) },
@@ -601,16 +681,23 @@ private fun NClientAdaptiveApp(
                 var resolvedFolder by remember(key.folderKey, key.localFolderPath) {
                     mutableStateOf(NavTransferCache.getFolder(key.folderKey))
                 }
-                // 缓存淘汰或进程重建时自动按 localFolderPath 或 galleryId 恢复，不再白屏
-                LaunchedEffect(key.transferKey, key.galleryId, key.localFolderPath) {
+                var recoveryError by remember(key.transferKey, key.galleryId, key.localFolderPath) {
+                    mutableStateOf(false)
+                }
+                var retryToken by remember(key.transferKey, key.galleryId, key.localFolderPath) {
+                    mutableIntStateOf(0)
+                }
+                // 缓存淘汰或进程重建时先恢复元数据，再挂载阅读器，确保精准保留 initialPageOneBased 且无错图闪烁
+                LaunchedEffect(key.transferKey, key.galleryId, key.localFolderPath, retryToken) {
                     if (resolvedGallery == null) {
+                        recoveryError = false
                         val recovered = withContext(Dispatchers.IO) {
                             val localPath = key.localFolderPath
                             if (!localPath.isNullOrBlank()) {
                                 val f = File(localPath)
                                 if (f.exists() && f.isDirectory) {
-                                    val lg = LocalGallery(f)
-                                    if (lg.isValid) return@withContext lg to lg.galleryFolder
+                                    val lg = runCatching { LocalGallery(f) }.getOrNull()
+                                    if (lg != null && lg.isValid) return@withContext lg to lg.galleryFolder
                                 }
                             }
                             if (key.galleryId > 0) {
@@ -626,16 +713,51 @@ private fun NClientAdaptiveApp(
                         if (recovered != null) {
                             resolvedGallery = recovered.first
                             if (resolvedFolder == null) resolvedFolder = recovered.second
+                        } else {
+                            recoveryError = true
                         }
                     }
                 }
-                ZoomReaderScreen(
-                    gallery = resolvedGallery ?: Gallery.emptyGallery(),
-                    directory = resolvedFolder,
-                    initialPageZeroBased = (key.initialPageOneBased - 1).coerceAtLeast(0),
-                    externalPageDeltaTrigger = readerDelta,
-                    onBack = { navigator.goBack() }
-                )
+                val readyGallery = resolvedGallery
+                when {
+                    readyGallery != null -> ZoomReaderScreen(
+                        gallery = readyGallery,
+                        directory = resolvedFolder,
+                        initialPageZeroBased = (key.initialPageOneBased - 1).coerceAtLeast(0),
+                        externalPageDeltaTrigger = readerDelta,
+                        onBack = { navigator.goBack() }
+                    )
+                    recoveryError -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        IconButton(
+                            onClick = { navigator.goBack() },
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .statusBarsPadding()
+                                .padding(MdSpacing.sm)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, tint = Color.White)
+                        }
+                        EmptyStateView(
+                            icon = Icons.Rounded.WifiOff,
+                            title = stringResource(R.string.unable_to_connect_to_the_site),
+                            actionLabel = stringResource(R.string.retry),
+                            onAction = { retryToken++ }
+                        )
+                    }
+                    else -> Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                }
             }
 
             is NClientRoute.CommentsRoute -> NavEntry(
@@ -761,22 +883,16 @@ private fun NClientAdaptiveApp(
         }
     }
 
-    val isAppBackgrounded by PrivacyLockManager.isAppBackgrounded.collectAsState()
-    val isAppLocked by PrivacyLockManager.isLocked.collectAsState()
-    val hideMultitaskEnabled by PrivacyLockManager.hideMultitask.collectAsState()
-    val isDisguised by PrivacyLockManager.isDisguisedAsCalculator.collectAsState()
-    val showPrivacyShield = isAppLocked || (isAppBackgrounded && hideMultitaskEnabled)
-
     val drawerSheetContent: @Composable () -> Unit = {
         HomeDrawerContent(
             currentRoute = currentRoute,
+            isDrawerVisible = isDesktopOrLargeTablet || drawerState.isOpen,
             showTopTabs = isDesktopOrLargeTablet,
             selectedIslandIndex = selectedIslandIndex,
             islandItems = islandItems,
             onSelectIsland = { idx ->
                 val target = ISLAND_ROUTES[idx]
                 if (navState.topLevelRoute != target || !isCoreIslandRoute) {
-                    if (navState.topLevelRoute != target) isTabSwitching = true
                     navigator.navigate(target)
                 }
             },
@@ -813,6 +929,7 @@ private fun NClientAdaptiveApp(
                             },
                             modifier = Modifier
                                 .fillMaxHeight()
+                                .displayCutoutPadding()
                                 .statusBarsPadding()
                                 .navigationBarsPadding()
                         ) {
@@ -824,7 +941,6 @@ private fun NClientAdaptiveApp(
                                     onClick = {
                                         val target = ISLAND_ROUTES[idx]
                                         if (navState.topLevelRoute != target || !isCoreIslandRoute) {
-                                            if (navState.topLevelRoute != target) isTabSwitching = true
                                             navigator.navigate(target)
                                         }
                                     },
@@ -854,42 +970,56 @@ private fun NClientAdaptiveApp(
                     }
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .then(
+                            if (useNavigationRail) {
+                                Modifier.consumeWindowInsets(
+                                    WindowInsets.displayCutout.only(WindowInsetsSides.Start)
+                                )
+                            } else Modifier
+                        )
+                ) {
                     SharedTransitionLayout {
-                        CompositionLocalProvider(LocalNClientSharedTransitionScope provides this) {
+                        CompositionLocalProvider(
+                            LocalNClientSharedTransitionScope provides this,
+                            LocalDisableSharedCover provides isDualPane
+                        ) {
                             NavDisplay(
                                 entries = entries,
-                                onBack = {
-                                    if (currentRoute in topKeys) isTabSwitching = true
-                                    navigator.goBack()
-                                },
+                                onBack = { navigator.goBack() },
                                 sceneStrategies = listOf(sceneStrategy),
                                 transitionSpec = {
-                                    if (isTabSwitching) {
-                                        (fadeIn(tween(210, easing = NClientMotion.EmphasizedDecelerate)) +
-                                            scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
+                                    val tabSwitch = initialState.key in topKeys && targetState.key in topKeys
+                                    if (tabSwitch) {
+                                        (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                            fadeOut(tween(140, easing = NClientMotion.EmphasizedAccelerate))
                                     } else {
                                         (fadeIn(tween(240, easing = NClientMotion.EmphasizedDecelerate)) +
-                                            slideInHorizontally(tween(300, easing = NClientMotion.EmphasizedDecelerate)) { it / 14 }) togetherWith
-                                            (fadeOut(tween(170, easing = NClientMotion.EmphasizedAccelerate)) +
-                                                slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { -it / 22 })
+                                            slideInHorizontally(tween(280, easing = NClientMotion.EmphasizedDecelerate)) { it / 14 }) togetherWith
+                                            (fadeOut(tween(160, easing = NClientMotion.EmphasizedAccelerate)) +
+                                                slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { -it / 22 })
                                     }
                                 },
                                 popTransitionSpec = {
-                                    if (isTabSwitching) {
-                                        (fadeIn(tween(210, easing = NClientMotion.EmphasizedDecelerate)) +
-                                            scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            fadeOut(tween(150, easing = NClientMotion.EmphasizedAccelerate))
+                                    val tabSwitch = initialState.key in topKeys && targetState.key in topKeys
+                                    if (tabSwitch) {
+                                        (fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate)) +
+                                            scaleIn(initialScale = 0.985f, animationSpec = tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
+                                            fadeOut(tween(140, easing = NClientMotion.EmphasizedAccelerate))
                                     } else {
                                         (fadeIn(tween(240, easing = NClientMotion.EmphasizedDecelerate)) +
-                                            slideInHorizontally(tween(300, easing = NClientMotion.EmphasizedDecelerate)) { -it / 18 }) togetherWith
-                                            (fadeOut(tween(170, easing = NClientMotion.EmphasizedAccelerate)) +
-                                                slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { it / 12 })
+                                            slideInHorizontally(tween(280, easing = NClientMotion.EmphasizedDecelerate)) { -it / 18 }) togetherWith
+                                            (fadeOut(tween(160, easing = NClientMotion.EmphasizedAccelerate)) +
+                                                slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { it / 12 })
                                     }
                                 },
                                 predictivePopTransitionSpec = {
-                                    if (isTabSwitching) {
+                                    val tabSwitch = initialState.key in topKeys && targetState.key in topKeys
+                                    if (tabSwitch) {
                                         fadeIn(tween(180)) togetherWith fadeOut(tween(140))
                                     } else {
                                         (fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate)) +
@@ -910,7 +1040,6 @@ private fun NClientAdaptiveApp(
                         onSelect = { idx ->
                             val target = ISLAND_ROUTES[idx]
                             if (navState.topLevelRoute != target) {
-                                isTabSwitching = true
                                 navigator.navigate(target)
                             }
                         },
@@ -922,47 +1051,8 @@ private fun NClientAdaptiveApp(
                 }
             }
 
-            // 手机端：仅限最左边缘 16dp 极窄热区右滑呼出抽屉（彻底避免浏览瀑布流时误触弹出）
-            if (!isDesktopOrLargeTablet && isCoreIslandRoute && drawerState.isClosed) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(16.dp)
-                        .fillMaxHeight()
-                        .pointerInput(drawerState) {
-                            var draggedX = 0f
-                            var opened = false
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    draggedX = 0f
-                                    opened = false
-                                },
-                                onHorizontalDrag = { _, dragAmount ->
-                                    if (!opened && dragAmount > 0f) {
-                                        draggedX += dragAmount
-                                        if (draggedX >= 28.dp.toPx()) {
-                                            opened = true
-                                            scope.launch { drawerState.open() }
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                )
-            }
-
             // 全局 MD3 应用更新弹窗宿主
             AppUpdateDialogHost()
-
-            // 后台隐私遮罩与重锁保护（仅在真正切后台或重锁期间显示，避免系统弹窗误弹，并与计算器伪装完全同步）
-            AnimatedVisibility(
-                visible = showPrivacyShield,
-                enter = fadeIn(NClientMotion.quickTween()),
-                exit = fadeOut(NClientMotion.quickTween()),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                PrivacyShieldOverlay(isDisguisedAsCalculator = isDisguised)
-            }
         }
     }
 
@@ -982,14 +1072,14 @@ private fun NClientAdaptiveApp(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            // 关闭时禁用 Material3 全屏拖拽热区，仅在抽屉已展开时允许左滑关闭；打开仅由左上角按钮或 16dp 极窄左边缘热区触发
+            // 仅抽屉展开时允许左滑关闭，避免与全面屏系统返回手势和瀑布流滑动冲突
             gesturesEnabled = drawerState.isOpen,
             scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.36f),
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
-                    modifier = Modifier.width(228.dp)
+                    modifier = Modifier.width(252.dp)
                 ) {
                     drawerSheetContent()
                 }
@@ -1002,14 +1092,24 @@ private fun NClientAdaptiveApp(
 @Composable
 private fun HomeDrawerContent(
     currentRoute: NavKey,
+    isDrawerVisible: Boolean,
     showTopTabs: Boolean = false,
     selectedIslandIndex: Int = 0,
     islandItems: List<IslandTabItem> = emptyList(),
     onSelectIsland: (Int) -> Unit = {},
     onNavigate: (NClientRoute) -> Unit
 ) {
-    val bmCount by produceState(initialValue = 0, currentRoute) {
-        value = withContext(Dispatchers.IO) { Queries.BookmarkTable.countBookmarks() }
+    val context = LocalContext.current
+    val authVersion by AuthStateStore.authVersion.collectAsStateWithLifecycle()
+    val hasValidKey = remember(authVersion) { AuthStore.hasValidApiKey(context) }
+    val userName = remember(authVersion) {
+        if (Login.isLogged(context) && Login.getUser() != null) Login.getUser().username else null
+    }
+    // Only query SQLite when drawer is actually visible instead of on every route change while closed
+    val bmCount by produceState(initialValue = 0, isDrawerVisible, currentRoute) {
+        if (isDrawerVisible) {
+            value = withContext(Dispatchers.IO) { Queries.BookmarkTable.countBookmarks() }
+        }
     }
 
     Column(
@@ -1018,14 +1118,61 @@ private fun HomeDrawerContent(
             .verticalScroll(rememberScrollState())
             .padding(vertical = MdSpacing.md)
     ) {
-        Text(
-            text = "NClientV4",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp)
-        )
+        // 顶部精简账号状态卡片：一眼查看登录状态并一键直达账号配置
+        Surface(
+            onClick = { onNavigate(NClientRoute.ApiKeyRoute(autoReturnOnSuccess = false)) },
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = MdSpacing.md, vertical = MdSpacing.xs)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm),
+                modifier = Modifier.padding(horizontal = MdSpacing.sm, vertical = 12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (hasValidKey) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountCircle,
+                            contentDescription = null,
+                            tint = if (hasValidKey) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = userName ?: "NClientV4",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = stringResource(
+                            if (hasValidKey) R.string.signed_in_status else R.string.setting_api_key_summary_missing
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasValidKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
 
         Spacer(Modifier.height(MdSpacing.xs))
 
@@ -1048,13 +1195,6 @@ private fun HomeDrawerContent(
             label = { Text(stringResource(R.string.random_manga), maxLines = 1) },
             selected = currentRoute == NClientRoute.RandomRoute,
             onClick = { onNavigate(NClientRoute.RandomRoute) },
-            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
-        )
-        NavigationDrawerItem(
-            icon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            label = { Text(stringResource(R.string.search), maxLines = 1) },
-            selected = currentRoute == NClientRoute.SearchRoute,
-            onClick = { onNavigate(NClientRoute.SearchRoute) },
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
         )
         NavigationDrawerItem(
@@ -1089,67 +1229,5 @@ private fun HomeDrawerContent(
             onClick = { onNavigate(NClientRoute.SettingsRoute) },
             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
         )
-    }
-}
-
-@Composable
-private fun PrivacyShieldOverlay(isDisguisedAsCalculator: Boolean = false) {
-    val bgBrush = Brush.verticalGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.surfaceContainerLowest,
-            MaterialTheme.colorScheme.background,
-            MaterialTheme.colorScheme.surfaceContainerLow
-        )
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgBrush),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(32.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            tonalElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-            modifier = Modifier.padding(MdSpacing.xl)
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 36.dp, vertical = 32.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(64.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isDisguisedAsCalculator) Icons.Rounded.Calculate else Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(MdSpacing.md))
-                Text(
-                    text = if (isDisguisedAsCalculator) stringResource(R.string.app_name_fake_calculator) else stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.5.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                if (!isDisguisedAsCalculator) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = stringResource(R.string.privacy_shield_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
     }
 }

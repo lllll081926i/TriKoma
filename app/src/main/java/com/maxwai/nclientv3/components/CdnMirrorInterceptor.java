@@ -62,6 +62,10 @@ public final class CdnMirrorInterceptor implements Interceptor {
                 : original.newBuilder().url(url.newBuilder().host(candidateHost).build()).build();
 
             try {
+                if (chain.call().isCanceled()) {
+                    if (lastResponse != null) lastResponse.close();
+                    throw new IOException("Canceled");
+                }
                 Response response = chain.proceed(req);
                 int code = response.code();
                 if (response.isSuccessful() || (code >= 300 && code < 400) || code == 404) {
@@ -80,6 +84,10 @@ public final class CdnMirrorInterceptor implements Interceptor {
                 if (lastResponse != null) lastResponse.close();
                 return response;
             } catch (IOException e) {
+                if (chain.call().isCanceled()) {
+                    if (lastResponse != null) lastResponse.close();
+                    throw e;
+                }
                 lastException = e;
                 LogUtility.d("CDN mirror " + candidateHost + " failed, trying next mirror");
             }

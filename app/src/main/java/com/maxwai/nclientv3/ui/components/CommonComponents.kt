@@ -54,11 +54,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.LastPage
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FirstPage
 import androidx.compose.material.icons.rounded.Inbox
-import androidx.compose.material.icons.rounded.LastPage
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
@@ -123,10 +123,13 @@ private val CoverSharedBoundsTransform = BoundsTransform { _, _ ->
     )
 }
 
+val LocalDisableSharedCover = androidx.compose.runtime.staticCompositionLocalOf { false }
+
 /**
  * 为漫画封面挂载 Navigation 3 共享元素过渡：
  * 1. 使用 `clipInOverlayDuringTransition` 在 overlay 飞行阶段持续保持圆角裁切，彻底杜绝返回时圆角变方形闪烁；
- * 2. 统一采用 `CoverSharedBoundsTransform`（Emphasized 曲线）让封面缩放位移顺滑连贯。
+ * 2. 统一采用 `CoverSharedBoundsTransform`（Emphasized 曲线）让封面缩放位移顺滑连贯；
+ * 3. 平板双栏模式下自动禁用，避免列表与详情同屏注册重复 key 冲突。
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -134,6 +137,7 @@ fun Modifier.sharedGalleryCover(
     galleryId: Int,
     clipShape: Shape = RoundedCornerShape(12.dp)
 ): Modifier {
+    if (LocalDisableSharedCover.current) return this
     val sharedScope = LocalNClientSharedTransitionScope.current ?: return this
     val animScope = LocalNavAnimatedContentScope.current
     return with(sharedScope) {
@@ -205,16 +209,17 @@ fun FloatingIslandTabBar(
             ) {
                 val tabWidth: Dp = maxWidth / items.size.coerceAtLeast(1)
                 val tabWidthPx = with(density) { tabWidth.toPx() }
-                val indicatorOffsetPx by animateFloatAsState(
+                // Keep State<Float> without `by` so pill translation only invalidates graphicsLayer (0 recompositions!)
+                val indicatorOffsetState = animateFloatAsState(
                     targetValue = tabWidthPx * safeSelectedIndex,
                     animationSpec = NClientMotion.expressiveSpring(),
                     label = "islandPillOffset"
                 )
 
-                // GPU 平移渲染阶段绘制激活胶囊，避免动画帧反复触发 layout
+                // GPU 平移渲染阶段绘制激活胶囊，避免动画帧反复触发 layout/recomposition
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { translationX = indicatorOffsetPx }
+                        .graphicsLayer { translationX = indicatorOffsetState.value }
                         .width(tabWidth)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(50))
@@ -227,7 +232,7 @@ fun FloatingIslandTabBar(
                 ) {
                     items.forEachIndexed { index, tab ->
                         val isSelected = index == safeSelectedIndex
-                        val iconScale by animateFloatAsState(
+                        val iconScaleState = animateFloatAsState(
                             targetValue = if (isSelected) 1.12f else 0.96f,
                             animationSpec = NClientMotion.expressiveSpring(),
                             label = "islandIconScale_$index"
@@ -267,8 +272,9 @@ fun FloatingIslandTabBar(
                                     modifier = Modifier
                                         .size(20.dp)
                                         .graphicsLayer {
-                                            scaleX = iconScale
-                                            scaleY = iconScale
+                                            val s = iconScaleState.value
+                                            scaleX = s
+                                            scaleY = s
                                         }
                                 )
                                 Spacer(Modifier.height(2.dp))
@@ -394,25 +400,14 @@ fun TrackScrollDirection(
 
 @Composable
 fun LazyGridState.isScrollingUp(): Boolean {
-    var previousIndex by remember(this) { mutableIntStateOf(firstVisibleItemIndex) }
-    var previousScrollOffset by remember(this) { mutableIntStateOf(firstVisibleItemScrollOffset) }
-    return remember(this) {
-        derivedStateOf {
-            val scrollingUp = if (previousIndex != firstVisibleItemIndex) {
-                previousIndex > firstVisibleItemIndex
-            } else {
-                previousScrollOffset >= firstVisibleItemScrollOffset
-            }
-            previousIndex = firstVisibleItemIndex
-            previousScrollOffset = firstVisibleItemScrollOffset
-            scrollingUp || firstVisibleItemIndex == 0
-        }
-    }.value
+    var scrollingUp by remember(this) { androidx.compose.runtime.mutableStateOf(true) }
+    TrackScrollDirection(this) { scrollingUp = it }
+    return scrollingUp
 }
 
 /**
  * 全局共享单 Ticker 的斜向微光骨架屏占位（支持瀑布流、网格与详情列表三种形态），
- * 全屏仅维护一个 InfiniteTransition 驱动 GPU Brush 绘制，既灵动顺滑又不增加重组负担。
+ * 全屏仅维护一个 InfiniteTransition 且在 onDrawBehind 延迟读取进度，零重组开销。
  */
 @Composable
 fun GallerySkeletonGrid(
@@ -425,7 +420,7 @@ fun GallerySkeletonGrid(
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
     val transition = rememberInfiniteTransition(label = "skeletonSweep")
-    val progress by transition.animateFloat(
+    val progressState = transition.animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
@@ -445,7 +440,7 @@ fun GallerySkeletonGrid(
         )
         onDrawBehind {
             drawRect(color = baseColor)
-            translate(left = w * progress) {
+            translate(left = w * progressState.value) {
                 drawRect(brush = brush)
             }
         }
@@ -459,7 +454,7 @@ fun GallerySkeletonGrid(
         userScrollEnabled = false,
         modifier = modifier.fillMaxSize()
     ) {
-        items(if (isListMode) 8 else columns * 4) { idx ->
+        items(count = if (isListMode) 8 else columns * 4, key = { "skel_$it" }) { idx ->
             if (isListMode) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
@@ -674,7 +669,7 @@ fun PageSwitcherBar(
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LastPage,
+                        imageVector = Icons.AutoMirrored.Rounded.LastPage,
                         contentDescription = stringResource(R.string.next_page),
                         modifier = Modifier.size(20.dp)
                     )

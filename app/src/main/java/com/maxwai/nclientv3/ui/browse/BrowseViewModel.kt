@@ -45,6 +45,7 @@ data class BrowseUiState(
     val title: String = "",
     val galleries: List<SimpleGallery> = emptyList(),
     val statusColors: Map<Int, Int> = emptyMap(),
+    val ignoredGalleryIds: Set<Int> = emptySet(),
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val currentPage: Int = 1,
@@ -71,7 +72,10 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private val _uiState = MutableStateFlow(BrowseUiState(layoutMode = initialLayout))
     val uiState: StateFlow<BrowseUiState> = _uiState.asStateFlow()
 
+    @Volatile
     private var inspector: InspectorV3? = null
+    @Volatile
+    private var inFlightInspector: InspectorV3? = null
     private var initialized = false
     private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -84,13 +88,28 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        inFlightInspector?.cancel()
+        inFlightInspector?.initialize(null, null)
+        inFlightInspector = null
         inspector?.cancel()
+        inspector?.initialize(null, null)
         inspector = null
     }
 
+    private fun computeIgnoredIds(items: List<SimpleGallery>, avoided: String): Set<Int> {
+        if (avoided.isEmpty() || items.isEmpty()) return emptySet()
+        val set = HashSet<Int>()
+        for (item in items) {
+            if (item.hasIgnoredTags(avoided)) set.add(item.id)
+        }
+        return set
+    }
+
     private fun startInspector(target: InspectorV3, isAppend: Boolean = false, isSingle: Boolean = false) {
-        if (inspector !== target) {
-            inspector?.cancel()
+        val prevInFlight = inFlightInspector
+        if (prevInFlight != null && prevInFlight !== target) {
+            prevInFlight.cancel()
+            prevInFlight.initialize(null, null)
         }
         val token = requestSeq.incrementAndGet()
         val wrapped = object : InspectorV3.DefaultInspectorResponse() {
@@ -99,7 +118,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 when {
                     isSingle -> _uiState.update { it.copy(isLoading = true, errorMessage = null) }
                     isAppend -> _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
-                    else -> _uiState.update { it.copy(isLoading = true, errorMessage = null, isEmptyResult = false) }
+                    else -> _uiState.update { it.copy(isLoading = true, isLoadingMore = false, errorMessage = null, isEmptyResult = false) }
                 }
             }
 
@@ -115,31 +134,40 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     isAppend -> {
+                        inspector = target
                         val added = galleries.filterIsInstance<SimpleGallery>()
                         val statusMap = Queries.StatusMangaTable.getStatusesForIds(added.map { it.id })
                         val addedColors = HashMap<Int, Int>(statusMap.size)
                         statusMap.forEach { (id, st) -> addedColors[id] = st.color }
+                        val avoided = _uiState.value.avoidedTagsQuery
+                        val addedIgnored = computeIgnoredIds(added, avoided)
                         _uiState.update { state ->
                             val existingIds = state.galleries.mapTo(HashSet(state.galleries.size + added.size)) { it.id }
                             val merged = state.galleries + added.filter { it.id !in existingIds }
                             val newColors = state.statusColors.toMutableMap().apply { putAll(addedColors) }
+                            val newIgnored = if (addedIgnored.isEmpty()) state.ignoredGalleryIds else state.ignoredGalleryIds + addedIgnored
                             state.copy(
                                 galleries = merged,
                                 statusColors = newColors,
+                                ignoredGalleryIds = newIgnored,
                                 currentPage = target.page,
                                 totalPages = target.pageCount.coerceAtLeast(state.totalPages).coerceAtLeast(1)
                             )
                         }
                     }
                     else -> {
+                        inspector = target
                         val simpleList = galleries.filterIsInstance<SimpleGallery>()
                         val statusMap = Queries.StatusMangaTable.getStatusesForIds(simpleList.map { it.id })
                         val colors = HashMap<Int, Int>(statusMap.size)
                         statusMap.forEach { (id, st) -> colors[id] = st.color }
+                        val avoided = _uiState.value.avoidedTagsQuery
+                        val ignored = computeIgnoredIds(simpleList, avoided)
                         _uiState.update {
                             it.copy(
                                 galleries = simpleList,
                                 statusColors = colors,
+                                ignoredGalleryIds = ignored,
                                 currentPage = target.page,
                                 totalPages = target.pageCount.coerceAtLeast(1),
                                 isEmptyResult = simpleList.isEmpty(),
@@ -167,7 +195,10 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         target.initialize(appContext, wrapped)
-        inspector = target
+        inFlightInspector = target
+        if (!isAppend && !isSingle) {
+            inspector = target
+        }
         target.start()
     }
 
@@ -324,7 +355,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun useExistingInspector(insp: InspectorV3) {
-        val mode = when (insp.requestType) {
+        // Clone so NavTransferCache never retains this ViewModel via InspectorResponse and reuse always gets a fresh task
+        val cloned = insp.cloneInspector(appContext, null)
+        val mode = when (cloned.requestType) {
             ApiRequestType.BYTAG -> BrowseMode.TAG
             ApiRequestType.BYALL -> BrowseMode.NORMAL
             ApiRequestType.BYSEARCH -> BrowseMode.SEARCH
@@ -332,24 +365,23 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             else -> BrowseMode.BOOKMARK
         }
         val title = when (mode) {
-            BrowseMode.FAVORITE -> appContext.getString(R.string.favorite_online_manga)
-            BrowseMode.SEARCH -> insp.searchTitle
-            BrowseMode.TAG -> insp.tag?.name ?: appContext.getString(R.string.app_name)
+            BrowseMode.FAVORITE -> appContext.getString(R.string.tab_favorites)
+            BrowseMode.SEARCH -> cloned.searchTitle
+            BrowseMode.TAG -> cloned.tag?.name ?: appContext.getString(R.string.app_name)
             else -> appContext.getString(R.string.app_name)
         }
         _uiState.update {
             it.copy(
                 mode = mode,
                 title = title,
-                canManageTag = mode == BrowseMode.TAG && (insp.tag?.id ?: -1) > 0,
-                tagStatus = insp.tag?.status
+                canManageTag = mode == BrowseMode.TAG && (cloned.tag?.id ?: -1) > 0,
+                tagStatus = cloned.tag?.status
             )
         }
-        startInspector(insp)
+        startInspector(cloned)
     }
 
     private fun startNormalMode() {
-        val next = InspectorV3.basicInspector(appContext, 1, resetResponse)
         _uiState.update {
             it.copy(
                 mode = BrowseMode.NORMAL,
@@ -357,10 +389,15 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 canManageTag = false,
                 tagStatus = null,
                 sortType = Global.getSortType(),
-                language = Global.getOnlyLanguage()
+                language = Global.getOnlyLanguage(),
+                isLoading = true,
+                errorMessage = null
             )
         }
-        startInspector(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            val next = InspectorV3.basicInspector(appContext, 1, resetResponse)
+            startInspector(next)
+        }
     }
 
     private fun startFavoriteMode(page: Int, query: String?) {
@@ -368,7 +405,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 mode = BrowseMode.FAVORITE,
-                title = if (query.isNullOrBlank()) appContext.getString(R.string.favorite_online_manga) else query,
+                title = if (query.isNullOrBlank()) appContext.getString(R.string.tab_favorites) else query,
                 favoriteQuery = query.orEmpty(),
                 canManageTag = false
             )
@@ -405,25 +442,29 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             switchToNormalHome()
             return
         }
-        _uiState.update { it.copy(quickSearchQuery = trimmed) }
         val normalizedId = trimmed.removePrefix("#")
         if (tryOpenId(normalizedId)) return
-        val next = InspectorV3.searchInspector(
-            appContext,
-            trimmed,
-            null,
-            1,
-            Global.getSortType(),
-            null,
-            resetResponse
-        )
         _uiState.update {
             it.copy(
+                quickSearchQuery = trimmed,
                 mode = BrowseMode.SEARCH,
-                title = trimmed
+                title = trimmed,
+                isLoading = true,
+                errorMessage = null
             )
         }
-        startInspector(next)
+        viewModelScope.launch(Dispatchers.IO) {
+            val next = InspectorV3.searchInspector(
+                appContext,
+                trimmed,
+                null,
+                1,
+                Global.getSortType(),
+                null,
+                resetResponse
+            )
+            startInspector(next)
+        }
     }
 
     fun resetFilters() {
@@ -434,8 +475,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun tryOpenId(query: String): Boolean {
         val id = query.trim().toIntOrNull() ?: return false
+        if (id <= 0) return false
         val target = InspectorV3.galleryInspector(appContext, id, null)
-        _uiState.update { it.copy(mode = BrowseMode.ID, title = "#$id") }
         startInspector(target, isSingle = true)
         return true
     }
@@ -508,15 +549,21 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         val current = inspector ?: return
         _uiState.update { it.copy(isLoadingMore = true) }
         val cloned = current.cloneInspector(appContext, null)
-        cloned.page = current.page + 1
+        // Always advance from last succeeded state.currentPage so a failed retry never skips a page!
+        cloned.page = state.currentPage + 1
         startInspector(cloned, isAppend = true)
     }
 
     fun updateSortType(sortType: SortType) {
         Global.updateSortType(appContext, sortType)
-        _uiState.update { it.copy(sortType = sortType, galleries = emptyList(), isLoading = true, isEmptyResult = false, errorMessage = null) }
-        val current = inspector ?: return
+        _uiState.update { it.copy(sortType = sortType, galleries = emptyList(), currentPage = 1, isLoading = true, isLoadingMore = false, isEmptyResult = false, errorMessage = null) }
+        val current = inspector
+        if (current == null) {
+            startNormalMode()
+            return
+        }
         val cloned = current.cloneInspector(appContext, null)
+        cloned.page = 1
         cloned.setSortType(sortType)
         startInspector(cloned, isAppend = false)
     }
@@ -571,9 +618,11 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             val statusMap = Queries.StatusMangaTable.getStatusesForIds(currentGalleries.map { it.id })
             val colors = HashMap<Int, Int>(statusMap.size)
             statusMap.forEach { (id, st) -> colors[id] = st.color }
+            val ignored = computeIgnoredIds(currentGalleries, avoided)
             _uiState.update {
                 it.copy(
                     avoidedTagsQuery = avoided,
+                    ignoredGalleryIds = ignored,
                     statusColors = colors,
                     sortType = Global.getSortType(),
                     language = Global.getOnlyLanguage()
@@ -591,20 +640,24 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         InspectorV3.galleryInspector(appContext, simple.id, object : InspectorV3.DefaultInspectorResponse() {
             override fun onSuccess(galleries: MutableList<GenericGallery>) {
                 val loaded = galleries.firstOrNull() as? Gallery
-                if (loaded != null) {
-                    onLoaded(loaded)
-                } else {
-                    onError(appContext.getString(R.string.no_entry_found))
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (loaded != null) {
+                        onLoaded(loaded)
+                    } else {
+                        onError(appContext.getString(R.string.no_entry_found))
+                    }
                 }
             }
 
             override fun onFailure(e: Exception) {
                 super.onFailure(e)
                 val localFolder = Global.findGalleryFolder(appContext, simple.id)
-                if (localFolder != null) {
-                    onOfflineFallback(localFolder)
-                } else {
-                    onError(appContext.getString(R.string.unable_to_connect_to_the_site))
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (localFolder != null) {
+                        onOfflineFallback(localFolder)
+                    } else {
+                        onError(appContext.getString(R.string.unable_to_connect_to_the_site))
+                    }
                 }
             }
         }).start()

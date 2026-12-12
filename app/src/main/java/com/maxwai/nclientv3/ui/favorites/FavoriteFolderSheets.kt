@@ -165,6 +165,7 @@ fun FavoriteFolderPickerSheet(
 
     var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
     var assignedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var isLoadingFolders by remember(gallery.id) { mutableStateOf(true) }
     var cloudFavState by remember(gallery.id, isCloudFavorited) { mutableStateOf(isCloudFavorited) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var isUpdating by remember { mutableStateOf(false) }
@@ -174,6 +175,7 @@ fun FavoriteFolderPickerSheet(
     suspend fun reload() {
         folders = CloudFavoritesStore.getAllFolders()
         assignedIds = CloudFavoritesStore.getGalleryFolderIds(gallery.id)
+        isLoadingFolders = false
     }
 
     LaunchedEffect(gallery.id) {
@@ -262,7 +264,16 @@ fun FavoriteFolderPickerSheet(
                 }
             }
 
-            if (folders.isEmpty()) {
+            if (isLoadingFolders) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = MdSpacing.md),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                }
+            } else if (folders.isEmpty()) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -284,9 +295,12 @@ fun FavoriteFolderPickerSheet(
                         val checked = folder.id in assignedIds
                         Surface(
                             onClick = { toggleFolder(folder, !checked) },
+                            enabled = !isUpdating,
                             shape = MaterialTheme.shapes.large,
                             color = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem()
                         ) {
                             Row(
                                 modifier = Modifier
@@ -318,6 +332,7 @@ fun FavoriteFolderPickerSheet(
                                 )
                                 Checkbox(
                                     checked = checked,
+                                    enabled = !isUpdating,
                                     onCheckedChange = { toggleFolder(folder, it) }
                                 )
                             }
@@ -385,16 +400,28 @@ fun FavoriteFolderPickerSheet(
                 scope.launch {
                     val createdId = CloudFavoritesStore.createFolder(newName, color)
                     if (createdId > 0) {
-                        if (!cloudFavState) {
+                        var favOk = cloudFavState
+                        if (!favOk) {
                             when (CloudFavoritesStore.setCloudFavorite(context, gallery.id, true)) {
                                 is CloudFavoriteResult.Success -> {
                                     cloudFavState = true
+                                    favOk = true
                                     onCloudFavorited?.invoke(true)
                                 }
-                                else -> {}
+                                CloudFavoriteResult.NotLoggedIn -> {
+                                    showCreateDialog = false
+                                    onDismiss()
+                                    onRequireLogin()
+                                    return@launch
+                                }
+                                else -> {
+                                    onMessage(context.getString(R.string.failed))
+                                }
                             }
                         }
-                        CloudFavoritesStore.setGalleryInFolder(snapshot, createdId, true)
+                        if (favOk) {
+                            CloudFavoritesStore.setGalleryInFolder(snapshot, createdId, true)
+                        }
                         reload()
                     } else {
                         onMessage(context.getString(R.string.duplicated_name))

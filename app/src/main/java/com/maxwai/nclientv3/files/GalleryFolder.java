@@ -65,6 +65,10 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
         id = in.readInt();
         min = in.readInt();
         max = in.readInt();
+        totalSizeBytes = in.readLong();
+        lastModifiedMs = in.readLong();
+        String nomediaPath = in.readString();
+        nomedia = (nomediaPath != null && !nomediaPath.isEmpty()) ? new File(nomediaPath) : null;
         int pageCount = in.readInt();
         for (int i = 0; i < pageCount; i++) {
             int k = in.readInt();
@@ -145,7 +149,7 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
 
     private void elaboratePage(File f, Matcher matcher) {
         int page = Integer.parseInt(Objects.requireNonNull(matcher.group(1)));
-        pageArray.append(page, new PageFile(f, page));
+        pageArray.put(page, new PageFile(f, page));
         if (page > max) max = page;
         if (page < min) min = page;
     }
@@ -173,6 +177,9 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
         dest.writeInt(id);
         dest.writeInt(min);
         dest.writeInt(max);
+        dest.writeLong(totalSizeBytes);
+        dest.writeLong(lastModifiedMs);
+        dest.writeString(nomedia != null ? nomedia.getAbsolutePath() : "");
         dest.writeInt(pageArray.size());
         for (int i = 0; i < pageArray.size(); i++) {
             dest.writeInt(pageArray.keyAt(i));

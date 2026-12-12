@@ -152,7 +152,7 @@ object AppUpdateManager {
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code}")
                     }
-                    val body = resp.body?.string().orEmpty()
+                    val body = resp.body.string()
                     parseLatestRelease(body, includePrerelease)
                 }
 
@@ -261,11 +261,13 @@ object AppUpdateManager {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 activeDownloadCall = null
+                runCatching { File(File(appContext.cacheDir, "updates"), asset.name.ifBlank { "NClientV4_${release.tagName}.apk" }).delete() }
                 withContext(Dispatchers.Main) {
                     _state.update { it.copy(isDownloading = false, downloadedBytes = 0L) }
                 }
             } catch (e: Exception) {
                 activeDownloadCall = null
+                runCatching { File(File(appContext.cacheDir, "updates"), asset.name.ifBlank { "NClientV4_${release.tagName}.apk" }).delete() }
                 LogUtility.e("Update download failed", e)
                 withContext(Dispatchers.Main) {
                     _state.update {
@@ -300,7 +302,7 @@ object AppUpdateManager {
                 pm.getPackageArchiveInfo(apkFile.absolutePath, android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong()))
             } else {
                 pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
-            } ?: return true
+            } ?: return false
 
             if (archiveInfo.packageName != context.packageName) {
                 LogUtility.w("APK package mismatch: ${archiveInfo.packageName} vs ${context.packageName}")

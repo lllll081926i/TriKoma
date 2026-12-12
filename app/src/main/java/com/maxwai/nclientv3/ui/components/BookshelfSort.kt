@@ -97,6 +97,26 @@ fun sortGalleryBookshelf(
     resumePages: Map<Int, Int> = emptyMap()
 ): List<Gallery> {
     if (items.size <= 1) return items
+    if (spec.option == BookshelfSortOption.ADDED_TIME) {
+        return if (spec.descending) items else items.reversed()
+    }
+    if (spec.option == BookshelfSortOption.ARTIST || spec.option == BookshelfSortOption.GROUP) {
+        val tagType = if (spec.option == BookshelfSortOption.ARTIST) TagType.ARTIST else TagType.GROUP
+        val keyed = items.map { g ->
+            g to g.galleryData.tags.retrieveForType(tagType)?.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+        }
+        val nameCmp = if (spec.descending) String.CASE_INSENSITIVE_ORDER.reversed() else String.CASE_INSENSITIVE_ORDER
+        return keyed.sortedWith { a, b ->
+            val ka = a.second
+            val kb = b.second
+            when {
+                ka == null && kb == null -> 0
+                ka == null -> 1
+                kb == null -> -1
+                else -> nameCmp.compare(ka, kb)
+            }
+        }.map { it.first }
+    }
     val comparator: Comparator<Gallery> = when (spec.option) {
         // 默认数据库已按加入时间 DESC 返回，这里通过索引保持并在升序时翻转
         BookshelfSortOption.ADDED_TIME -> return if (spec.descending) items else items.reversed()

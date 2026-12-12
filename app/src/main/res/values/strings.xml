@@ -167,7 +167,7 @@
     <string name="random_manga">Random gallery</string>
     <string name="save_page">Save page</string>
     <string name="page_count_format" formatted="true">%d pages</string>
-    <string name="upload_date_format" formatted="true">Uploaded on %s at %s</string>
+    <string name="upload_date_format" formatted="true">Uploaded on %1$s at %2$s</string>
     <string name="favorite_count_format" formatted="true">%d favorites</string>
     <string name="favorite_manga">Favorite galleries</string>
     <string name="setting_on_remove_ignored">The galleries with ignored tags will not be shown</string>
@@ -179,7 +179,7 @@
     <string name="no_updates_found">No updates found</string>
     <string name="error_retrieving">Error in retrieving latest version</string>
     <string name="new_version_found">New version found</string>
-    <string name="update_version_format" formatted="true">Update from version %s to version %s?\n\nChangelog:\n%s</string>
+    <string name="update_version_format" formatted="true">Update from version %1$s to version %2$s?\n\nChangelog:\n%3$s</string>
     <string name="clear_this_list">Clear this list?</string>
     <string name="set_minimum_count">Set minimum count</string>
     <string name="sort_by_title">Sort by title</string>
@@ -363,8 +363,8 @@
     <string name="title_offscreen_limit">Image to preload</string>
     <string name="sort_popoular_month">Monthly popular</string>
     <string name="random">Random</string>
-    <string name="summary_fetch_metadata">Download metadata for galleries downloaded before 2.3.0 which didn\'t have metadata like tags included</string>
-    <string name="title_fetch_metadata">Fetch metadata for old galleries</string>
+    <string name="summary_fetch_metadata">Periodically sync the tag database in the background for better search suggestions</string>
+    <string name="title_fetch_metadata">Sync tag database</string>
     <string name="title_change_page_buttons">Change page clicking on the image</string>
     <string name="export_finished">Export finished</string>
     <string name="import_finished">Import finished</string>
@@ -486,13 +486,13 @@
     <string name="scroll_to_top">Back to top</string>
     <string name="page_number_format">Page %d</string>
     <string name="more_actions">More actions</string>
-    <string name="local_favorites">Local</string>
-    <string name="online_favorites">Cloud</string>
-    <string name="cloud_favorites">Cloud Favorites</string>
-    <string name="login_required_online_fav">Sign in to sync and view your cloud favorites.</string>
+    <string name="local_favorites">Favorites</string>
+    <string name="online_favorites">Favorites</string>
+    <string name="cloud_favorites">Favorites</string>
+    <string name="login_required_online_fav">Sign in to sync and view your favorites.</string>
     <string name="sign_in_now">Sign in</string>
-    <string name="added_to_cloud_favorites">Added to cloud favorites</string>
-    <string name="removed_from_cloud_favorites">Removed from cloud favorites</string>
+    <string name="added_to_cloud_favorites">Added to favorites</string>
+    <string name="removed_from_cloud_favorites">Removed from favorites</string>
     <string name="fav_folder_all">All</string>
     <string name="fav_folder_uncategorized">Uncategorized</string>
     <string name="fav_folder_select_title">Save to folders</string>
@@ -500,12 +500,12 @@
     <string name="fav_folder_new">New folder</string>
     <string name="fav_folder_edit">Edit folder</string>
     <string name="fav_folder_name_hint">Folder name</string>
-    <string name="fav_folder_delete_confirm">Delete folder \"%s\"? Cloud favorites themselves will not be removed.</string>
+    <string name="fav_folder_delete_confirm">Delete folder \"%s\"? Your favorites themselves will not be removed.</string>
     <string name="fav_folder_empty_hint">Long-press any favorite card to add it to this folder.</string>
     <string name="fav_folder_organize">Organize</string>
     <string name="fav_folder_count_format">%d folders</string>
     <string name="fav_loaded_count_format">%d loaded</string>
-    <string name="fav_cloud_sort_default">Cloud default</string>
+    <string name="fav_cloud_sort_default">Default order</string>
     <string name="settings_cat_appearance">Appearance &amp; Theme</string>
     <string name="settings_cat_reader">Reader &amp; Browsing</string>
     <string name="settings_cat_storage">Downloads &amp; Storage</string>

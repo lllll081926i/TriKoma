@@ -1,11 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="entry_background">#7f000000</color>
-    <color name="color_overlay">#8f000000</color>
-
-    <color name="tint_dark">@android:color/black</color>
-    <color name="tint_light">@android:color/white</color>
-
     <color name="primaryColorVariant">#FFF0F2</color>
     <color name="colorAccent">#B3264E</color>
     <color name="colorPrimary">#B3264E</color>

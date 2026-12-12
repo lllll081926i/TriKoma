@@ -1,28 +1,37 @@
 package com.maxwai.nclientv3.async.downloader;
 
+import android.app.Notification;
 import android.content.Context;
+import android.content.pm.ServiceInfo;
 import android.net.Uri;
+import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
 import androidx.work.ExistingWorkPolicy;
+import androidx.work.ForegroundInfo;
 import androidx.work.OneTimeWorkRequest;
 import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
+import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.SimpleGallery;
 import com.maxwai.nclientv3.api.components.Gallery;
 import com.maxwai.nclientv3.api.components.GenericGallery;
 import com.maxwai.nclientv3.async.database.Queries;
+import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
 import com.maxwai.nclientv3.utility.Utility;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.locks.ReentrantLock;
 
 public class DownloadGalleryV2 extends Worker {
     private static final String UNIQUE_WORK_NAME = "nclient_gallery_downloads";
+    private static final int FOREGROUND_NOTIFICATION_ID = 998;
     private static final ReentrantLock lock = new ReentrantLock();
 
     public DownloadGalleryV2(@NonNull Context context, @NonNull WorkerParameters params) {
@@ -69,8 +78,11 @@ public class DownloadGalleryV2 extends Worker {
         for (GalleryDownloaderManager gg : g) {
             gg.downloader().setStatus(GalleryDownloaderV2.Status.PAUSED);
             DownloadQueue.add(gg);
+            if (gg.downloader().hasData()) {
+                gg.downloader().initDownload();
+            }
         }
-        new PageChecker().start();
+        DownloadQueue.notifyStateChanged();
     }
 
     public static void downloadRange(Context context, Gallery gallery, int start, int end) {
@@ -81,7 +93,28 @@ public class DownloadGalleryV2 extends Worker {
         if (context == null) return;
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(DownloadGalleryV2.class).build();
         WorkManager.getInstance(context.getApplicationContext())
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request);
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request);
+    }
+
+    private void promoteToForeground(@Nullable String title) {
+        try {
+            Context appCtx = getApplicationContext();
+            String safeTitle = (title != null && !title.isEmpty())
+                ? String.format(Locale.US, appCtx.getString(R.string.downloading_format), title)
+                : appCtx.getString(R.string.channel1_name);
+            Notification notification = new NotificationCompat.Builder(appCtx, Global.CHANNEL_ID1)
+                .setSmallIcon(R.drawable.ic_file)
+                .setContentTitle(safeTitle)
+                .setOnlyAlertOnce(true)
+                .setOngoing(true)
+                .build();
+            ForegroundInfo info = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? new ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                : new ForegroundInfo(FOREGROUND_NOTIFICATION_ID, notification);
+            setForegroundAsync(info);
+        } catch (Throwable t) {
+            LogUtility.w("Unable to promote download worker to foreground (falling back to standard worker)", t);
+        }
     }
 
     @NonNull
@@ -93,12 +126,14 @@ public class DownloadGalleryV2 extends Worker {
                 obtainData();
                 GalleryDownloaderManager entry = DownloadQueue.fetch();
                 if (entry == null) break;
+                promoteToForeground(entry.downloader().getTitle());
                 LogUtility.d("Downloading: " + entry.downloader().getId());
                 if (entry.downloader().downloadGalleryData()) {
                     entry.downloader().download();
                 } else {
                     // Metadata fetch failed; pause instead of looping infinitely
                     entry.downloader().setStatus(GalleryDownloaderV2.Status.PAUSED);
+                    DownloadQueue.notifyStateChanged();
                 }
             }
         } finally {

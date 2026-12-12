@@ -33,11 +33,11 @@ import java.io.InputStream;
 @GlideModule
 public final class NClientGlideModule extends AppGlideModule {
 
-    private static final long DISK_CACHE_SIZE_BYTES = 250L * 1024L * 1024L;
-    private static final long MAX_MEMORY_CACHE_BYTES = 32L * 1024L * 1024L;
-    private static final long MAX_BITMAP_POOL_BYTES = 16L * 1024L * 1024L;
-    private static final long LOW_RAM_MEMORY_CACHE_BYTES = 16L * 1024L * 1024L;
-    private static final long LOW_RAM_BITMAP_POOL_BYTES = 8L * 1024L * 1024L;
+    private static final long DISK_CACHE_SIZE_BYTES = 200L * 1024L * 1024L;
+    private static final long MAX_MEMORY_CACHE_BYTES = 20L * 1024L * 1024L;
+    private static final long MAX_BITMAP_POOL_BYTES = 10L * 1024L * 1024L;
+    private static final long LOW_RAM_MEMORY_CACHE_BYTES = 10L * 1024L * 1024L;
+    private static final long LOW_RAM_BITMAP_POOL_BYTES = 6L * 1024L * 1024L;
 
     @Override
     public void applyOptions(@NonNull Context context, @NonNull GlideBuilder builder) {
@@ -45,8 +45,8 @@ public final class NClientGlideModule extends AppGlideModule {
         boolean isLowRam = am != null && am.isLowRamDevice();
 
         MemorySizeCalculator calculator = new MemorySizeCalculator.Builder(context)
-            .setMemoryCacheScreens(isLowRam ? 0.8f : 1.25f)
-            .setBitmapPoolScreens(isLowRam ? 0.5f : 0.75f)
+            .setMemoryCacheScreens(isLowRam ? 0.6f : 1.0f)
+            .setBitmapPoolScreens(isLowRam ? 0.4f : 0.6f)
             .build();
 
         long memLimit = Math.min(

@@ -162,7 +162,7 @@ object CloudFavoritesStore {
                 if (!resp.isSuccessful) {
                     return@withContext CloudFavoriteResult.HttpError(resp.code)
                 }
-                val body = resp.body?.string().orEmpty()
+                val body = resp.body.string()
                 val actualFav = runCatching {
                     JSONObject(body).optBoolean("favorited", favorited)
                 }.getOrElse { favorited }

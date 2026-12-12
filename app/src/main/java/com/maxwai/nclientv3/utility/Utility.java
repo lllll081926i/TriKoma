@@ -4,14 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.graphics.Bitmap;
-import android.graphics.drawable.BitmapDrawable;
-import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.os.Build;
-import android.view.Menu;
-import android.view.MenuItem;
-import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -21,14 +14,12 @@ import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.settings.Global;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.Reader;
-import java.io.StringReader;
-import java.io.StringWriter;
-import java.io.Writer;
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 public class Utility {
@@ -47,101 +38,12 @@ public class Utility {
         return Global.getMirror();
     }
 
-    private static void parseEscapedCharacter(Reader reader, Writer writer) throws IOException {
-        int toCreate, read;
-        switch (read = reader.read()) {
-            case 'u':
-                toCreate = 0;
-                for (int i = 0; i < 4; i++) {
-                    toCreate *= 16;
-                    toCreate += Character.digit(reader.read(), 16);
-                }
-                writer.write(toCreate);
-                break;
-            case 'n':
-                writer.write('\n');
-                break;
-            case 't':
-                writer.write('\t');
-                break;
-            default:
-                writer.write('\\');
-                writer.write(read);
-                break;
-        }
-    }
-
-    @NonNull
-    public static String unescapeUnicodeString(@Nullable String scriptHtml) {
-        if (scriptHtml == null) return "";
-        StringReader reader = new StringReader(scriptHtml);
-        StringWriter writer = new StringWriter();
-        int actualChar;
-        try {
-            while ((actualChar = reader.read()) != -1) {
-                if (actualChar != '\\') writer.write(actualChar);
-                else parseEscapedCharacter(reader, writer);
-            }
-        } catch (IOException ignore) {
-            return "";
-        }
-        return writer.toString();
-    }
-
     public static void threadSleep(long millis) {
         try {
             Thread.sleep(millis);
         } catch (InterruptedException e) {
-            LogUtility.d("Unimportant sleep interrupted", e);
-        }
-    }
-
-    public static void tintMenu(Context context, Menu menu) {
-        int x = menu.size();
-        for (int i = 0; i < x; i++) {
-            MenuItem item = menu.getItem(i);
-            Global.setTint(context, item.getIcon());
-        }
-    }
-
-    @Nullable
-    private static Bitmap drawableToBitmap(Drawable dra) {
-        if (!(dra instanceof BitmapDrawable)) return null;
-        return ((BitmapDrawable) dra).getBitmap();
-    }
-
-    public static void saveImage(Drawable drawable, File output) {
-        Bitmap b = drawableToBitmap(drawable);
-        if (b != null) saveImage(b, output);
-    }
-
-    private static void saveImage(@NonNull Bitmap bitmap, @NonNull File output) {
-        Bitmap softwareCopy = null;
-        try {
-            File parent = output.getParentFile();
-            if (parent != null && !parent.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
-            }
-            if (!output.exists())
-                //noinspection ResultOfMethodCallIgnored
-                output.createNewFile();
-            Bitmap toCompress = bitmap;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.getConfig() == Bitmap.Config.HARDWARE) {
-                softwareCopy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-                if (softwareCopy == null) return;
-                toCompress = softwareCopy;
-            }
-            try (FileOutputStream ostream = new FileOutputStream(output)) {
-                toCompress.compress(Bitmap.CompressFormat.JPEG, 95, ostream);
-                ostream.flush();
-            }
-        } catch (IOException e) {
-            LogUtility.e(e.getLocalizedMessage(), e);
-        } finally {
-            if (softwareCopy != null) {
-                softwareCopy.recycle();
-            }
+            Thread.currentThread().interrupt();
+            LogUtility.d("Sleep interrupted", e);
         }
     }
 
@@ -160,35 +62,62 @@ public class Utility {
         }
     }
 
-    public static void sendImage(Context context, Drawable drawable, String text) {
+    public static boolean copyFile(@NonNull File source, @NonNull File dest) {
+        if (!source.exists()) return false;
+        File parent = dest.getParentFile();
+        if (parent != null && !parent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
+        try (InputStream in = new FileInputStream(source);
+             FileOutputStream out = new FileOutputStream(dest)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            return true;
+        } catch (IOException e) {
+            LogUtility.e("Error copying file", e);
+            return false;
+        }
+    }
+
+    public static boolean sendImageFile(Context context, @NonNull File sourceFile, @NonNull String ext, @Nullable String text) {
         context = context.getApplicationContext();
+        String safeExt = (ext.isEmpty() || ext.length() > 5) ? "jpg" : ext.toLowerCase(Locale.US);
+        String mime;
+        switch (safeExt) {
+            case "png": mime = "image/png"; break;
+            case "webp": mime = "image/webp"; break;
+            case "gif": mime = "image/gif"; break;
+            default: mime = "image/jpeg"; break;
+        }
         try {
-            File tempFile = File.createTempFile("toSend", ".jpg");
+            File tempFile = File.createTempFile("toSend", "." + safeExt, context.getCacheDir());
             tempFile.deleteOnExit();
-            Bitmap image = drawableToBitmap(drawable);
-            if (image == null) return;
-            saveImage(image, tempFile);
+            if (!copyFile(sourceFile, tempFile)) return false;
 
             Intent shareIntent = new Intent(Intent.ACTION_SEND);
             if (text != null) shareIntent.putExtra(Intent.EXTRA_TEXT, text);
             Uri x = FileProvider.getUriForFile(context, context.getPackageName() + ".provider", tempFile);
             shareIntent.putExtra(Intent.EXTRA_STREAM, x);
-            shareIntent.setType("image/jpeg");
+            shareIntent.setType(mime);
             shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
             List<ResolveInfo> resInfoList = context.getPackageManager().queryIntentActivities(shareIntent, PackageManager.MATCH_DEFAULT_ONLY);
             for (ResolveInfo resolveInfo : resInfoList) {
                 String packageName = resolveInfo.activityInfo.packageName;
-                context.grantUriPermission(packageName, x, Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                context.grantUriPermission(packageName, x, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
             shareIntent = Intent.createChooser(shareIntent, context.getString(R.string.share_with));
             shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(shareIntent);
+            return true;
         } catch (IOException e) {
-            LogUtility.e("Error creating temp file", e);
-            Toast.makeText(context, R.string.send_image_error, Toast.LENGTH_SHORT).show();
+            LogUtility.e("Error sharing image file", e);
+            return false;
         }
-
     }
-
 }

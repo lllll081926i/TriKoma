@@ -1,12 +1,8 @@
 name: Android CI
 
+# 私有仓库 Actions 额度紧张，改为手动按需触发，本地完成全量构建验证
 on:
-    push:
-        branches:
-            - 'main'
-    pull_request:
-        branches:
-            - '*'
+    workflow_dispatch:
 
 permissions:
     contents: read

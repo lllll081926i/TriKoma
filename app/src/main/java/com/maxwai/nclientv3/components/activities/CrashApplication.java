@@ -49,13 +49,13 @@ public class CrashApplication extends Application {
         final Context appCtx = getApplicationContext();
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
 
-        // Fast synchronous init needed before first Compose frame
+        // Fast synchronous init needed before first Compose frame (zero disk mkdir/Binder IPC on Main Thread!)
         ThemeStateHolder.INSTANCE.init(this);
-        Global.initStorage(this);
         // DatabaseHelper.onOpen() invokes Database.setDatabase(db) once (no duplicate init)
         //noinspection resource
         new DatabaseHelper(appCtx).getWritableDatabase();
-        Global.initFromShared(this);
+        Global.reloadPreferencesOnly(this);
+        com.maxwai.nclientv3.settings.Login.initLogin(this);
         com.maxwai.nclientv3.settings.PrivacyLockManager.init(this);
         NetworkUtil.initConnectivity(this);
         TagV2.initMinCount(this);
@@ -66,10 +66,12 @@ public class CrashApplication extends Application {
             setDarkLightTheme(theme, this);
         }
 
-        // Defer heavy disk/DB maintenance & download queue hydration off the Main Thread
+        // Defer disk mkdirs, OkHttp DiskLruCache, NotificationChannel IPC & download queue hydration off Main Thread
         final String lastVersion = Global.getLastVersion(this);
         STARTUP_IO.execute(() -> {
             try {
+                Global.initStorage(appCtx);
+                Global.initFromShared(appCtx);
                 if (!BuildConfig.VERSION_NAME.equals(lastVersion)) {
                     afterUpdateChecks(preferences, lastVersion);
                 }
@@ -106,8 +108,12 @@ public class CrashApplication extends Application {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         try {
+            com.bumptech.glide.Glide.get(this).trimMemory(level);
             if (level >= TRIM_MEMORY_UI_HIDDEN) {
                 com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(level >= TRIM_MEMORY_MODERATE);
+                if (level >= TRIM_MEMORY_MODERATE) {
+                    com.maxwai.nclientv3.ui.components.CoverAspectRatioCache.INSTANCE.clear();
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -117,6 +123,7 @@ public class CrashApplication extends Application {
     public void onLowMemory() {
         super.onLowMemory();
         try {
+            com.bumptech.glide.Glide.get(this).clearMemory();
             com.maxwai.nclientv3.ui.navigation.NavTransferCache.INSTANCE.trim(true);
             com.maxwai.nclientv3.ui.components.CoverAspectRatioCache.INSTANCE.clear();
         } catch (Throwable ignored) {

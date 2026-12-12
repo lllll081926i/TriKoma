@@ -56,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -71,7 +72,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.maxwai.nclientv3.ApiKeyActivity
 import com.maxwai.nclientv3.R
 import com.maxwai.nclientv3.api.components.Tag
 import com.maxwai.nclientv3.api.enums.TagStatus
@@ -111,7 +111,8 @@ fun TagFilterScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val isLogged = remember { Login.isLogged() }
+    val authVersion by com.maxwai.nclientv3.settings.AuthStateStore.authVersion.collectAsState()
+    val isLogged = remember(authVersion) { Login.isLogged(context) }
     val tabs = remember(isLogged) {
         buildList {
             add(TagFilterTab(R.string.applied_filters, null, false))
@@ -220,9 +221,10 @@ fun TagFilterScreen(
                     .widthIn(max = 760.dp)
                     .fillMaxSize()
             ) { pageIndex ->
-                val tab = tabs[pageIndex]
+                val tab = tabs.getOrNull(pageIndex) ?: return@HorizontalPager
                 TagFilterPage(
                     tab = tab,
+                    isActivePage = pagerState.currentPage == pageIndex,
                     searchQuery = searchQuery,
                     sortByName = sortByName,
                     minCount = minCount,
@@ -275,6 +277,7 @@ fun TagFilterScreen(
 @Composable
 private fun TagFilterPage(
     tab: TagFilterTab,
+    isActivePage: Boolean,
     searchQuery: String,
     sortByName: Boolean,
     minCount: Int,
@@ -287,15 +290,23 @@ private fun TagFilterPage(
     val scope = rememberCoroutineScope()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val tags = remember { mutableStateListOf<Tag>() }
+    val inFlightOnlineIds = remember { androidx.compose.runtime.mutableStateMapOf<Int, Boolean>() }
     var isLoading by remember { mutableStateOf(true) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var localVersion by remember { mutableIntStateOf(0) }
+    var requestGen by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
     val pageSize = 100
 
-    LaunchedEffect(tab, searchQuery, sortByName, minCount, reloadNonce) {
-        if (searchQuery.isNotBlank()) kotlinx.coroutines.delay(180)
+    // Only query active visible tab immediately so typing doesn't launch 3 parallel 40k-row SQLite LIKE scans
+    LaunchedEffect(tab, isActivePage, searchQuery, sortByName, minCount, reloadNonce) {
+        if (!isActivePage && hasLoadedOnce) return@LaunchedEffect
+        if (!isActivePage) kotlinx.coroutines.delay(250)
+        else kotlinx.coroutines.delay(160)
+        val gen = ++requestGen
         isLoading = true
+        isLoadingMore = false
         hasMore = true
         val loaded = withContext(Dispatchers.IO) {
             Queries.TagTable.getFilterPage(
@@ -307,10 +318,12 @@ private fun TagFilterPage(
                 0
             )
         }
+        if (gen != requestGen) return@LaunchedEffect
         tags.clear()
         tags.addAll(loaded)
         hasMore = loaded.size >= pageSize
         isLoading = false
+        hasLoadedOnce = true
     }
 
     val shouldLoadMore by remember {
@@ -322,8 +335,9 @@ private fun TagFilterPage(
         }
     }
 
-    LaunchedEffect(shouldLoadMore, tags.size) {
+    LaunchedEffect(shouldLoadMore, tags.size, isLoading, isLoadingMore) {
         if (!shouldLoadMore) return@LaunchedEffect
+        val gen = requestGen
         isLoadingMore = true
         val offset = tags.size
         val nextChunk = withContext(Dispatchers.IO) {
@@ -336,6 +350,7 @@ private fun TagFilterPage(
                 offset
             )
         }
+        if (gen != requestGen) return@LaunchedEffect
         if (nextChunk.isNotEmpty()) {
             tags.addAll(nextChunk)
         }
@@ -345,11 +360,12 @@ private fun TagFilterPage(
 
     fun toggleTag(tag: Tag) {
         if (tab.isOnlineBlacklist) {
-            if (!Login.isLogged()) {
-                if (onOpenApiKey != null) onOpenApiKey()
-                else context.startActivity(Intent(context, ApiKeyActivity::class.java))
+            if (inFlightOnlineIds[tag.id] == true) return
+            if (!Login.isLogged(context)) {
+                onOpenApiKey?.invoke()
                 return
             }
+            inFlightOnlineIds[tag.id] = true
             scope.launch(Dispatchers.IO) {
                 val url = "${Utility.getApiBaseUrl()}blacklist"
                 val alreadyBlacklisted = Login.isOnlineTags(tag)
@@ -366,15 +382,20 @@ private fun TagFilterPage(
                     Global.getClient(context).newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) {
                             if (alreadyBlacklisted) Login.removeOnlineTag(tag) else Login.addOnlineTag(tag)
-                            withContext(Dispatchers.Main) { onTagUpdated() }
+                            withContext(Dispatchers.Main) {
+                                inFlightOnlineIds.remove(tag.id)
+                                onTagUpdated()
+                            }
                         } else {
                             withContext(Dispatchers.Main) {
+                                inFlightOnlineIds.remove(tag.id)
                                 onShowMessage(context.getString(R.string.online_blacklist_add_error))
                             }
                         }
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
+                        inFlightOnlineIds.remove(tag.id)
                         onShowMessage(context.getString(R.string.online_blacklist_add_error))
                     }
                 }

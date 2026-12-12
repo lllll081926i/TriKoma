@@ -31,6 +31,11 @@ public class StatusManager {
         return status;
     }
 
+    public static void clear() {
+        statusMap.clear();
+        changeVersion.incrementAndGet();
+    }
+
     public static Status add(String name, int color) {
         return add(new Status(color, name));
     }

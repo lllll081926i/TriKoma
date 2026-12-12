@@ -140,22 +140,35 @@ fun CommentScreen(
     val authVersion by AuthStateStore.authVersion.collectAsState()
     val canPost = remember(authVersion) { AuthStore.hasValidApiKey(appContext) || Login.isLogged(appContext) }
     val currentUserId = remember(authVersion) { Login.getUser()?.id ?: -1 }
+    var fetchGen by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    val activeFetchCall = remember { java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null) }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            activeFetchCall.getAndSet(null)?.cancel()
+        }
+    }
 
     suspend fun fetchCommentsPage(page: Int, reset: Boolean) {
         if (reset) {
+            activeFetchCall.getAndSet(null)?.cancel()
             isLoading = true
+            isLoadingMore = false
             loadError = null
         } else {
             if (isLoading || isLoadingMore || page > totalPages) return
             isLoadingMore = true
         }
+        val gen = ++fetchGen
         val result = withContext(Dispatchers.IO) {
             val items = ArrayList<Comment>()
             var parsedPages = 1
             var parsedTotal = -1
             val url = String.format(Locale.US, "${Utility.getApiBaseUrl()}galleries/%d/comments?page=%d", galleryId, page)
+            val call = Global.getClient(appContext).newCall(Request.Builder().url(url).build())
+            activeFetchCall.set(call)
             try {
-                Global.getClient(appContext).newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         return@withContext CommentsPageResult(
                             items = emptyList(),
@@ -214,9 +227,12 @@ fun CommentScreen(
                     total = 0,
                     error = appContext.getString(R.string.unable_to_connect_to_the_site)
                 )
+            } finally {
+                activeFetchCall.compareAndSet(call, null)
             }
         }
 
+        if (gen != fetchGen) return
         if (result.error != null) {
             if (reset && comments.isEmpty()) {
                 loadError = result.error
@@ -353,11 +369,15 @@ fun CommentScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)
                     ) {
+                        val trimmedLen = commentDraft.trim().length
                         OutlinedTextField(
                             value = commentDraft,
                             onValueChange = { commentDraft = it },
                             enabled = !isSending,
                             placeholder = { Text(stringResource(R.string.minimum_comment_length, MIN_COMMENT_LENGTH)) },
+                            supportingText = if (trimmedLen in 1 until MIN_COMMENT_LENGTH) ({
+                                Text("$trimmedLen / $MIN_COMMENT_LENGTH")
+                            }) else null,
                             maxLines = 4,
                             shape = RoundedCornerShape(20.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -365,7 +385,7 @@ fun CommentScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            enabled = !isSending && commentDraft.trim().length >= MIN_COMMENT_LENGTH,
+                            enabled = !isSending && trimmedLen >= MIN_COMMENT_LENGTH,
                             onClick = ::submitComment
                         ) {
                             if (isSending) {

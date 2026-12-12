@@ -111,7 +111,7 @@ public class ScrapeTags extends Worker {
             List<Tag> batch = new ArrayList<>(batchSize);
             try (JsonReader reader = new JsonReader(new BufferedReader(new InputStreamReader(body.byteStream(), StandardCharsets.UTF_8), 16384))) {
                 reader.beginArray();
-                while (reader.hasNext()) {
+                while (reader.hasNext() && !isStopped()) {
                     reader.beginArray();
                     int id = reader.nextInt();
                     String name = reader.nextString();

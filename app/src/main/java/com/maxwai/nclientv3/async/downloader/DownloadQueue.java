@@ -1,5 +1,6 @@
 package com.maxwai.nclientv3.async.downloader;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -8,21 +9,63 @@ public class DownloadQueue {
     private static final List<GalleryDownloaderManager> downloadQueue = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArraySet<DownloadObserver> globalObservers = new CopyOnWriteArraySet<>();
 
+    private static final DownloadObserver STATE_BRIDGE = new DownloadObserver() {
+        @Override
+        public void triggerStartDownload(GalleryDownloaderV2 downloader) {
+            DownloadQueueState.publishSnapshot(getDownloaders(), true);
+        }
+
+        @Override
+        public void triggerUpdateProgress(GalleryDownloaderV2 downloader, int reach, int total) {
+            DownloadQueueState.publishSnapshot(getDownloaders(), reach >= total);
+        }
+
+        @Override
+        public void triggerEndDownload(GalleryDownloaderV2 downloader) {
+            DownloadQueueState.publishSnapshot(getDownloaders(), true);
+            DownloadQueueState.notifyLibraryChanged();
+        }
+
+        @Override
+        public void triggerCancelDownload(GalleryDownloaderV2 downloader) {
+            DownloadQueueState.publishSnapshot(getDownloaders(), true);
+            DownloadQueueState.notifyLibraryChanged();
+        }
+
+        @Override
+        public void triggerPauseDownload(GalleryDownloaderV2 downloader) {
+            DownloadQueueState.publishSnapshot(getDownloaders(), true);
+        }
+    };
+
     public static void add(GalleryDownloaderManager x) {
         for (GalleryDownloaderManager manager : downloadQueue) {
             if (x.downloader().getId() == manager.downloader().getId()) {
-                manager.downloader().setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
-                givePriority(manager.downloader());
+                GalleryDownloaderV2 existing = manager.downloader();
+                if (existing.getStatus() == GalleryDownloaderV2.Status.DOWNLOADING) {
+                    return;
+                }
+                existing.setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
+                givePriority(existing);
                 return;
             }
         }
+        x.downloader().addObserver(STATE_BRIDGE);
         for (DownloadObserver observer : globalObservers) {
             x.downloader().addObserver(observer);
         }
         downloadQueue.add(x);
+        DownloadQueueState.publishSnapshot(getDownloaders(), true);
         for (DownloadObserver observer : globalObservers) {
             observer.triggerUpdateProgress(x.downloader(), 0, Math.max(1, x.downloader().getEnd() - x.downloader().getStart() + 1));
         }
+    }
+
+    public static GalleryDownloaderV2 findById(int id) {
+        for (GalleryDownloaderManager manager : downloadQueue) {
+            if (manager.downloader().getId() == id) return manager.downloader();
+        }
+        return null;
     }
 
     public static GalleryDownloaderV2 fetchForData() {
@@ -38,10 +81,10 @@ public class DownloadQueue {
     }
 
     public static CopyOnWriteArrayList<GalleryDownloaderV2> getDownloaders() {
-        CopyOnWriteArrayList<GalleryDownloaderV2> downloaders = new CopyOnWriteArrayList<>();
+        List<GalleryDownloaderV2> snapshot = new ArrayList<>(downloadQueue.size());
         for (GalleryDownloaderManager manager : downloadQueue)
-            downloaders.add(manager.downloader());
-        return downloaders;
+            snapshot.add(manager.downloader());
+        return new CopyOnWriteArrayList<>(snapshot);
     }
 
     public static void addObserver(DownloadObserver observer) {
@@ -71,6 +114,7 @@ public class DownloadQueue {
         if (cancel)
             downloader.setStatus(GalleryDownloaderV2.Status.CANCELED);
         downloadQueue.remove(manager);
+        DownloadQueueState.publishSnapshot(getDownloaders(), true);
     }
 
     public static void givePriority(GalleryDownloaderV2 downloader) {
@@ -78,5 +122,10 @@ public class DownloadQueue {
         if (manager == null) return;
         downloadQueue.remove(manager);
         downloadQueue.add(0, manager);
+        DownloadQueueState.publishSnapshot(getDownloaders(), true);
+    }
+
+    public static void notifyStateChanged() {
+        DownloadQueueState.publishSnapshot(getDownloaders(), true);
     }
 }

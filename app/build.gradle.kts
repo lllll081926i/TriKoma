@@ -42,7 +42,7 @@ val hasReleaseSigning = resolvedStoreFile != null
 
 val majorVersion = 1
 val minorVersion = 0
-val patchVersion = 4
+val patchVersion = 5
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
@@ -148,6 +148,10 @@ android {
 
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_stability.conf"))
+}
+
 androidComponents {
     var apkFolder = layout.buildDirectory.dir("outputs/apk").get()
     var deleteFolder = tasks.register<Delete>("deleteReleaseAPKs") {
@@ -194,7 +198,6 @@ dependencies {
 // Android & Compose
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
-    androidTestImplementation(composeBom)
 
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
@@ -215,27 +218,25 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1")
     implementation("me.saket.telephoto:zoomable-image-glide:0.19.0")
-    implementation("androidx.window:window:1.5.0")
-    implementation("androidx.core:core-ktx:1.16.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("androidx.window:window:1.5.1")
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
-    implementation("androidx.appcompat:appcompat:1.7.1")
-    implementation("androidx.work:work-runtime:2.11.2")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    implementation("androidx.work:work-runtime:2.12.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("com.google.android.material:material:1.14.0")
 
 // Other
     // image loading and caching
-    implementation("com.github.bumptech.glide:glide:5.0.7") {
+    implementation("com.github.bumptech.glide:glide:5.0.10") {
         exclude(group = "com.android.support")
     }
-    implementation("com.github.bumptech.glide:okhttp3-integration:5.0.7@aar")
-    annotationProcessor("com.github.bumptech.glide:compiler:5.0.7")
+    implementation("com.github.bumptech.glide:okhttp3-integration:5.0.10@aar")
+    annotationProcessor("com.github.bumptech.glide:compiler:5.0.10")
     // For Http Connection
-    implementation("com.squareup.okhttp3:okhttp:5.4.0")
-    // Used to store the cookies between runs
-    implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 }
 
 

@@ -1,15 +1,13 @@
 name: Release Build & Publish
 
+# 私有仓库 Actions 额度紧张，默认改为本地打包上传发布；仅保留手动 workflow_dispatch 备用入口
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v1.0.5)'
         required: true
-        default: 'v1.0.0'
+        default: 'v1.0.5'
 
 permissions:
   contents: write

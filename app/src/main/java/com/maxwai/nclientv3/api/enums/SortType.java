@@ -23,17 +23,23 @@ public enum SortType {
 
 
     public static SortType findFromAddition(@Nullable String addition) {
-        if (addition == null)
+        if (addition == null || addition.isEmpty())
             return SortType.RECENT_ALL_TIME;
 
+        // Check exact match first, then longest-prefix contains match so "popular-week" is never hijacked by "popular".
+        SortType bestMatch = null;
+        int bestLen = 0;
         for (SortType t : SortType.values()) {
             String url = t.getUrlAddition();
-            if (url != null && addition.contains(url)) {
-                return t;
+            if (url == null) continue;
+            if (addition.equals(url)) return t;
+            if (addition.contains(url) && url.length() > bestLen) {
+                bestMatch = t;
+                bestLen = url.length();
             }
         }
 
-        return SortType.RECENT_ALL_TIME;
+        return bestMatch != null ? bestMatch : SortType.RECENT_ALL_TIME;
     }
 
     public int getNameId() {

@@ -12,9 +12,11 @@ import com.maxwai.nclientv3.async.database.Queries;
 import com.maxwai.nclientv3.settings.Database;
 import com.maxwai.nclientv3.utility.LogUtility;
 
+import java.io.BufferedWriter;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +43,7 @@ public class Exporter {
         Queries.StatusMangaTable.TABLE_NAME,
         Queries.FavoriteFolderTable.FOLDER_TABLE,
         Queries.FavoriteFolderTable.ITEM_TABLE,
+        Queries.SearchHistoryTable.TABLE_NAME,
     };
 
     private static void dumpDB(OutputStream stream) throws IOException {
@@ -48,43 +51,53 @@ public class Exporter {
         if (db == null)
             throw new IOException("Can't export Database, don't have database connection yet");
         // Do not close the writer here, as that would close the shared ZipOutputStream.
-        JsonWriter writer = new JsonWriter(new OutputStreamWriter(stream));
-        writer.beginObject();
-        for (String s : SCHEMAS) {
-            try (Cursor cur = db.query(s, null, null, null, null, null, null)) {
-                writer.name(s).beginArray();
-                if (cur.moveToFirst()) {
-                    do {
-                        writer.beginObject();
-                        for (int i = 0; i < cur.getColumnCount(); i++) {
-                            writer.name(cur.getColumnName(i));
-                            if (cur.isNull(i)) {
-                                writer.nullValue();
-                            } else {
-                                switch (cur.getType(i)) {
-                                    case Cursor.FIELD_TYPE_INTEGER:
-                                        writer.value(cur.getLong(i));
-                                        break;
-                                    case Cursor.FIELD_TYPE_FLOAT:
-                                        writer.value(cur.getDouble(i));
-                                        break;
-                                    case Cursor.FIELD_TYPE_STRING:
-                                        writer.value(cur.getString(i));
-                                        break;
-                                    case Cursor.FIELD_TYPE_BLOB:
-                                    case Cursor.FIELD_TYPE_NULL:
-                                        break;
+        JsonWriter writer = new JsonWriter(new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8), 32768));
+        db.beginTransactionNonExclusive();
+        try {
+            writer.beginObject();
+            for (String s : SCHEMAS) {
+                try (Cursor cur = db.query(s, null, null, null, null, null, null)) {
+                    writer.name(s).beginArray();
+                    if (cur.moveToFirst()) {
+                        int colCount = cur.getColumnCount();
+                        String[] colNames = new String[colCount];
+                        for (int i = 0; i < colCount; i++) colNames[i] = cur.getColumnName(i);
+                        do {
+                            writer.beginObject();
+                            for (int i = 0; i < colCount; i++) {
+                                writer.name(colNames[i]);
+                                if (cur.isNull(i)) {
+                                    writer.nullValue();
+                                } else {
+                                    switch (cur.getType(i)) {
+                                        case Cursor.FIELD_TYPE_INTEGER:
+                                            writer.value(cur.getLong(i));
+                                            break;
+                                        case Cursor.FIELD_TYPE_FLOAT:
+                                            writer.value(cur.getDouble(i));
+                                            break;
+                                        case Cursor.FIELD_TYPE_STRING:
+                                            writer.value(cur.getString(i));
+                                            break;
+                                        case Cursor.FIELD_TYPE_BLOB:
+                                        case Cursor.FIELD_TYPE_NULL:
+                                        default:
+                                            writer.nullValue();
+                                            break;
+                                    }
                                 }
                             }
-                        }
-                        writer.endObject();
-                    } while (cur.moveToNext());
+                            writer.endObject();
+                        } while (cur.moveToNext());
+                    }
+                    writer.endArray();
                 }
-                writer.endArray();
             }
+            writer.endObject();
+            writer.flush();
+        } finally {
+            db.endTransaction();
         }
-        writer.endObject();
-        writer.flush();
     }
 
     public static String defaultExportName(Context context) {
@@ -95,8 +108,10 @@ public class Exporter {
     }
 
     public static void exportData(Context context, Uri selectedFile) throws IOException {
-
         OutputStream outputStream = context.getContentResolver().openOutputStream(selectedFile);
+        if (outputStream == null) {
+            throw new IOException("Unable to open output stream for backup");
+        }
         try (ZipOutputStream zip = new ZipOutputStream(outputStream)) {
             zip.setLevel(Deflater.BEST_COMPRESSION);
 

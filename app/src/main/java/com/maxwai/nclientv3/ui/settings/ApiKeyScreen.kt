@@ -93,7 +93,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -149,7 +149,10 @@ fun ApiKeyScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = remember(context) { context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? ClipboardManager }
+    fun readClipboardText(): String {
+        return runCatching { clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty() }.getOrDefault("")
+    }
     val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -167,11 +170,12 @@ fun ApiKeyScreen(
     }
     var selectedTab by rememberSaveable { mutableIntStateOf(initialTab) }
     var usernameInput by rememberSaveable { mutableStateOf("") }
-    var passwordInput by rememberSaveable { mutableStateOf("") }
-    var pwdVisible by rememberSaveable { mutableStateOf(false) }
+    // Never persist raw password in savedInstanceState Bundle
+    var passwordInput by remember { mutableStateOf("") }
+    var pwdVisible by remember { mutableStateOf(false) }
 
-    var apiKeyInput by rememberSaveable { mutableStateOf(AuthStore.getApiKey(context) ?: "") }
-    var keyVisible by rememberSaveable { mutableStateOf(false) }
+    var apiKeyInput by remember { mutableStateOf(AuthStore.getApiKey(context) ?: "") }
+    var keyVisible by remember { mutableStateOf(false) }
 
     var isBusy by remember { mutableStateOf(false) }
     var busyHint by remember { mutableStateOf<String?>(null) }
@@ -201,7 +205,7 @@ fun ApiKeyScreen(
             clipboardCandidate = null
             return
         }
-        val clip = clipboard.getText()?.text?.trim().orEmpty()
+        val clip = readClipboardText()
         clipboardCandidate = if (looksLikeApiKey(clip) && clip != apiKeyInput.trim()) clip else null
     }
 
@@ -219,9 +223,9 @@ fun ApiKeyScreen(
                     .url("${Utility.getApiBaseUrl()}captcha")
                     .build()
                 Global.getClient(context).newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful || resp.body == null) null
+                    if (!resp.isSuccessful) null
                     else {
-                        val j = JSONObject(resp.body!!.string())
+                        val j = JSONObject(resp.body.string())
                         val provider = j.optString("provider", "")
                         val siteKey = j.optString("site_key", "")
                         if (siteKey.isNotEmpty()) CaptchaConfig(provider, siteKey) else null
@@ -252,7 +256,6 @@ fun ApiKeyScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            captchaWebViewRef?.let { destroyTurnstileWebView(it) }
             captchaWebViewRef = null
         }
     }
@@ -266,6 +269,7 @@ fun ApiKeyScreen(
     }
 
     fun performPasswordLogin() {
+        if (isBusy) return
         keyboardController?.hide()
         val user = usernameInput.trim()
         val pass = passwordInput
@@ -289,9 +293,9 @@ fun ApiKeyScreen(
                         .url("${Utility.getApiBaseUrl()}pow?action=login")
                         .build()
                     Global.getClient(context).newCall(powReq).execute().use { resp ->
-                        if (!resp.isSuccessful || resp.body == null) null
+                        if (!resp.isSuccessful) null
                         else {
-                            val j = JSONObject(resp.body!!.string())
+                            val j = JSONObject(resp.body.string())
                             PowChallenge(j.optString("challenge", ""), j.optInt("difficulty", 0))
                         }
                     }
@@ -321,7 +325,7 @@ fun ApiKeyScreen(
                                 .build()
 
                             Global.getClient(context).newCall(loginReq).execute().use { resp ->
-                                val text = resp.body?.string().orEmpty()
+                                val text = resp.body.string()
                                 if (resp.isSuccessful) {
                                     val json = JSONObject(text)
                                     val access = json.optString("access_token", "")
@@ -396,6 +400,7 @@ fun ApiKeyScreen(
     }
 
     fun validateAndSaveApiKey(explicitKey: String = apiKeyInput) {
+        if (isBusy) return
         keyboardController?.hide()
         val trimmed = explicitKey.trim()
         if (trimmed.isEmpty()) {
@@ -916,7 +921,8 @@ fun ApiKeyScreen(
                                         trailingIcon = {
                                             Row {
                                                 IconButton(onClick = {
-                                                    clipboard.getText()?.text?.trim()?.let { apiKeyInput = it }
+                                                    val pasted = readClipboardText()
+                                                    if (pasted.isNotEmpty()) apiKeyInput = pasted
                                                 }) {
                                                     Icon(Icons.Rounded.ContentPaste, contentDescription = stringResource(R.string.paste_from_clipboard))
                                                 }
@@ -1003,7 +1009,7 @@ private fun TurnstileWidgetWebView(
     siteKey: String,
     isDark: Boolean,
     reloadNonce: Int,
-    onWebViewCreated: (WebView) -> Unit,
+    onWebViewCreated: (WebView?) -> Unit,
     onTokenReceived: (String) -> Unit,
     onExpired: () -> Unit,
     onError: () -> Unit
@@ -1072,6 +1078,11 @@ private fun TurnstileWidgetWebView(
         """.trimIndent()
     }
 
+    val latestOnToken by androidx.compose.runtime.rememberUpdatedState(onTokenReceived)
+    val latestOnExpired by androidx.compose.runtime.rememberUpdatedState(onExpired)
+    val latestOnError by androidx.compose.runtime.rememberUpdatedState(onError)
+    val latestOnCreated by androidx.compose.runtime.rememberUpdatedState(onWebViewCreated)
+
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
@@ -1091,17 +1102,17 @@ private fun TurnstileWidgetWebView(
                     object {
                         @JavascriptInterface
                         fun onToken(token: String) {
-                            scope.launch(Dispatchers.Main) { onTokenReceived(token) }
+                            scope.launch(Dispatchers.Main) { latestOnToken(token) }
                         }
 
                         @JavascriptInterface
                         fun onExpired() {
-                            scope.launch(Dispatchers.Main) { onExpired() }
+                            scope.launch(Dispatchers.Main) { latestOnExpired() }
                         }
 
                         @JavascriptInterface
                         fun onError() {
-                            scope.launch(Dispatchers.Main) { onError() }
+                            scope.launch(Dispatchers.Main) { latestOnError() }
                         }
 
                         @JavascriptInterface
@@ -1115,7 +1126,7 @@ private fun TurnstileWidgetWebView(
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
                 tag = null
-                onWebViewCreated(this)
+                latestOnCreated(this)
             }
         },
         update = { webView ->
@@ -1126,6 +1137,7 @@ private fun TurnstileWidgetWebView(
             }
         },
         onRelease = { webView ->
+            latestOnCreated(null)
             destroyTurnstileWebView(webView)
         },
         modifier = Modifier

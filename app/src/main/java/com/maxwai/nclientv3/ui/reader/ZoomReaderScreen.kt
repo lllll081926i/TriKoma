@@ -167,7 +167,7 @@ private const val CHANGE_PAGE_THRESHOLD = 0.2f
 private const val SCROLL_TYPE_KEY = "zoomScrollType"
 private val ReaderIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-private enum class ReaderDirectionMode {
+internal enum class ReaderDirectionMode {
     LTR, RTL, VERTICAL
 }
 
@@ -223,7 +223,18 @@ fun ZoomReaderScreen(
     val isVertical = directionMode == ReaderDirectionMode.VERTICAL
     val appThemeIsLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
-    // 退出阅读器时自动记录阅读进度（回到第 1 页则清除旧书签，避免旧进度卡死）
+    // 翻页防抖自动持久化阅读进度（防止后台被杀丢失），退出时立即落库最终页码
+    LaunchedEffect(gallery.id, currentPageIndex) {
+        val gid = gallery.id
+        if (gid <= 0) return@LaunchedEffect
+        delay(800)
+        val page = currentPageIndex
+        withContext(Dispatchers.IO) {
+            if (page > 0) Queries.ResumeTable.insert(gid, page + 1)
+            else Queries.ResumeTable.remove(gid)
+        }
+    }
+
     DisposableEffect(gallery.id) {
         onDispose {
             val gid = gallery.id
@@ -334,8 +345,7 @@ fun ZoomReaderScreen(
         }
     }
 
-    fun stepPage(forward: Boolean) {
-        val logicalNext = if (isRtl && !isVertical) !forward else forward
+    fun stepLogicalPage(logicalNext: Boolean) {
         if (isVertical) {
             val deltaPx = (view.height.takeIf { it > 0 } ?: 900) * 0.85f
             scope.launch {
@@ -356,6 +366,24 @@ fun ZoomReaderScreen(
         }
     }
 
+    fun stepPage(visualRight: Boolean) {
+        val logicalNext = if (isRtl && !isVertical) !visualRight else visualRight
+        stepLogicalPage(logicalNext)
+    }
+
+    // 切换阅读方向模式后在新容器挂载完成后精准同步到目标页码，避免切换竞态
+    var pendingSyncPage by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(directionMode, pendingSyncPage) {
+        val target = pendingSyncPage ?: return@LaunchedEffect
+        val clamped = target.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        if (directionMode == ReaderDirectionMode.VERTICAL) {
+            listState.scrollToItem(clamped)
+        } else {
+            pagerState.scrollToPage(clamped)
+        }
+        pendingSyncPage = null
+    }
+
     fun cycleDirectionMode() {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val prevPage = currentPageIndex
@@ -364,6 +392,7 @@ fun ZoomReaderScreen(
             ReaderDirectionMode.RTL -> ReaderDirectionMode.VERTICAL
             ReaderDirectionMode.VERTICAL -> ReaderDirectionMode.LTR
         }
+        pendingSyncPage = prevPage
         directionMode = next
         prefs.edit()
             .putInt(SCROLL_TYPE_KEY, if (next == ReaderDirectionMode.VERTICAL) 1 else 0)
@@ -376,109 +405,118 @@ fun ZoomReaderScreen(
             ReaderDirectionMode.VERTICAL -> R.string.reader_mode_vertical
         }
         statusBannerText = context.getString(R.string.change_scroll_type) + ": " + context.getString(toastRes)
-        scope.launch {
-            if (next == ReaderDirectionMode.VERTICAL) {
-                listState.scrollToItem(prevPage.coerceIn(0, pageCount - 1))
-            } else {
-                pagerState.scrollToPage(prevPage.coerceIn(0, pageCount - 1))
-            }
-        }
     }
 
+    // 硬件按键（音量键/方向键/PageDown）始终执行逻辑翻页，不被 RTL 反向翻转
     LaunchedEffect(externalPageDeltaTrigger) {
         val (delta, timestamp) = externalPageDeltaTrigger
         if (timestamp > 0L && delta != 0) {
-            stepPage(delta > 0)
+            stepLogicalPage(delta > 0)
         }
     }
 
-    // 双向智能预加载（防抖 + 线程安全 + 缓存键 100% 对齐！）
+    // 内存友好双向预加载：
+    // - 条漫仅将后 1 页预加载进 L1 内存（与 WebtoonStripPage 严格同参数 + dontAnimate），其余更远页仅 downloadOnly() 预热磁盘零堆占用！
+    // - 水平单页全部 downloadOnly() 预热磁盘，由 Telephoto 子采样解码，避免挤爆 20MB L1 内存缓存。
+    // - 追踪活跃预加载 Target，滑离窗口或退出阅读器立即 clear() 取消在途请求。
     val screenWidthPx = remember(appContext) {
-        appContext.resources.displayMetrics.widthPixels.coerceIn(720, 1440)
+        appContext.resources.displayMetrics.widthPixels.coerceIn(720, 1280)
     }
     val maxStripHeightPx = remember(screenWidthPx) {
-        (screenWidthPx * 3).coerceAtMost(4096)
+        (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
     }
-    val preloadedPages = remember(gallery.id, isVertical) { ConcurrentHashMap.newKeySet<Int>() }
+    val activePreloadTargets = remember(gallery.id, isVertical) { ConcurrentHashMap<Int, Target<*>>() }
+    val diskPreloadedPages = remember(gallery.id) { ConcurrentHashMap.newKeySet<Int>() }
+
     LaunchedEffect(currentPageIndex, gallery.id, isVertical) {
         if (gallery.isLocal || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
         val onlineGallery = gallery as? Gallery ?: return@LaunchedEffect
-        // 快速拖动进度条时防抖，避免无谓消耗带宽
-        delay(100)
-        val lookahead = Global.getOffscreenLimit().coerceIn(1, 8)
+        delay(120)
+        val lookahead = Global.getOffscreenLimit().coerceIn(1, 4)
         val current = currentPageIndex
         withContext(Dispatchers.IO) {
             val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext
-            val targets = buildList(lookahead + 1) {
-                for (offset in 1..lookahead) {
-                    val next = current + offset
-                    if (next < pageCount) add(next)
+            val windowMin = (current - 1).coerceAtLeast(0)
+            val windowMax = (current + lookahead).coerceAtMost(pageCount - 1)
+
+            // 取消已滑出窗口的在途预加载请求
+            val staleKeys = activePreloadTargets.keys.filter { it < windowMin || it > windowMax }
+            for (k in staleKeys) {
+                activePreloadTargets.remove(k)?.let { t ->
+                    try { rm.clear(t) } catch (_: Throwable) {}
                 }
-                if (current - 1 >= 0) add(current - 1)
             }
-            for (targetPage in targets) {
-                if (!preloadedPages.add(targetPage)) continue
+
+            for (offset in 1..lookahead) {
+                val targetPage = current + offset
+                if (targetPage >= pageCount) break
                 if (directory?.getPage(targetPage + 1) != null) continue
                 val pageUrl = onlineGallery.getPageUrl(targetPage) ?: continue
                 try {
-                    if (isVertical) {
-                        // 与 WebtoonStripPage 严格对齐相同的 override 尺寸，100% 命中 L1 内存缓存
-                        rm.load(pageUrl)
-                            .override(screenWidthPx, maxStripHeightPx)
-                            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                            .priority(Priority.LOW)
-                            .preload()
-                    } else {
-                        // ZoomableGlideImage 对大图直接从 Glide 磁盘缓存子采样，downloadOnly() 零堆内存占用且秒出！
-                        rm.downloadOnly()
+                    if (isVertical && offset == 1) {
+                        if (!activePreloadTargets.containsKey(targetPage)) {
+                            val t = rm.load(pageUrl)
+                                .override(screenWidthPx, maxStripHeightPx)
+                                .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                                .dontAnimate()
+                                .priority(Priority.LOW)
+                                .preload()
+                            activePreloadTargets[targetPage] = t
+                        }
+                    } else if (diskPreloadedPages.add(targetPage)) {
+                        val t = rm.downloadOnly()
                             .load(pageUrl)
                             .priority(Priority.LOW)
                             .preload()
+                        activePreloadTargets[targetPage] = t
                     }
                 } catch (_: Throwable) {
-                    preloadedPages.remove(targetPage)
+                    diskPreloadedPages.remove(targetPage)
                 }
             }
         }
     }
 
-    // 离开阅读器时释放大图内存压力（仅使用未废弃的 UI_HIDDEN 级别避免告警）
+    // 离开阅读器时取消全部预加载任务并释放大图内存
     DisposableEffect(gallery.id) {
         onDispose {
             try {
+                val rm = Glide.with(appContext)
+                for (t in activePreloadTargets.values) {
+                    try { rm.clear(t) } catch (_: Throwable) {}
+                }
+                activePreloadTargets.clear()
                 Glide.get(appContext).trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             } catch (_: Throwable) {
             }
         }
     }
 
-    suspend fun withCurrentDrawable(block: suspend (Drawable, String) -> Unit) {
+    // 零 Bitmap 堆分配获取原始缓存文件（彻底杜绝保存/分享原图 OOM 与二次 JPEG 压缩劣化）
+    suspend fun withCurrentImageFile(block: suspend (File, String) -> Boolean): Boolean {
         val current = currentPageIndex
         val pageFile = directory?.getPage(current + 1)
-        val model: Any? = pageFile ?: if (!gallery.isLocal) (gallery as? Gallery)?.getPageUrl(current) else null
-        if (model == null) return
+        if (pageFile != null && pageFile.exists()) {
+            val ext = pageFile.extension.takeIf { it.isNotBlank() } ?: "jpg"
+            return withContext(Dispatchers.IO) { runCatching { block(pageFile, ext) }.getOrDefault(false) }
+        }
+        val model: Any = (if (!gallery.isLocal) (gallery as? Gallery)?.getPageUrl(current) else null) ?: return false
         val ext = when (model) {
-            is File -> model.extension.takeIf { it.isNotBlank() } ?: "jpg"
             is Uri -> model.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 2..4 } ?: "jpg"
             else -> "jpg"
         }
-        withContext(Dispatchers.IO) {
-            val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext
-            val future = rm.asDrawable()
-                .load(model)
-                .apply(RequestOptions().disallowHardwareConfig())
-                .submit()
+        return withContext(Dispatchers.IO) {
+            val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext false
+            val future = rm.downloadOnly().load(model).submit()
             try {
-                val drawable = future.get()
-                if (drawable != null) {
-                    block(drawable, ext)
-                }
+                val cachedFile = future.get()
+                if (cachedFile != null && cachedFile.exists()) {
+                    block(cachedFile, ext)
+                } else false
             } catch (_: Exception) {
+                false
             } finally {
-                try {
-                    rm.clear(future)
-                } catch (_: Throwable) {
-                }
+                try { rm.clear(future) } catch (_: Throwable) {}
             }
         }
     }
@@ -569,17 +607,18 @@ fun ZoomReaderScreen(
                         onSave = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch {
-                                withCurrentDrawable { d, ext ->
+                                val ok = withCurrentImageFile { src, ext ->
                                     val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.$ext")
-                                    Utility.saveImage(d, out)
+                                    Utility.copyFile(src, out)
                                 }
-                                statusBannerText = context.getString(R.string.save_page)
+                                statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
                             }
                         },
                         onShare = {
                             if (gallery.id <= 0) {
                                 scope.launch {
-                                    withCurrentDrawable { d, _ -> Utility.sendImage(appContext, d, null) }
+                                    val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
+                                    if (!ok) statusBannerText = context.getString(R.string.send_image_error)
                                 }
                             } else {
                                 showShareDialog = true
@@ -610,8 +649,8 @@ fun ZoomReaderScreen(
             // 顶部悬浮胶囊（widthIn 在前，平板居中限宽生效！）
             AnimatedVisibility(
                 visible = isHudVisible,
-                enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(NClientMotion.enterTween()),
-                exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(NClientMotion.exitTween()),
+                enter = slideInVertically(NClientMotion.snappySpring(), initialOffsetY = { -it }) + fadeIn(NClientMotion.enterTween()),
+                exit = slideOutVertically(NClientMotion.snappySpring(), targetOffsetY = { -it }) + fadeOut(NClientMotion.exitTween()),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .windowInsetsPadding(topHudInsets)
@@ -629,8 +668,8 @@ fun ZoomReaderScreen(
             // 底部悬浮控制岛
             AnimatedVisibility(
                 visible = isHudVisible,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(NClientMotion.enterTween()),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(NClientMotion.exitTween()),
+                enter = slideInVertically(NClientMotion.snappySpring(), initialOffsetY = { it }) + fadeIn(NClientMotion.enterTween()),
+                exit = slideOutVertically(NClientMotion.snappySpring(), targetOffsetY = { it }) + fadeOut(NClientMotion.exitTween()),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .windowInsetsPadding(bottomHudInsets)
@@ -665,17 +704,18 @@ fun ZoomReaderScreen(
                     onSave = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch {
-                            withCurrentDrawable { d, ext ->
+                            val ok = withCurrentImageFile { src, ext ->
                                 val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.$ext")
-                                Utility.saveImage(d, out)
+                                Utility.copyFile(src, out)
                             }
-                            statusBannerText = context.getString(R.string.save_page)
+                            statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
                         }
                     },
                     onShare = {
                         if (gallery.id <= 0) {
                             scope.launch {
-                                withCurrentDrawable { d, _ -> Utility.sendImage(appContext, d, null) }
+                                val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
+                                if (!ok) statusBannerText = context.getString(R.string.send_image_error)
                             }
                         } else {
                             showShareDialog = true
@@ -751,7 +791,7 @@ fun ZoomReaderScreen(
                 ) {
                     Text(
                         text = stringResource(R.string.page_format, currentPageIndex + 1, pageCount),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
@@ -786,9 +826,10 @@ fun ZoomReaderScreen(
                     onClick = {
                         showShareDialog = false
                         scope.launch {
-                            withCurrentDrawable { d, _ ->
-                                Utility.sendImage(appContext, d, gallery.sharePageUrl(currentPageIndex))
+                            val ok = withCurrentImageFile { src, ext ->
+                                Utility.sendImageFile(appContext, src, ext, gallery.sharePageUrl(currentPageIndex))
                             }
+                            if (!ok) statusBannerText = context.getString(R.string.send_image_error)
                         }
                     }
                 ) {
@@ -801,7 +842,8 @@ fun ZoomReaderScreen(
                         onClick = {
                             showShareDialog = false
                             scope.launch {
-                                withCurrentDrawable { d, _ -> Utility.sendImage(appContext, d, null) }
+                                val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
+                                if (!ok) statusBannerText = context.getString(R.string.send_image_error)
                             }
                         }
                     ) {
@@ -966,18 +1008,14 @@ private fun ReaderSubsampledPage(
                 }
             }
         } else {
-            val effectiveModel = remember(model, reloadNonce) { model }
+            val effectiveModel = remember(model, reloadNonce, angle) { model }
             ZoomableGlideImage(
                 model = effectiveModel,
                 contentDescription = null,
                 state = imageState,
                 contentScale = ContentScale.Fit,
                 onClick = { offset -> handleTap(offset.x) },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (angle != 0) rotationZ = angle.toFloat()
-                    }
+                modifier = Modifier.fillMaxSize()
             ) { requestBuilder ->
                 var rb = requestBuilder
                     .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
@@ -1004,6 +1042,9 @@ private fun ReaderSubsampledPage(
                             return false
                         }
                     })
+                if (angle != 0) {
+                    rb = rb.transform(Rotate(angle))
+                }
                 if (thumbUrl != null && thumbUrl != fullUrl && pageFile == null) {
                     rb = rb.thumbnail(requestBuilder.clone().load(thumbUrl))
                 }
@@ -1043,8 +1084,10 @@ private fun ReaderWebtoonCanvas(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val scaleAnim = remember { Animatable(1f) }
-    val offsetXAnim = remember { Animatable(0f) }
+    // Direct float states during pinch/pan = 0 coroutine allocations per pointer frame; Animatable used only for double-tap spring!
+    var liveScale by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    var liveOffsetX by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var zoomAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     Box(
         modifier = modifier
@@ -1056,28 +1099,26 @@ private fun ReaderWebtoonCanvas(
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         val pressedCount = event.changes.count { it.pressed }
                         if (pressedCount >= 2) {
+                            zoomAnimJob?.cancel()
                             val zoomChange = event.calculateZoom()
                             val pan = event.calculatePan()
-                            val curScale = scaleAnim.value
+                            val curScale = liveScale
                             val nextScale = (curScale * zoomChange).coerceIn(1f, 3.5f)
                             val maxOffsetX = (size.width * (nextScale - 1f)) / 2f
                             val centroid = event.calculateCentroid(useCurrent = true)
                             val focalShift = if (nextScale > 1.01f && curScale > 0f) {
                                 (centroid.x - size.width / 2f) * (1f - nextScale / curScale)
                             } else 0f
-                            val nextOffsetX = if (nextScale <= 1.02f) 0f
-                            else (offsetXAnim.value + pan.x + focalShift).coerceIn(-maxOffsetX, maxOffsetX)
-                            scope.launch {
-                                scaleAnim.snapTo(nextScale)
-                                offsetXAnim.snapTo(nextOffsetX)
-                            }
+                            liveScale = nextScale
+                            liveOffsetX = if (nextScale <= 1.02f) 0f
+                            else (liveOffsetX + pan.x + focalShift).coerceIn(-maxOffsetX, maxOffsetX)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        } else if (pressedCount == 1 && scaleAnim.value > 1.05f) {
+                        } else if (pressedCount == 1 && liveScale > 1.05f) {
                             val pan = event.calculatePan()
                             if (abs(pan.x) > abs(pan.y) * 1.15f) {
-                                val maxOffsetX = (size.width * (scaleAnim.value - 1f)) / 2f
-                                val nextOffsetX = (offsetXAnim.value + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                scope.launch { offsetXAnim.snapTo(nextOffsetX) }
+                                zoomAnimJob?.cancel()
+                                val maxOffsetX = (size.width * (liveScale - 1f)) / 2f
+                                liveOffsetX = (liveOffsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
                         }
@@ -1087,17 +1128,18 @@ private fun ReaderWebtoonCanvas(
             .pointerInput(onTapTop, onTapBottom, onTapCenter) {
                 detectTapGestures(
                     onDoubleTap = { tapPos ->
-                        scope.launch {
-                            if (scaleAnim.value > 1.15f) {
-                                launch { scaleAnim.animateTo(1f, NClientMotion.snappySpring()) }
-                                launch { offsetXAnim.animateTo(0f, NClientMotion.snappySpring()) }
-                            } else {
-                                val targetScale = 2.2f
-                                val maxOffsetX = (size.width * (targetScale - 1f)) / 2f
-                                val targetOffsetX = ((size.width / 2f - tapPos.x) * (targetScale - 1f))
-                                    .coerceIn(-maxOffsetX, maxOffsetX)
-                                launch { scaleAnim.animateTo(targetScale, NClientMotion.snappySpring()) }
-                                launch { offsetXAnim.animateTo(targetOffsetX, NClientMotion.snappySpring()) }
+                        zoomAnimJob?.cancel()
+                        zoomAnimJob = scope.launch {
+                            val startScale = liveScale
+                            val startOffsetX = liveOffsetX
+                            val targetScale = if (startScale > 1.15f) 1f else 2.2f
+                            val maxOffsetX = (size.width * (targetScale - 1f)) / 2f
+                            val targetOffsetX = if (targetScale <= 1f) 0f
+                            else ((size.width / 2f - tapPos.x) * (targetScale - 1f)).coerceIn(-maxOffsetX, maxOffsetX)
+                            val anim = Animatable(0f)
+                            anim.animateTo(1f, NClientMotion.snappySpring()) {
+                                liveScale = startScale + (targetScale - startScale) * value
+                                liveOffsetX = startOffsetX + (targetOffsetX - startOffsetX) * value
                             }
                         }
                     },
@@ -1124,9 +1166,9 @@ private fun ReaderWebtoonCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = offsetXAnim.value
+                    scaleX = liveScale
+                    scaleY = liveScale
+                    translationX = liveOffsetX
                 }
         ) {
             items(
@@ -1318,241 +1360,6 @@ private fun WebtoonStripPage(
                     contentScale = ContentScale.FillWidth,
                     modifier = Modifier.fillMaxSize()
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReaderTopCapsule(
-    title: String,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.prev),
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun ReaderBottomDock(
-    currentPageIndex: Int,
-    sliderDragPage: Int?,
-    pageCount: Int,
-    directionMode: ReaderDirectionMode,
-    canSave: Boolean,
-    onSliderChange: (Int) -> Unit,
-    onSliderFinished: (Int) -> Unit,
-    onStepLeft: () -> Unit,
-    onStepRight: () -> Unit,
-    onOpenJumpDialog: () -> Unit,
-    onCycleDirection: () -> Unit,
-    onRotate: () -> Unit,
-    onBookmark: () -> Unit,
-    onSave: () -> Unit,
-    onShare: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isRtl = directionMode == ReaderDirectionMode.RTL
-    val isVertical = directionMode == ReaderDirectionMode.VERTICAL
-    val displayPage = (sliderDragPage ?: currentPageIndex) + 1
-    // 修正 RTL 模式下左右按钮可用态与 stepPage 逻辑完全一致
-    val canStepLeft = when {
-        isVertical -> true
-        isRtl -> currentPageIndex < pageCount - 1
-        else -> currentPageIndex > 0
-    }
-    val canStepRight = when {
-        isVertical -> true
-        isRtl -> currentPageIndex > 0
-        else -> currentPageIndex < pageCount - 1
-    }
-
-    val dirIcon = when (directionMode) {
-        ReaderDirectionMode.LTR -> Icons.Rounded.East
-        ReaderDirectionMode.RTL -> Icons.Rounded.West
-        ReaderDirectionMode.VERTICAL -> Icons.Rounded.SwapVert
-    }
-    val dirLabel = stringResource(
-        when (directionMode) {
-            ReaderDirectionMode.LTR -> R.string.reader_mode_ltr
-            ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
-            ReaderDirectionMode.VERTICAL -> R.string.reader_mode_vertical
-        }
-    )
-
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(36.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                IconButton(
-                    onClick = onStepLeft,
-                    enabled = canStepLeft,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                        contentDescription = stringResource(if (isRtl) R.string.next_page else R.string.prev_page),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                if (pageCount > 1) {
-                    Slider(
-                        value = (sliderDragPage ?: currentPageIndex).toFloat(),
-                        onValueChange = { onSliderChange(it.roundToInt().coerceIn(0, pageCount - 1)) },
-                        onValueChangeFinished = {
-                            onSliderFinished(sliderDragPage ?: currentPageIndex)
-                        },
-                        valueRange = 0f..(pageCount - 1).toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable(onClick = onOpenJumpDialog)
-                ) {
-                    Text(
-                        text = stringResource(R.string.page_format, displayPage, pageCount),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = onStepRight,
-                    enabled = canStepRight,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = stringResource(if (isRtl) R.string.prev_page else R.string.next_page),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onCycleDirection) {
-                    AnimatedContent(
-                        targetState = dirIcon,
-                        transitionSpec = {
-                            (scaleIn(NClientMotion.expressiveSpring()) + fadeIn()) togetherWith
-                                (scaleOut() + fadeOut())
-                        },
-                        label = "readerDirIcon"
-                    ) { icon ->
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = dirLabel,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                IconButton(onClick = onRotate) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.RotateLeft,
-                        contentDescription = stringResource(R.string.rotate_image),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                IconButton(onClick = onBookmark) {
-                    Icon(
-                        Icons.Rounded.BookmarkAdd,
-                        contentDescription = stringResource(R.string.bookmark_here),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                if (canSave) {
-                    IconButton(onClick = onSave) {
-                        Icon(
-                            Icons.Rounded.Save,
-                            contentDescription = stringResource(R.string.save_page),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                IconButton(onClick = onShare) {
-                    Icon(
-                        Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.share),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
         }
     }

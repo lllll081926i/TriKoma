@@ -177,10 +177,16 @@ fun GlideAsyncImage(
                     null
                 } else when (resource) {
                     is BitmapDrawable -> resource.bitmap.asImageBitmap()
-                    else -> resource.toBitmap(
-                        width = resource.intrinsicWidth.coerceAtLeast(1),
-                        height = resource.intrinsicHeight.coerceAtLeast(1)
-                    ).asImageBitmap()
+                    else -> {
+                        val cap = if (maxSizePx > 0) maxSizePx.coerceIn(64, 1080) else 720
+                        val rawW = resource.intrinsicWidth.coerceAtLeast(1)
+                        val rawH = resource.intrinsicHeight.coerceAtLeast(1)
+                        val scale = minOf(1f, cap.toFloat() / maxOf(rawW, rawH).toFloat())
+                        resource.toBitmap(
+                            width = (rawW * scale).toInt().coerceAtLeast(1),
+                            height = (rawH * scale).toInt().coerceAtLeast(1)
+                        ).asImageBitmap()
+                    }
                 }
                 state = GlideLoadState.Success(
                     drawable = resource,
@@ -340,7 +346,8 @@ fun ShimmerPlaceholder(modifier: Modifier = Modifier) {
     val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlightColor = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f)
     val transition = rememberInfiniteTransition(label = "placeholderSweep")
-    val progress by transition.animateFloat(
+    // Keep as State<Float> (never `by` in Composition) so animation only invalidates the Draw phase at 0 recompositions/sec!
+    val progressState = transition.animateFloat(
         initialValue = -0.6f,
         targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
@@ -360,7 +367,7 @@ fun ShimmerPlaceholder(modifier: Modifier = Modifier) {
             )
             onDrawBehind {
                 drawRect(color = baseColor)
-                translate(left = w * progress) {
+                translate(left = w * progressState.value) {
                     drawRect(brush = brush)
                 }
             }

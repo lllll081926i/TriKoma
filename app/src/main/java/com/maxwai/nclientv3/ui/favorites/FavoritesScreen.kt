@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -40,14 +41,15 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -293,9 +295,13 @@ fun FavoritesScreen(
                 override fun onFailure(e: Exception) {
                     scope.launch(Dispatchers.Main) {
                         if (gen != requestGeneration) return@launch
-                        cloudError = context.getString(R.string.unable_to_connect_to_the_site)
+                        val errMsg = context.getString(R.string.unable_to_connect_to_the_site)
+                        cloudError = errMsg
                         isLoading = false
                         isLoadingMore = false
+                        if (cloudGalleries.isNotEmpty()) {
+                            snackbarHostState.showSnackbar(errMsg)
+                        }
                     }
                 }
             }
@@ -305,8 +311,9 @@ fun FavoritesScreen(
         inspector.start()
     }
 
-    // 加载/刷新云端收藏列表（在本地文件夹内搜索时不重复打云端接口！）
-    LaunchedEffect(searchQuery, reloadNonce, syncVersion, hasValidKey) {
+    // 仅在“全部/未归类”视图下变更搜索词才请求云端接口，本地收藏夹内搜索完全走本地内存过滤
+    val effectiveCloudSearch = if (selectedFolderId <= 0L) searchQuery else ""
+    LaunchedEffect(effectiveCloudSearch, reloadNonce, syncVersion, hasValidKey) {
         if (!hasValidKey) {
             cloudGalleries.clear()
             statusColors.clear()
@@ -314,28 +321,39 @@ fun FavoritesScreen(
             isLoadingMore = false
             return@LaunchedEffect
         }
-        if (selectedFolderId > 0L && cloudGalleries.isNotEmpty() && reloadNonce == 0) {
-            return@LaunchedEffect
-        }
-        if (searchQuery.isNotBlank()) {
+        if (effectiveCloudSearch.isNotBlank()) {
             kotlinx.coroutines.delay(240)
         }
         loadCloudPage(1, reset = true)
     }
 
-    val displayedGalleries by remember(sortOption, randomSeed, selectedFolderId, searchQuery) {
-        derivedStateOf {
+    var displayedGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
+    LaunchedEffect(
+        cloudGalleries.size,
+        folderSnapshotGalleries,
+        galleryFolderMap,
+        stateOverrides,
+        sortOption,
+        randomSeed,
+        selectedFolderId,
+        searchQuery
+    ) {
+        val cloudCopy = cloudGalleries.toList()
+        val folderCopy = folderSnapshotGalleries
+        val mapCopy = galleryFolderMap
+        val overridesCopy = stateOverrides
+        displayedGalleries = withContext(Dispatchers.Default) {
             val baseList: List<SimpleGallery> = when (selectedFolderId) {
-                FILTER_ALL -> cloudGalleries.filter { stateOverrides[it.id] != false }
-                FILTER_UNCATEGORIZED -> cloudGalleries.filter {
-                    stateOverrides[it.id] != false && galleryFolderMap[it.id].isNullOrEmpty()
+                FILTER_ALL -> cloudCopy.filter { overridesCopy[it.id] != false }
+                FILTER_UNCATEGORIZED -> cloudCopy.filter {
+                    overridesCopy[it.id] != false && mapCopy[it.id].isNullOrEmpty()
                 }
                 else -> {
-                    val liveById = cloudGalleries.associateBy { it.id }
-                    val merged = folderSnapshotGalleries.map { snap -> liveById[snap.id] ?: snap }
+                    val liveById = cloudCopy.associateBy { it.id }
+                    val merged = folderCopy.map { snap -> liveById[snap.id] ?: snap }
                     val q = searchQuery.trim().removePrefix("#")
                     merged.filter { sg ->
-                        stateOverrides[sg.id] != false &&
+                        overridesCopy[sg.id] != false &&
                             (q.isEmpty() || sg.title.contains(q, ignoreCase = true) || sg.id.toString().contains(q))
                     }
                 }
@@ -349,6 +367,15 @@ fun FavoritesScreen(
         }
     }
 
+    // 解决“未归类”筛选在第 1 页全部已归类时停留在空态、永不加载第 2 页的死锁
+    LaunchedEffect(selectedFolderId, displayedGalleries.size, cloudPage, cloudPageCount, isLoading, isLoadingMore, hasValidKey) {
+        if (hasValidKey && selectedFolderId == FILTER_UNCATEGORIZED &&
+            displayedGalleries.isEmpty() && !isLoading && !isLoadingMore && cloudPage < cloudPageCount
+        ) {
+            loadCloudPage(cloudPage + 1, reset = false)
+        }
+    }
+
     val shouldLoadMore by remember(selectedFolderId) {
         derivedStateOf {
             if (selectedFolderId > 0L) return@derivedStateOf false
@@ -359,7 +386,7 @@ fun FavoritesScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore) {
+    LaunchedEffect(shouldLoadMore, displayedGalleries.size, isLoading, isLoadingMore) {
         if (shouldLoadMore) {
             loadCloudPage(cloudPage + 1, reset = false)
         }
@@ -537,7 +564,7 @@ fun FavoritesScreen(
                             label = { Text(stringResource(R.string.fav_folder_all), maxLines = 1) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Rounded.Cloud,
+                                    imageVector = Icons.Rounded.Favorite,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -656,14 +683,14 @@ fun FavoritesScreen(
                     )
                     when {
                         st == "need_login" -> EmptyStateView(
-                            icon = Icons.Rounded.Cloud,
+                            icon = Icons.Rounded.Favorite,
                             title = stringResource(R.string.login_required_online_fav),
                             actionLabel = stringResource(R.string.sign_in_now),
                             onAction = onOpenApiKey
                         )
                         st == "skeleton" -> GallerySkeletonGrid(columns = colCount, contentPadding = pad)
                         st.startsWith("empty_") -> EmptyStateView(
-                            icon = if (selectedFolderId > 0L) Icons.Rounded.Folder else Icons.Rounded.Cloud,
+                            icon = if (selectedFolderId > 0L) Icons.Rounded.Folder else Icons.Rounded.Favorite,
                             title = cloudError ?: stringResource(R.string.no_entry_found),
                             subtitle = if (selectedFolderId > 0L && cloudError == null) {
                                 stringResource(R.string.fav_folder_empty_hint)
@@ -704,6 +731,22 @@ fun FavoritesScreen(
                                         placementSpec = NClientMotion.snappySpring()
                                     )
                                 )
+                            }
+                            if (isLoadingMore) {
+                                item(
+                                    key = "fav_loading_footer",
+                                    span = { GridItemSpan(maxLineSpan) },
+                                    contentType = "loading_footer"
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(MdSpacing.md),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                    }
+                                }
                             }
                         }
                     }

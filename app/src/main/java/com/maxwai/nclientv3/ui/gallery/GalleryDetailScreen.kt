@@ -132,7 +132,6 @@ import androidx.lifecycle.AndroidViewModel
 import com.bumptech.glide.Glide
 import com.maxwai.nclientv3.CopyToClipboardActivity
 import com.maxwai.nclientv3.R
-import com.maxwai.nclientv3.ZoomActivity
 import com.maxwai.nclientv3.api.InspectorV3
 import com.maxwai.nclientv3.api.SimpleGallery
 import com.maxwai.nclientv3.api.components.Gallery
@@ -185,293 +184,6 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 
-data class GalleryDetailUiState(
-    val gallery: GenericGallery? = null,
-    val previewSimple: SimpleGallery? = null,
-    val directory: GalleryFolder? = null,
-    val isLocal: Boolean = false,
-    val isLoading: Boolean = false,
-    val error: String? = null,
-    val isCloudFavorite: Boolean = false,
-    val assignedFolders: List<Queries.FavoriteFolderTable.FolderRecord> = emptyList(),
-    val statusName: String = StatusManager.DEFAULT_STATUS,
-    val statusColor: Int = 0,
-    val resumePage: Int = -1,
-    val columnCount: Int = Global.getColumnCount().coerceIn(1, 4)
-)
-
-class GalleryDetailViewModel(application: Application) : AndroidViewModel(application) {
-    private val appContext = application.applicationContext
-    private val _uiState = MutableStateFlow(GalleryDetailUiState())
-    val uiState: StateFlow<GalleryDetailUiState> = _uiState.asStateFlow()
-
-    private var currentLoadedId: Int = -1
-    private var currentLocalPath: String? = null
-
-    fun load(
-        galleryId: Int,
-        isLocal: Boolean,
-        localFolderPath: String?,
-        transferKey: String?,
-        deepLinkUri: Uri? = null
-    ) {
-        if (currentLoadedId == galleryId && currentLocalPath == localFolderPath && _uiState.value.gallery != null) {
-            refreshMeta()
-            return
-        }
-        currentLoadedId = galleryId
-        currentLocalPath = localFolderPath
-
-        val cached = NavTransferCache.getGallery(transferKey)
-        if (cached != null && cached !is SimpleGallery) {
-            val cachedIsLocal = isLocal || cached is LocalGallery
-            applyLoadedGallery(cached, cachedIsLocal)
-            if (!cachedIsLocal && cached.id > 0 && AuthStore.hasValidApiKey(appContext)) {
-                viewModelScope.launch {
-                    val synced = CloudFavoritesStore.syncCloudFavoriteState(appContext, cached.id)
-                    if (synced != null) {
-                        _uiState.update { it.copy(isCloudFavorite = synced) }
-                    }
-                }
-            }
-            return
-        }
-        val simplePreview = cached as? SimpleGallery
-
-        if (isLocal && !localFolderPath.isNullOrBlank()) {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-            viewModelScope.launch(Dispatchers.IO) {
-                val folder = File(localFolderPath)
-                if (folder.isDirectory) {
-                    val lg = LocalGallery(folder)
-                    applyLoadedGallery(lg, true)
-                } else {
-                    _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
-                }
-            }
-            return
-        }
-
-        val targetId = if (galleryId > 0) galleryId else parseGalleryIdFromUri(deepLinkUri)
-        if (targetId <= 0) {
-            _uiState.update { it.copy(error = appContext.getString(R.string.no_entry_found), isLoading = false) }
-            return
-        }
-
-        _uiState.update {
-            it.copy(
-                previewSimple = simplePreview,
-                isLoading = true,
-                error = null
-            )
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            val previewStatus = Queries.StatusMangaTable.getStatus(targetId)
-            val previewResume = Queries.ResumeTable.pageFromId(targetId)
-            val previewFolders = loadAssignedFolders(targetId)
-            val isPreviewCloudFav = CloudFavoritesStore.resolvedFavoriteState(targetId, false)
-            _uiState.update {
-                if (it.gallery != null) it
-                else it.copy(
-                    statusName = previewStatus.name,
-                    statusColor = previewStatus.color,
-                    resumePage = previewResume,
-                    isCloudFavorite = isPreviewCloudFav,
-                    assignedFolders = previewFolders
-                )
-            }
-        }
-        InspectorV3.galleryInspector(appContext, targetId, object : InspectorV3.DefaultInspectorResponse() {
-            override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                val g = galleries.firstOrNull() as? Gallery
-                if (g != null && g.isValid) {
-                    CloudFavoritesStore.recordKnownState(g.id, g.isOnlineFavorite)
-                    applyLoadedGallery(g, false)
-                } else {
-                    _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
-                }
-            }
-
-            override fun onFailure(e: Exception) {
-                super.onFailure(e)
-                val localFolder = Global.findGalleryFolder(appContext, targetId)
-                if (localFolder != null) {
-                    applyLoadedGallery(LocalGallery(localFolder), true)
-                } else {
-                    _uiState.update {
-                        it.copy(isLoading = false, error = appContext.getString(R.string.unable_to_connect_to_the_site))
-                    }
-                }
-            }
-        }).start()
-    }
-
-    private fun parseGalleryIdFromUri(uri: Uri?): Int {
-        val segments = uri?.pathSegments ?: return -1
-        if (segments.size < 2) return -1
-        return segments[1].toIntOrNull() ?: -1
-    }
-
-    fun applyLoadedGallery(gallery: GenericGallery, isLocal: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            if (!isLocal && gallery is Gallery && Global.isKeepHistory()) {
-                Queries.HistoryTable.addGallery(gallery.toSimpleGallery())
-            }
-            val directory: GalleryFolder? = try {
-                when {
-                    gallery is LocalGallery -> gallery.galleryFolder
-                    Global.hasStoragePermission(appContext) && gallery.id > 0 -> {
-                        Global.findGalleryFolder(appContext, gallery.id)?.let { GalleryFolder(it) }
-                    }
-                    else -> null
-                }
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-
-            val status = Queries.StatusMangaTable.getStatus(gallery.id)
-            val resume = Queries.ResumeTable.pageFromId(gallery.id)
-            val serverFav = !isLocal && (gallery as? Gallery)?.isOnlineFavorite == true
-            val isCloudFav = CloudFavoritesStore.resolvedFavoriteState(gallery.id, serverFav)
-            val assignedFolders = loadAssignedFolders(gallery.id)
-            _uiState.update {
-                it.copy(
-                    gallery = gallery,
-                    previewSimple = null,
-                    directory = directory,
-                    isLocal = isLocal,
-                    isLoading = false,
-                    error = null,
-                    isCloudFavorite = isCloudFav,
-                    assignedFolders = assignedFolders,
-                    statusName = status.name,
-                    statusColor = status.color,
-                    resumePage = resume
-                )
-            }
-        }
-    }
-
-    private fun loadAssignedFolders(galleryId: Int): List<Queries.FavoriteFolderTable.FolderRecord> {
-        if (galleryId <= 0) return emptyList()
-        val ids = Queries.FavoriteFolderTable.getFolderIdsForGallery(galleryId).toSet()
-        if (ids.isEmpty()) return emptyList()
-        return Queries.FavoriteFolderTable.getAllFolders().filter { it.id in ids }
-    }
-
-    fun refreshMeta() {
-        val g = _uiState.value.gallery ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val status = Queries.StatusMangaTable.getStatus(g.id)
-            val resume = Queries.ResumeTable.pageFromId(g.id)
-            val serverFav = !_uiState.value.isLocal && (g as? Gallery)?.isOnlineFavorite == true
-            val isCloudFav = CloudFavoritesStore.resolvedFavoriteState(g.id, serverFav)
-            val assignedFolders = loadAssignedFolders(g.id)
-            _uiState.update {
-                it.copy(
-                    isCloudFavorite = isCloudFav,
-                    assignedFolders = assignedFolders,
-                    statusName = status.name,
-                    statusColor = status.color,
-                    resumePage = resume
-                )
-            }
-        }
-    }
-
-    fun toggleCloudFavorite(
-        onNotLoggedIn: () -> Unit,
-        onAdded: () -> Unit,
-        onRemoved: () -> Unit,
-        onError: () -> Unit
-    ) {
-        val g = _uiState.value.gallery ?: return
-        val wasFav = _uiState.value.isCloudFavorite
-        val targetFav = !wasFav
-        _uiState.update { it.copy(isCloudFavorite = targetFav) }
-        viewModelScope.launch {
-            when (val res = CloudFavoritesStore.setCloudFavorite(appContext, g.id, targetFav)) {
-                is CloudFavoriteResult.Success -> {
-                    val folders = withContext(Dispatchers.IO) { loadAssignedFolders(g.id) }
-                    _uiState.update { it.copy(isCloudFavorite = res.favorited, assignedFolders = folders) }
-                    if (res.favorited) onAdded() else onRemoved()
-                }
-                CloudFavoriteResult.NotLoggedIn -> {
-                    _uiState.update { it.copy(isCloudFavorite = wasFav) }
-                    onNotLoggedIn()
-                }
-                else -> {
-                    _uiState.update { it.copy(isCloudFavorite = wasFav) }
-                    onError()
-                }
-            }
-        }
-    }
-
-    fun cycleColumns() {
-        val next = (_uiState.value.columnCount % 4) + 1
-        Global.updateColumnCount(appContext, next)
-        _uiState.update { it.copy(columnCount = next) }
-    }
-
-    fun setStatus(name: String?) {
-        val g = _uiState.value.gallery ?: return
-        if (name == null || name == StatusManager.DEFAULT_STATUS) {
-            _uiState.update { it.copy(statusName = StatusManager.DEFAULT_STATUS, statusColor = 0) }
-            viewModelScope.launch(Dispatchers.IO) { Queries.StatusMangaTable.remove(g.id) }
-        } else {
-            val status = StatusManager.getByName(name)
-            _uiState.update {
-                it.copy(statusName = name, statusColor = status?.color ?: 0)
-            }
-            viewModelScope.launch(Dispatchers.IO) { Queries.StatusMangaTable.insert(g, name) }
-        }
-    }
-
-    fun createAndAssignStatus(name: String, color: Int) {
-        val g = _uiState.value.gallery ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val status = StatusManager.add(name, color)
-            Queries.StatusMangaTable.insert(g, status)
-            _uiState.update { it.copy(statusName = status.name, statusColor = status.color) }
-        }
-    }
-
-    fun switchToOnline() {
-        val g = _uiState.value.gallery ?: return
-        _uiState.update { it.copy(isLoading = true) }
-        InspectorV3.galleryInspector(appContext, g.id, object : InspectorV3.DefaultInspectorResponse() {
-            override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                val loaded = galleries.firstOrNull() as? Gallery
-                if (loaded != null) {
-                    applyLoadedGallery(loaded, false)
-                } else {
-                    _uiState.update { it.copy(isLoading = false) }
-                }
-            }
-
-            override fun onFailure(e: Exception) {
-                super.onFailure(e)
-                _uiState.update { it.copy(isLoading = false) }
-            }
-        }).start()
-    }
-
-    fun retryLoad() {
-        val id = currentLoadedId
-        val localPath = currentLocalPath
-        currentLoadedId = -1
-        currentLocalPath = null
-        load(
-            galleryId = id,
-            isLocal = _uiState.value.isLocal,
-            localFolderPath = localPath,
-            transferKey = null,
-            deepLinkUri = null
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun GalleryDetailScreen(
@@ -483,6 +195,7 @@ fun GalleryDetailScreen(
     onOpenRelatedLocal: (File) -> Unit,
     onOpenComments: (Int) -> Unit,
     onOpenApiKey: () -> Unit = {},
+    onOpenRelatedSimple: ((SimpleGallery) -> Unit)? = null,
     onOpenReader: ((GenericGallery, GalleryFolder?, Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -504,7 +217,7 @@ fun GalleryDetailScreen(
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val gridState = rememberLazyGridState()
 
-    val pageAngles = remember { mutableStateMapOf<Int, Int>() }
+    val pageAngles = remember(displayKey) { mutableStateMapOf<Int, Int>() }
     var showDownloadSheet by remember { mutableStateOf(false) }
     var pendingDownloadRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var showStatusSheet by remember { mutableStateOf(false) }
@@ -525,8 +238,10 @@ fun GalleryDetailScreen(
         pendingDownloadRange = null
         val targetGallery = state.gallery as? Gallery
         if (range != null && targetGallery != null) {
-            DownloadGalleryV2.downloadRange(context, targetGallery, range.first, range.second)
             scope.launch {
+                withContext(Dispatchers.IO) {
+                    DownloadGalleryV2.downloadRange(context.applicationContext, targetGallery, range.first, range.second)
+                }
                 snackbarHostState.showSnackbar(context.getString(R.string.downloading_format, targetGallery.title))
             }
         }
@@ -545,16 +260,7 @@ fun GalleryDetailScreen(
             return
         }
         val safePage = pageOneBased.coerceAtLeast(1)
-        if (onOpenReader != null) {
-            onOpenReader(gallery, state.directory, safePage)
-        } else {
-            val intent = Intent(context, ZoomActivity::class.java).apply {
-                putExtra("${context.packageName}.GALLERY", gallery)
-                putExtra("${context.packageName}.DIRECTORY", state.directory)
-                putExtra("${context.packageName}.PAGE", safePage)
-            }
-            context.startActivity(intent)
-        }
+        onOpenReader?.invoke(gallery, state.directory, safePage)
     }
 
     Scaffold(
@@ -629,13 +335,77 @@ fun GalleryDetailScreen(
         val hasDisplayTarget = gallery != null || preview != null
         when {
             state.isLoading && !hasDisplayTarget -> {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
-                    contentAlignment = Alignment.Center
+                        .padding(innerPadding)
+                        .padding(MdSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(MdSpacing.md)
                 ) {
-                    CircularProgressIndicator()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.md)
+                    ) {
+                        com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                            modifier = Modifier
+                                .width(116.dp)
+                                .aspectRatio(0.72f)
+                                .clip(MaterialTheme.shapes.large)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.9f)
+                                    .height(20.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.45f)
+                                    .height(14.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .width(120.dp)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(50))
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(MdSpacing.xs)) {
+                        repeat(4) { idx ->
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .width((62 + idx * 14).dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
+                    ) {
+                        repeat(2) {
+                            com.maxwai.nclientv3.ui.components.ShimmerPlaceholder(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(0.72f)
+                                    .clip(MaterialTheme.shapes.large)
+                            )
+                        }
+                    }
                 }
             }
             state.error != null && gallery == null -> {
@@ -836,7 +606,7 @@ fun GalleryDetailScreen(
                                 }
 
                                 if (isValidOnline) {
-                                    val favScale by animateFloatAsState(
+                                    val favScaleState = animateFloatAsState(
                                         targetValue = if (state.isCloudFavorite) 1.12f else 1f,
                                         animationSpec = NClientMotion.snappySpring(),
                                         label = "favScale"
@@ -881,11 +651,15 @@ fun GalleryDetailScreen(
                                         },
                                         modifier = Modifier
                                             .size(38.dp)
-                                            .graphicsLayer { scaleX = favScale; scaleY = favScale }
+                                            .graphicsLayer {
+                                                val s = favScaleState.value
+                                                scaleX = s
+                                                scaleY = s
+                                            }
                                     ) {
                                         Icon(
                                             imageVector = if (state.isCloudFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                            contentDescription = stringResource(R.string.online_favorites),
+                                            contentDescription = stringResource(R.string.tab_favorites),
                                             tint = if (state.isCloudFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -921,7 +695,13 @@ fun GalleryDetailScreen(
                                     }
                                 } else if (gallery != null && state.isLocal && gallery.isValid) {
                                     FilledTonalButton(
-                                        onClick = { viewModel.switchToOnline() },
+                                        onClick = {
+                                            viewModel.switchToOnline {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(context.getString(R.string.unable_to_connect_to_the_site))
+                                                }
+                                            }
+                                        },
                                         modifier = Modifier.height(38.dp)
                                     ) {
                                         Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1107,7 +887,7 @@ fun GalleryDetailScreen(
                                             model = model,
                                             contentDescription = "Page $oneBased",
                                             rotationDegrees = angle,
-                                            maxSizePx = if (pageCols == 1) 540 else 320,
+                                            maxSizePx = if (pageCols == 1) 900 else 360,
                                             contentScale = if (pageCols == 1) ContentScale.Fit else ContentScale.Crop,
                                             allowErrorRetry = true,
                                             modifier = Modifier.fillMaxSize()
@@ -1163,29 +943,33 @@ fun GalleryDetailScreen(
                                             language = related.language,
                                             showLanguageBadge = true,
                                             onClick = {
-                                                InspectorV3.galleryInspector(
-                                                    context,
-                                                    related.id,
-                                                    object : InspectorV3.DefaultInspectorResponse() {
-                                                        override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                                                            val loaded = galleries.firstOrNull() as? Gallery ?: return
-                                                            scope.launch(Dispatchers.Main) { onOpenRelatedGallery(loaded) }
-                                                        }
+                                                if (onOpenRelatedSimple != null) {
+                                                    onOpenRelatedSimple(related)
+                                                } else {
+                                                    InspectorV3.galleryInspector(
+                                                        context.applicationContext,
+                                                        related.id,
+                                                        object : InspectorV3.DefaultInspectorResponse() {
+                                                            override fun onSuccess(galleries: MutableList<GenericGallery>) {
+                                                                val loaded = galleries.firstOrNull() as? Gallery ?: return
+                                                                scope.launch(Dispatchers.Main) { onOpenRelatedGallery(loaded) }
+                                                            }
 
-                                                        override fun onFailure(e: Exception) {
-                                                            val folder = Global.findGalleryFolder(context, related.id)
-                                                            scope.launch(Dispatchers.Main) {
-                                                                if (folder != null) {
-                                                                    onOpenRelatedLocal(folder)
-                                                                } else {
-                                                                    snackbarHostState.showSnackbar(
-                                                                        context.getString(R.string.unable_to_connect_to_the_site)
-                                                                    )
+                                                            override fun onFailure(e: Exception) {
+                                                                val folder = Global.findGalleryFolder(context.applicationContext, related.id)
+                                                                scope.launch(Dispatchers.Main) {
+                                                                    if (folder != null) {
+                                                                        onOpenRelatedLocal(folder)
+                                                                    } else {
+                                                                        snackbarHostState.showSnackbar(
+                                                                            context.getString(R.string.unable_to_connect_to_the_site)
+                                                                        )
+                                                                    }
                                                                 }
                                                             }
                                                         }
-                                                    }
-                                                ).start()
+                                                    ).start()
+                                                }
                                             },
                                             modifier = Modifier.width(156.dp)
                                         )
@@ -1427,30 +1211,34 @@ fun GalleryDetailScreen(
                             ?: (gallery as? Gallery)?.getPageUrl(oneBased - 1)
                         if (fileModel != null) {
                             val appCtx = context.applicationContext
+                            val ext = when (fileModel) {
+                                is File -> fileModel.extension.takeIf { it.isNotBlank() } ?: "jpg"
+                                is Uri -> fileModel.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 2..4 } ?: "jpg"
+                                else -> "jpg"
+                            }
                             scope.launch {
                                 val saved = withContext(Dispatchers.IO) {
-                                    val rm = Glide.with(appCtx)
-                                    val future = rm.asDrawable()
-                                        .load(fileModel)
-                                        .apply(com.bumptech.glide.request.RequestOptions().disallowHardwareConfig())
-                                        .submit()
-                                    try {
-                                        val d = future.get()
-                                        if (d != null) {
-                                            val outFile = File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.jpg")
-                                            Utility.saveImage(d, outFile)
-                                            true
-                                        } else false
-                                    } catch (e: Exception) {
-                                        LogUtility.e("Error saving page", e)
-                                        false
-                                    } finally {
-                                        runCatching { rm.clear(future) }
+                                    if (fileModel is File && fileModel.exists()) {
+                                        Utility.copyFile(fileModel, File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.$ext"))
+                                    } else {
+                                        val rm = Glide.with(appCtx)
+                                        val future = rm.downloadOnly().load(fileModel).submit()
+                                        try {
+                                            val cachedFile = future.get()
+                                            if (cachedFile != null && cachedFile.exists()) {
+                                                Utility.copyFile(cachedFile, File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.$ext"))
+                                            } else false
+                                        } catch (e: Exception) {
+                                            LogUtility.e("Error saving page", e)
+                                            false
+                                        } finally {
+                                            runCatching { rm.clear(future) }
+                                        }
                                     }
                                 }
-                                if (saved) {
-                                    snackbarHostState.showSnackbar(context.getString(R.string.save_page))
-                                }
+                                snackbarHostState.showSnackbar(
+                                    context.getString(if (saved) R.string.save_page else R.string.failed)
+                                )
                             }
                         }
                     }
@@ -1469,20 +1257,33 @@ fun GalleryDetailScreen(
                     ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
                 if (fileModel != null) {
                     val appCtx = context.applicationContext
+                    val ext = when (fileModel) {
+                        is File -> fileModel.extension.takeIf { it.isNotBlank() } ?: "jpg"
+                        is Uri -> fileModel.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 2..4 } ?: "jpg"
+                        else -> "jpg"
+                    }
+                    val caption = if (withCaption) g.sharePageUrl(oneBased - 1) else null
                     scope.launch(Dispatchers.IO) {
-                        val rm = Glide.with(appCtx)
-                        val future = rm.asDrawable()
-                            .load(fileModel)
-                            .apply(com.bumptech.glide.request.RequestOptions().disallowHardwareConfig())
-                            .submit()
-                        try {
-                            val d = future.get()
-                            if (d != null) {
-                                Utility.sendImage(appCtx, d, if (withCaption) g.sharePageUrl(oneBased - 1) else null)
+                        val ok = if (fileModel is File && fileModel.exists()) {
+                            Utility.sendImageFile(appCtx, fileModel, ext, caption)
+                        } else {
+                            val rm = Glide.with(appCtx)
+                            val future = rm.downloadOnly().load(fileModel).submit()
+                            try {
+                                val cachedFile = future.get()
+                                if (cachedFile != null && cachedFile.exists()) {
+                                    Utility.sendImageFile(appCtx, cachedFile, ext, caption)
+                                } else false
+                            } catch (_: Exception) {
+                                false
+                            } finally {
+                                runCatching { rm.clear(future) }
                             }
-                        } catch (_: Exception) {
-                        } finally {
-                            runCatching { rm.clear(future) }
+                        }
+                        if (!ok) {
+                            withContext(Dispatchers.Main) {
+                                snackbarHostState.showSnackbar(context.getString(R.string.send_image_error))
+                            }
                         }
                     }
                 }

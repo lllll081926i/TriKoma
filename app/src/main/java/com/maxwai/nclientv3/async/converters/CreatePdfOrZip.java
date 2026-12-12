@@ -23,16 +23,20 @@ import androidx.work.WorkerParameters;
 
 import com.maxwai.nclientv3.R;
 import com.maxwai.nclientv3.api.local.LocalGallery;
+import com.maxwai.nclientv3.files.GalleryFolder;
+import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.settings.NotificationSettings;
 import com.maxwai.nclientv3.utility.LogUtility;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -100,18 +104,77 @@ public class CreatePdfOrZip extends Worker {
     }
 
     /**
+     * Parses JPEG SOF marker to detect true color component count:
+     * 1 -> /DeviceGray (B&W manga), 4 -> /DeviceCMYK, otherwise /DeviceRGB.
+     */
+    private static String detectJpegColorSpace(File jpegFile) {
+        try (InputStream is = new BufferedInputStream(new FileInputStream(jpegFile), 4096)) {
+            int b1 = is.read();
+            int b2 = is.read();
+            if (b1 != 0xFF || b2 != 0xD8) return "/DeviceRGB";
+            while (true) {
+                int markerPrefix = is.read();
+                if (markerPrefix == -1) break;
+                if (markerPrefix != 0xFF) continue;
+                int marker = is.read();
+                while (marker == 0xFF) marker = is.read();
+                if (marker == -1 || marker == 0xD9 || marker == 0xDA) break;
+                if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+                int lenHi = is.read();
+                int lenLo = is.read();
+                if (lenHi == -1 || lenLo == -1) break;
+                int segLen = (lenHi << 8) | lenLo;
+                if (segLen < 2) break;
+                boolean isSof = (marker >= 0xC0 && marker <= 0xC3)
+                    || (marker >= 0xC5 && marker <= 0xC7)
+                    || (marker >= 0xC9 && marker <= 0xCB)
+                    || (marker >= 0xCD && marker <= 0xCF);
+                if (isSof && segLen >= 8) {
+                    // precision (1) + height (2) + width (2) + numComponents (1)
+                    for (int k = 0; k < 5; k++) {
+                        if (is.read() == -1) return "/DeviceRGB";
+                    }
+                    int components = is.read();
+                    if (components == 1) return "/DeviceGray";
+                    if (components == 4) return "/DeviceCMYK";
+                    return "/DeviceRGB";
+                }
+                long toSkip = segLen - 2L;
+                while (toSkip > 0) {
+                    long skipped = is.skip(toSkip);
+                    if (skipped <= 0) {
+                        if (is.read() == -1) return "/DeviceRGB";
+                        skipped = 1;
+                    }
+                    toSkip -= skipped;
+                }
+            }
+        } catch (IOException ignore) {
+        }
+        return "/DeviceRGB";
+    }
+
+    private static String safeExportBaseName(LocalGallery gallery) {
+        String raw = gallery.getTrueTitle();
+        if (raw == null || raw.trim().isEmpty()) raw = gallery.getTitle();
+        return raw.replaceAll("[/\\\\:*?\"<>|]+", "_").trim();
+    }
+
+    /**
      * Streams a spec-compliant PDF 1.4 directly to disk with O(1) RAM:
-     * - JPEG pages are embedded verbatim as /DCTDecode streams (zero bitmap decode, zero quality loss).
+     * - JPEG pages are embedded verbatim as /DCTDecode streams with exact color space (/DeviceGray, /DeviceRGB, /DeviceCMYK).
      * - Non-JPEG pages (PNG/WebP/GIF) are decoded one-at-a-time with bounded RGB_565 downsampling,
-     *   JPEG-encoded into a small reusable buffer, and immediately recycled.
+     *   JPEG-encoded into a small reusable buffer, streamed directly via writeTo(), and immediately recycled.
      */
     private Result createStreamingPdf(LocalGallery gallery) {
         File pdfDir = Global.PDFFOLDER;
-        if (pdfDir == null) return Result.failure();
+        GalleryFolder galleryFolder = gallery.getGalleryFolder();
+        if (pdfDir == null || galleryFolder == null) return Result.failure();
         //noinspection ResultOfMethodCallIgnored
         pdfDir.mkdirs();
-        File finalPath = new File(pdfDir, gallery.getTitle() + ".pdf");
-        File tmpFile = new File(pdfDir, gallery.getTitle() + ".pdf.tmp");
+        String baseName = safeExportBaseName(gallery);
+        File finalPath = new File(pdfDir, baseName + ".pdf");
+        File tmpFile = new File(pdfDir, baseName + ".pdf.tmp");
 
         try (CountingOutputStream out = new CountingOutputStream(
             new BufferedOutputStream(new FileOutputStream(tmpFile), IO_BUFFER_SIZE))) {
@@ -129,8 +192,10 @@ public class CreatePdfOrZip extends Worker {
             BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
 
             int processed = 0;
-            for (int a = 1; a <= gallery.getPageCount(); a++) {
-                File pageFile = gallery.getPage(a);
+            for (PageFile pageFile : galleryFolder) {
+                if (isStopped()) {
+                    throw new IOException("Export stopped");
+                }
                 if (pageFile == null || !pageFile.exists()) continue;
 
                 boundsOpts.inJustDecodeBounds = true;
@@ -145,12 +210,14 @@ public class CreatePdfOrZip extends Worker {
 
                 boolean isRawJpeg = "image/jpeg".equalsIgnoreCase(boundsOpts.outMimeType);
                 int jpegLen;
-                byte[] fallbackBytes = null;
+                boolean useScratch = false;
+                String colorSpace = "/DeviceRGB";
                 int finalW = imgW;
                 int finalH = imgH;
 
                 if (isRawJpeg && pageFile.length() > 0 && pageFile.length() <= Integer.MAX_VALUE) {
                     jpegLen = (int) pageFile.length();
+                    colorSpace = detectJpegColorSpace(pageFile);
                 } else {
                     // Convert non-JPEG (PNG/WebP/GIF) page safely in O(1) memory
                     int sample = 1;
@@ -167,8 +234,8 @@ public class CreatePdfOrZip extends Worker {
                     jpegScratch.reset();
                     bmp.compress(Bitmap.CompressFormat.JPEG, 92, jpegScratch);
                     bmp.recycle();
-                    fallbackBytes = jpegScratch.toByteArray();
-                    jpegLen = fallbackBytes.length;
+                    useScratch = true;
+                    jpegLen = jpegScratch.size();
                 }
 
                 // Image XObject
@@ -176,11 +243,11 @@ public class CreatePdfOrZip extends Worker {
                 objOffsets.add(out.position());
                 out.writeAscii(String.format(
                     Locale.US,
-                    "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n",
-                    imgObjId, finalW, finalH, jpegLen
+                    "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /DCTDecode /Length %d >>\nstream\n",
+                    imgObjId, finalW, finalH, colorSpace, jpegLen
                 ));
-                if (fallbackBytes != null) {
-                    out.write(fallbackBytes, 0, jpegLen);
+                if (useScratch) {
+                    jpegScratch.writeTo(out);
                 } else {
                     try (FileInputStream fis = new FileInputStream(pageFile)) {
                         int n;
@@ -259,11 +326,13 @@ public class CreatePdfOrZip extends Worker {
             finalPath.delete();
         }
         if (!tmpFile.renameTo(finalPath)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmpFile.delete();
             LogUtility.w("Failed renaming temp PDF to " + finalPath);
             return Result.failure();
         }
 
-        mirrorToCustomExportTree(finalPath, "application/pdf", gallery.getTitle() + ".pdf");
+        mirrorToCustomExportTree(finalPath, "application/pdf", baseName + ".pdf");
         notification.setProgress(0, 0, false);
         notification.setContentTitle(getApplicationContext().getString(R.string.created_pdf));
         notification.setContentText(gallery.getTitle());
@@ -273,20 +342,26 @@ public class CreatePdfOrZip extends Worker {
     }
 
     private Result createZip(LocalGallery gallery) {
+        File zipDir = Global.ZIPFOLDER;
+        GalleryFolder galleryFolder = gallery.getGalleryFolder();
+        if (zipDir == null || galleryFolder == null) return Result.failure();
+        //noinspection ResultOfMethodCallIgnored
+        zipDir.mkdirs();
+        String baseName = safeExportBaseName(gallery);
+        File file = new File(zipDir, baseName + ".zip");
+        File tmpFile = new File(zipDir, baseName + ".zip.tmp");
         try {
-            File zipDir = Global.ZIPFOLDER;
-            if (zipDir == null) return Result.failure();
-            //noinspection ResultOfMethodCallIgnored
-            zipDir.mkdirs();
-            File file = new File(zipDir, gallery.getTitle() + ".zip");
             try (ZipOutputStream out = new ZipOutputStream(
-                new BufferedOutputStream(new FileOutputStream(file), IO_BUFFER_SIZE))) {
+                new BufferedOutputStream(new FileOutputStream(tmpFile), IO_BUFFER_SIZE))) {
                 // Manga images (JPG/PNG/WebP) are already compressed; avoid burning CPU on level 9 deflation
                 out.setLevel(Deflater.NO_COMPRESSION);
                 byte[] buffer = new byte[IO_BUFFER_SIZE];
                 int read;
-                for (int i = 1; i <= gallery.getPageCount(); i++) {
-                    File actual = gallery.getPage(i);
+                int processed = 0;
+                for (PageFile actual : galleryFolder) {
+                    if (isStopped()) {
+                        throw new IOException("Export stopped");
+                    }
                     if (actual == null || !actual.exists()) continue;
                     ZipEntry entry = new ZipEntry(actual.getName());
                     try (FileInputStream in = new FileInputStream(actual)) {
@@ -296,14 +371,24 @@ public class CreatePdfOrZip extends Worker {
                         }
                     }
                     out.closeEntry();
-                    notifyProgressThrottled(totalPage, i);
+                    processed++;
+                    notifyProgressThrottled(totalPage, processed);
                 }
                 out.flush();
             }
-            mirrorToCustomExportTree(file, "application/zip", gallery.getTitle() + ".zip");
+            if (file.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+            if (!tmpFile.renameTo(file)) {
+                throw new IOException("Failed renaming temp ZIP");
+            }
+            mirrorToCustomExportTree(file, "application/zip", baseName + ".zip");
             postExecuteZip(true, gallery, null, file);
             return Result.success();
         } catch (IOException e) {
+            //noinspection ResultOfMethodCallIgnored
+            tmpFile.delete();
             LogUtility.e(e.getLocalizedMessage(), e);
             postExecuteZip(false, gallery, e.getLocalizedMessage(), null);
             return Result.failure();
@@ -343,7 +428,7 @@ public class CreatePdfOrZip extends Worker {
                 String packageName = resolveInfo.activityInfo.packageName;
                 getApplicationContext().grantUriPermission(packageName, apkURI, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             }
-            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            notification.setContentIntent(PendingIntent.getActivity(getApplicationContext(), notId, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
         } catch (IllegalArgumentException ignore) {
         }
     }

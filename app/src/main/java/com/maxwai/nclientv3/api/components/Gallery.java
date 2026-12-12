@@ -24,10 +24,13 @@ import com.maxwai.nclientv3.files.PageFile;
 import com.maxwai.nclientv3.settings.Global;
 import com.maxwai.nclientv3.utility.LogUtility;
 
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.Writer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -56,14 +59,16 @@ public class Gallery extends GenericGallery {
     private volatile boolean folderResolved;
     private final boolean onlineFavorite;
     private final boolean relatedLoaded;
-    private List<SimpleGallery> related = new ArrayList<>();
+    private List<SimpleGallery> related;
     private Language language = Language.UNKNOWN;
-    private Size maxSize = new Size(0, 0), minSize = new Size(Integer.MAX_VALUE, Integer.MAX_VALUE);
+    private Size maxSize, minSize;
 
     public Gallery(Context context, String json, List<SimpleGallery> relatedList, boolean isFavorite) throws IOException {
         JsonReader reader = new JsonReader(new StringReader(json));
         this.relatedLoaded = relatedList != null;
-        this.related = relatedList != null ? relatedList : new ArrayList<>();
+        this.related = relatedList != null ? relatedList : Collections.emptyList();
+        this.maxSize = new Size(0, 0);
+        this.minSize = new Size(Integer.MAX_VALUE, Integer.MAX_VALUE);
         galleryData = new GalleryData(reader, true);
         folder = GalleryFolder.fromId(context, galleryData.getId());
         folderResolved = true;
@@ -72,15 +77,33 @@ public class Gallery extends GenericGallery {
         onlineFavorite = isFavorite;
     }
 
+    public Gallery(Context context, @NonNull JSONObject json, List<SimpleGallery> relatedList, boolean isFavorite) {
+        this.relatedLoaded = relatedList != null;
+        this.related = relatedList != null ? relatedList : Collections.emptyList();
+        this.maxSize = new Size(0, 0);
+        this.minSize = new Size(Integer.MAX_VALUE, Integer.MAX_VALUE);
+        galleryData = new GalleryData(json, true);
+        folder = GalleryFolder.fromId(context, galleryData.getId());
+        folderResolved = true;
+        calculateSizes(galleryData);
+        language = loadLanguage(getTags());
+        onlineFavorite = isFavorite;
+    }
+
     public Gallery(Context context, Cursor cursor, TagList tags) {
-        maxSize.setWidth(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MAX_WIDTH)));
-        maxSize.setHeight(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MAX_HEIGHT)));
-        minSize.setWidth(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_WIDTH)));
-        minSize.setHeight(cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_HEIGHT)));
+        maxSize = new Size(
+            cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MAX_WIDTH)),
+            cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MAX_HEIGHT))
+        );
+        minSize = new Size(
+            cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_WIDTH)),
+            cursor.getInt(Queries.getColumnFromName(cursor, Queries.GalleryTable.MIN_HEIGHT))
+        );
         galleryData = new GalleryData(context, cursor, tags);
         // Lazy folder resolution avoids O(N*D) filesystem scans when reading rows from SQLite
         folder = null;
         folderResolved = false;
+        related = Collections.emptyList();
         relatedLoaded = false;
         this.language = loadLanguage(tags);
         onlineFavorite = false;
@@ -91,7 +114,10 @@ public class Gallery extends GenericGallery {
         galleryData = GalleryData.fakeData();
         folder = null;
         folderResolved = true;
+        related = Collections.emptyList();
         relatedLoaded = false;
+        maxSize = new Size(0, 0);
+        minSize = new Size(0, 0);
     }
 
     public Gallery(Parcel in) {
@@ -107,6 +133,7 @@ public class Gallery extends GenericGallery {
             folder = in.readParcelable(GalleryFolder.class.getClassLoader());
         }
         folderResolved = folder != null;
+        related = new ArrayList<>();
         in.readTypedList(related, SimpleGallery.CREATOR);
         relatedLoaded = !related.isEmpty();
         onlineFavorite = in.readByte() == 1;

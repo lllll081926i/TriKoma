@@ -103,7 +103,7 @@ fun GalleryCard(
     var titleExpanded by remember { mutableStateOf(false) }
     var censorDismissed by remember(thumbnailModel) { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.96f else if (isSelected) 0.97f else 1f,
         animationSpec = NClientMotion.snappySpring(),
         label = "cardScale"
@@ -118,8 +118,9 @@ fun GalleryCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(MaterialTheme.shapes.large)
             .combinedClickable(
@@ -197,19 +198,23 @@ fun GalleryCard(
                                 color = Color.White,
                                 maxLines = if (titleExpanded) 6 else 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.combinedClickable(
-                                    onClick = {
-                                        if (hasIgnoredTags && !censorDismissed) {
-                                            censorDismissed = true
-                                        } else {
-                                            onClick()
+                                modifier = if (onLongClick == null) {
+                                    Modifier.combinedClickable(
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        onClick = {
+                                            if (hasIgnoredTags && !censorDismissed) {
+                                                censorDismissed = true
+                                            } else {
+                                                onClick()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            titleExpanded = !titleExpanded
                                         }
-                                    },
-                                    onLongClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        titleExpanded = !titleExpanded
-                                    }
-                                )
+                                    )
+                                } else Modifier
                             )
                         }
                     }
@@ -381,7 +386,7 @@ fun WaterfallGalleryCard(
     var targetRatio by remember(thumbnailModel) {
         mutableFloatStateOf(CoverAspectRatioCache.get(thumbnailModel) ?: 0.71f)
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.965f else 1f,
         animationSpec = NClientMotion.snappySpring(),
         label = "wfCardScale"
@@ -395,8 +400,9 @@ fun WaterfallGalleryCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(MaterialTheme.shapes.large)
             .combinedClickable(
@@ -588,7 +594,7 @@ fun RichListGalleryCard(
     val isPressed by interactionSource.collectIsPressedAsState()
     var censorDismissed by remember(thumbnailModel) { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) 0.985f else 1f,
         animationSpec = NClientMotion.snappySpring(),
         label = "listCardScale"
@@ -601,8 +607,9 @@ fun RichListGalleryCard(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(MaterialTheme.shapes.large)
             .combinedClickable(
