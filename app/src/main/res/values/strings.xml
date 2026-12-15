@@ -1,0 +1,757 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<resources>
+    <string name="preference_key_offscreen_limit" translatable="false">offscreen_limit</string>
+    <string name="preference_key_enable_beta" translatable="false">enable_beta</string>
+    <string name="preference_key_save_path" translatable="false">save_path</string>
+    <string name="preference_key_fake_icon" translatable="false">fake_icon</string>
+    <string name="preference_key_title_type" translatable="false">title_type_str</string>
+    <string name="preference_key_default_zoom" translatable="false">default_zoom</string>
+    <string name="preference_key_theme_select" translatable="false">theme_select</string>
+    <string name="preference_key_black_theme" translatable="false">black_theme</string>
+    <string name="preference_key_cache" translatable="false">cache</string>
+    <string name="preference_key_use_account_tag" translatable="false">use_account_tags</string>
+    <string name="preference_key_use_rtl" translatable="false">use_rtl</string>
+    <string name="preference_key_show_titles" translatable="false">show_titles</string>
+    <string name="preference_key_exact_title_match" translatable="false">precise_tag</string>
+    <string name="preference_key_hide_multitasking" translatable="false">hide_multitasking</string>
+    <string name="preference_key_site_mirror" translatable="false">site_mirror</string>
+    <string name="preference_key_api_key" translatable="false">api_key</string>
+    <string name="preference_key_language" translatable="false">key_language</string>
+    <string name="preference_key_disable_lock" translatable="false">disable_lock</string>
+    <string name="preference_key_max_history_size" translatable="false">max_history_size</string>
+    <string name="preference_key_zoom_one_column" translatable="false">zoom_one_column</string>
+    <string name="preference_key_maximum_notification" translatable="false">maximum_notification</string>
+    <string name="preference_key_keep_history" translatable="false">keep_history</string>
+    <string name="preference_key_override_volume" translatable="false">volume_override</string>
+    <string name="preference_key_remove_ignored" translatable="false">remove_ignored</string>
+    <string name="preference_key_check_update" translatable="false">check_update</string>
+    <string name="preference_key_update" translatable="false">update</string>
+    <string name="preference_key_status_screen" translatable="false">status_screen</string>
+    <string name="preference_key_col_screen" translatable="false">col_screen</string>
+    <string name="preference_key_data_screen" translatable="false">data_screen</string>
+    <string name="preference_key_fetch_metadata" translatable="false">fetch_metadata</string>
+    <string name="preference_key_has_credentials" translatable="false">has_credentials</string>
+    <string name="preference_key_version" translatable="false">version</string>
+    <string name="preference_key_bug" translatable="false">bug</string>
+    <string name="preference_key_copy_settings" translatable="false">copy_settings</string>
+    <string name="preference_key_export" translatable="false">export</string>
+    <string name="preference_key_import" translatable="false">import</string>
+    <string name="preference_key_cookie" translatable="false">cookie</string>
+    <string name="preference_key_change_page_buttons" translatable="false">change_page_buttons</string>
+    <string name="preference_key_favorite_limit" translatable="false">favorite_limit</string>
+    <string name="preference_key_copy_logs" translatable="false">key_copy_logs</string>
+    <string name="key_default_value" translatable="false">default_value</string>
+    <string name="key_local_sort" translatable="false">local_sort_type</string>
+    <string name="key_by_popular" translatable="false">is_by_popular</string>
+    <string name="key_column_count" translatable="false">column_count</string>
+    <string name="key_only_language" translatable="false">only_language</string>
+    <string name="key_max_id" translatable="false">max_id</string>
+    <string name="key_ignore_tags" translatable="false">ignore_tags</string>
+    <string name="key_column_port_hist" translatable="false">column_port_hist</string>
+    <string name="key_column_land_hist" translatable="false">column_land_hist</string>
+    <string name="key_column_port_main" translatable="false">column_port_main</string>
+    <string name="key_column_land_main" translatable="false">column_land_main</string>
+    <string name="key_column_port_down" translatable="false">column_port_down</string>
+    <string name="key_column_land_down" translatable="false">column_land_down</string>
+    <string name="key_column_port_favo" translatable="false">column_port_favo</string>
+    <string name="key_column_land_favo" translatable="false">column_land_favo</string>
+    <string name="key_column_port_stat" translatable="false">column_port_stat</string>
+    <string name="key_column_land_stat" translatable="false">column_land_stat</string>
+    <string name="key_infinite_scroll_main" translatable="false">key_infinite_scroll</string>
+    <string name="key_infinite_scroll_favo" translatable="false">infinite_scroll_favo</string>
+    <string name="empty_circle" translatable="false">○</string>
+    <string name="full_circle" translatable="false">◉</string>
+    <string name="key_mobile_usage" translatable="false">mobile_usage</string>
+    <string name="key_wifi_usage" translatable="false">wifi_usage</string>
+    <string name="app_version_format" formatted="true" translatable="false">TriKoma %s</string>
+    <string name="hashtag" translatable="false">#</string>
+    <string name="page_format" formatted="true" translatable="false">%d/%d</string>
+    <string name="percentage_format" formatted="true" translatable="false">%d%%</string>
+    <string name="page_switcher_placeholder" translatable="false">0/0</string>
+    <string name="page_placeholder" translatable="false">999/999</string>
+    <string name="dash" translatable="false">-</string>
+    <string name="slash" translatable="false">/</string>
+    <string name="setting_on_ignore_tags">Other tags won\'t be queried when a tag is selected from the gallery menu (except language)</string>
+    <string name="setting_off_ignore_tags">Other tags will be queried when a tag is selected from the gallery menu</string>
+    <string name="setting_on_use_account_tag">Use the account tags into the search query (Local tags will have priority)</string>
+    <string name="setting_off_use_account_tag">Account tags will be ignored for the query</string>
+    <string name="change_theme">Change theme</string>
+    <string name="clear_cache">Clear cache</string>
+    <string name="infinite_scroll">Infinite scroll</string>
+    <string name="ignore_tags">Ignore other tags</string>
+    <string name="use_account_tag">Use tags from account</string>
+    <string name="title_activity_gallery">Gallery</string>
+    <string name="title_activity_zoom">Zoom Activity</string>
+    <string name="title_activity_tag_filter">Tag Filter</string>
+    <string name="title_activity_api_key">API key</string>
+    <string name="parodies">Parodies</string>
+    <string name="characters">Characters</string>
+    <string name="tags">Tags</string>
+    <string name="artists">Artists</string>
+    <string name="groups">Groups</string>
+    <string name="languages">Languages</string>
+    <string name="categories">Categories</string>
+    <string name="unknown">Unknown</string>
+    <string name="channel1_name">Download Gallery</string>
+    <string name="channel2_name">Create PDF</string>
+    <string name="channel3_name">Create ZIP</string>
+    <string name="channel1_description">Used to show progress of the download of a gallery</string>
+    <string name="channel2_description">Used to show progress of the creation of the PDF</string>
+    <string name="channel3_description">Used to show progress of the creation of the ZIP</string>
+    <string name="channel2_title">Creating PDF:</string>
+    <string name="channel3_title">Creating ZIP:</string>
+    <string name="tags_max_reached" formatted="true">You can have a maximum of %d selected tags.</string>
+    <string name="only_english">Only english</string>
+    <string name="only_japanese">Only japanese</string>
+    <string name="only_chinese">Only chinese</string>
+    <string name="all_languages">All languages</string>
+    <string name="unknown_language">Unknown language</string>
+    <string name="setting_api_key_title">API key</string>
+    <string name="setting_api_key_summary_missing">Create an API key on the website account settings page, then paste it into the app.</string>
+    <string name="setting_api_key_summary_valid">Saved and validated. Open this entry if you want to replace or remove it.</string>
+    <string name="setting_api_key_summary_invalid">A saved API key exists, but it is no longer valid. Open this entry to replace or remove it.</string>
+    <string name="login_api_key_intro_title">API Key Login</string>
+    <string name="login_api_key_intro_message">Generate an API key in account settings, then paste it below.</string>
+    <string name="login_open_api_key_page">Get API Key</string>
+    <string name="login_api_key_input_title">API Key</string>
+    <string name="login_api_key_input_message">Verified online before saving.</string>
+    <string name="login_api_key_hint">API key</string>
+    <string name="login_validate_and_save">Validate and save</string>
+    <string name="login_api_key_saved">API key saved</string>
+    <string name="login_api_key_invalid">Invalid API key</string>
+    <string name="login_api_key_empty">Paste an API key first</string>
+    <string name="login_api_key_removed">Saved API key removed</string>
+    <string name="login_status_api_key_saved">A validated API key is currently saved on this device.</string>
+    <string name="login_status_api_key_invalid">A saved API key exists, but it needs to be replaced or removed.</string>
+    <string name="remove_api_key">Remove API key</string>
+    <string name="favorite_online_manga">Favorite online galleries</string>
+    <string name="online_tags">Online tags</string>
+    <string name="add_to_online_favorite">Add to online favorites</string>
+    <string name="remove_from_online_favorites">Remove from online favorites</string>
+    <string name="add_to_online_blacklist">Add to online blacklist?</string>
+    <string name="tag_already_in_blacklist">Tag already in blacklist</string>
+    <string name="are_you_sure">Are you sure?</string>
+    <string name="thumbnail">Thumbnail</string>
+    <string name="settings">Settings</string>
+    <string name="related">Related</string>
+    <string name="failed">Failed</string>
+    <string name="search">Search</string>
+    <string name="prev">Previous</string>
+    <string name="share">Share</string>
+    <string name="image">Image</string>
+    <string name="next">Next</string>
+    <string name="create_pdf">Create PDF</string>
+    <string name="created_pdf">Successful created PDF</string>
+    <string name="error_pdf">Error while creating PDF</string>
+    <string name="parsing_pages">Parsing pages</string>
+    <string name="writing_pdf">Writing PDF</string>
+    <string name="navigation_drawer_open">Open navigation drawer</string>
+    <string name="navigation_drawer_close">Close navigation drawer</string>
+    <string name="nav_header_subtitle">NHentai unofficial client</string>
+    <string name="change_page">Change page:</string>
+    <string name="prev_page">Previous page</string>
+    <string name="next_page">Next page</string>
+    <string name="downloaded_manga">Downloaded galleries</string>
+    <string name="download_gallery">Download gallery</string>
+    <string name="share_with">Share with</string>
+    <string name="link_copied_to_clipboard">Link copied to clipboard</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="go_online">Go online</string>
+    <string name="update_tag_status">Update tag status</string>
+    <string name="change_view">Change view</string>
+    <string name="tag_preference">Tag preference</string>
+    <string name="manage_tags">Manage tags</string>
+    <string name="applied_filters">Applied filters</string>
+    <string name="show_related">Show related galleries</string>
+    <string name="random_manga">Random gallery</string>
+    <string name="save_page">Save page</string>
+    <string name="page_count_format" formatted="true">%d pages</string>
+    <string name="upload_date_format" formatted="true">Uploaded on %1$s at %2$s</string>
+    <string name="favorite_count_format" formatted="true">%d favorites</string>
+    <string name="favorite_manga">Favorite galleries</string>
+    <string name="setting_on_remove_ignored">The galleries with ignored tags will not be shown</string>
+    <string name="setting_off_remove_ignored">The galleries with ignored tags will be blurred</string>
+    <string name="remove_ignored_galleries">Remove ignored galleries</string>
+    <string name="clear_tag_preferences">Clear tag preferences</string>
+    <string name="check_for_update_on_startup">Check for update on startup</string>
+    <string name="check_for_updates">Check for updates</string>
+    <string name="no_updates_found">No updates found</string>
+    <string name="error_retrieving">Error in retrieving latest version</string>
+    <string name="new_version_found">New version found</string>
+    <string name="update_version_format" formatted="true">Update from version %1$s to version %2$s?\n\nChangelog:\n%3$s</string>
+    <string name="clear_this_list">Clear this list?</string>
+    <string name="set_minimum_count">Set minimum count</string>
+    <string name="sort_by_title">Sort by title</string>
+    <string name="sort_by_popular">Sort by popular</string>
+    <string name="next_page_volume_up">Go to next page with up volume</string>
+    <string name="next_page_volume_down">Go to next page with down volume</string>
+    <string name="change_title_type">Change title type</string>
+    <string name="title_type_summary">Select the default title type for the galleries</string>
+    <string name="search_settings">Search settings</string>
+    <string name="global_settings">Global settings</string>
+    <string name="images_settings">Images settings</string>
+    <string name="miscellaneous">Miscellaneous</string>
+    <string name="update_settings">Update settings</string>
+    <string name="online_favorite_manga">Online favorite galleries</string>
+    <string name="cache_size_formatted">Cache size: %.2f MB</string>
+    <string name="cache_cleared">Cache cleared</string>
+    <string name="sort_by_latest">Sort by latest</string>
+    <string name="edit">Edit</string>
+    <string name="options">Options</string>
+    <string name="keep_history">Keep search history</string>
+    <string name="add">Add</string>
+    <string name="insert_tag_name">Insert tag name:</string>
+    <string name="favorite_count">Favorite count</string>
+    <string name="comments">Comments</string>
+    <string name="send">Send</string>
+    <string name="send_comment">Send comment…</string>
+    <string name="profile_picture">Profile picture</string>
+    <string name="send_bug_on_github">Send bug on Github</string>
+    <string name="github">Github</string>
+    <string name="install">Install</string>
+    <string name="download_update_failed">Unable to download updated version</string>
+    <string name="copyURL">Copy URL</string>
+    <string name="add_bookmark">Add bookmark</string>
+    <string name="manage_bookmarks">Manage bookmarks</string>
+    <string name="bookmark_page_format">Page %d</string>
+    <string name="bookmark_description">Bookmark description</string>
+    <string name="enable_right_to_left">Enable right to left</string>
+    <string name="setting_on_use_rtl">Images will be shown right to left</string>
+    <string name="setting_off_use_rtl">Images will be shown left to right</string>
+    <string name="volume_change_setting">Change page with volume buttons</string>
+    <string name="popular_tag_count">The number of popular tags shown while in Advanced search</string>
+    <string name="show_gallery_titles">Show gallery titles</string>
+    <string name="use_column_port">Column count while in portrait</string>
+    <string name="use_column_land">Column count while in landscape</string>
+    <string name="change_language">Language</string>
+    <string name="tag_artist_gallery">Artist:</string>
+    <string name="tag_character_gallery">Character:</string>
+    <string name="tag_parody_gallery">Parody:</string>
+    <string name="tag_language_gallery">Language:</string>
+    <string name="tag_category_gallery">Category:</string>
+    <string name="tag_group_gallery">Group:</string>
+    <string name="tag_tag_gallery">Tag:</string>
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="no">No</string>
+    <string name="yes">Yes</string>
+    <string name="disable_lock_title">Keep screen on</string>
+    <string name="download_all_galleries_in_this_page">Download all galleries in this page</string>
+    <string name="download_all_galleries">Download all galleries</string>
+    <string name="favorite_column_count">Select favorite column count</string>
+    <string name="download_column_count">Select download column count</string>
+    <string name="history_column_count">Select history column count</string>
+    <string name="main_column_count">Select main column count</string>
+    <string name="navigation_settings">Navigation settings</string>
+    <string name="stop_download">Stop download</string>
+    <string name="start_download">Start download</string>
+    <string name="create_zip">Create ZIP</string>
+    <string name="created_zip">Successfully created ZIP</string>
+    <string name="failed_zip">Failed to create ZIP: </string>
+    <string name="start_page">Start page</string>
+    <string name="end_page">End page</string>
+    <string name="invalid_range_selected">Invalid range selected</string>
+    <string name="send_with_title">Send with title?</string>
+    <string name="caption_send_with_title">Append url to the image as caption to the image?</string>
+    <string name="history_size">History size</string>
+    <string name="history_size_summary">Set the max number of entries for the history</string>
+    <string name="view_history">View history</string>
+    <string name="history">History</string>
+    <string name="clear_history">Clear history</string>
+    <string name="cancelled_format">Cancelled: %s</string>
+    <string name="completed_format">Completed: %s</string>
+    <string name="downloading_format">Downloading: %s</string>
+    <string name="toggle_favorite">Toggle favorite</string>
+    <string name="resume">Resume</string>
+    <string name="title_copied_to_clipboard">Title copied to clipboard</string>
+    <string name="setting_zoom_one_column">Enable zoom when in one column mode inside a gallery</string>
+    <string name="zoom_one_column">Enable zoom</string>
+    <string name="insert_pin">Insert PIN</string>
+    <string name="confirm_pin">Confirm PIN</string>
+    <string name="setting_device_credentials">Enable Device Credentials to enter the app</string>
+    <string name="setting_device_credentials_low_sdk">Only available for Android 11 or higher</string>
+    <string name="use_device_credentials">App Lock</string>
+    <string name="wrong_pin">Wrong PIN</string>
+    <string name="rotate_image">Rotate image</string>
+    <string name="toggle_online_favorite">Toggle online favorite</string>
+    <string name="data_usage_settings">Change data usage settings</string>
+    <string name="mobile_data_usage_setting">Mobile image quality</string>
+    <string name="wifi_data_usage_setting">Wi-Fi image quality</string>
+    <string name="data_usage_thumb">Thumbnails</string>
+    <string name="data_usage_full">Full</string>
+    <string name="data_usage_no">Off</string>
+    <string name="enable_network_to_continue">Enable image download or change network to open the image</string>
+    <string name="id_tag">ID:</string>
+    <string name="id_copied_to_clipboard">ID copied to clipboard</string>
+    <string name="copied_to_clipboard">Copied to clipboard</string>
+    <string name="maximum_notification_count">Maximum notification count</string>
+    <string name="copy_settings_to_clipboard">Copy settings to clipboard</string>
+    <string name="sort_popular_all_time">Popular</string>
+    <string name="sort_recent">Recent</string>
+    <string name="sort_popular_day">Daily popular</string>
+    <string name="sort_popular_week">Weekly popular</string>
+    <string name="sort_type_title_format" formatted="true">Choose sort type (%s)</string>
+    <string name="sort_select_type">Choose sort type:</string>
+    <string name="unable_to_connect_to_the_site">Unable to connect to the site</string>
+    <string name="no_entry_found">No entries found</string>
+    <string name="retry">Retry</string>
+    <string name="folder_location">Folder location</string>
+    <string name="default_zoom">Default zoom</string>
+    <string name="choose_directory">Choose directory</string>
+    <string name="bookmark_here">Bookmark here</string>
+    <string name="resume_from_page">Resume from page %d</string>
+    <string name="new_beta_version_found">New beta version found</string>
+    <string name="check_beta_releases">Check for beta releases</string>
+    <string name="page_range">Page range:</string>
+    <string name="upload_time">Upload time:</string>
+    <string name="from_page">From page:</string>
+    <string name="to_page">To page:</string>
+    <string name="from_time">From time:</string>
+    <string name="to_time">To time:</string>
+    <string name="reset">Reset</string>
+    <string name="hours">Hours</string>
+    <string name="years">Years</string>
+    <string name="months">Months</string>
+    <string name="days">Days</string>
+    <string name="weeks">Weeks</string>
+    <string name="choose_unit">Choose unit:</string>
+    <string name="change_status">Change status</string>
+    <string name="create_new_status">Create new status:</string>
+    <string name="invalid_color_selected">Black and white can not be used</string>
+    <string name="change_status_title">Select new status:</string>
+    <string name="remove_status">None</string>
+    <string name="name_too_short">Name too short</string>
+    <string name="duplicated_name">Duplicated name</string>
+    <string name="manage_statuses">Manage statuses</string>
+    <string name="update_status">Update status:</string>
+    <string name="view_statuses">View statuses</string>
+    <string name="status_column_count">Select status column count</string>
+    <string name="status_viewer">Status viewer</string>
+    <string name="title_hide_multitasking">Hide app content in multitasking</string>
+    <string name="title">Title</string>
+    <string name="download_date">Download date</string>
+    <string name="page_count">Page count</string>
+    <string name="artist">Artist</string>
+    <string name="group">Group</string>
+    <string name="descending_order">Descending order</string>
+    <string name="minimum_comment_length" formatted="true">The comment must be at least %d characters</string>
+    <string name="change_scroll_type">Change scroll type</string>
+    <string name="export_data">Export data</string>
+    <string name="import_data">Import data</string>
+    <string name="default_status_1">Reading</string>
+    <string name="default_status_2">Completed</string>
+    <string name="default_status_3">On Hold</string>
+    <string name="default_status_4">Dropped</string>
+    <string name="default_status_5">Plan to read</string>
+    <string name="title_site_mirror">Change site mirror</string>
+    <string name="disguise_app_in_drawer">Disguise app in drawer</string>
+    <string name="summary_disguise_app">The app will be disguised as a calculator (experimental)</string>
+    <string name="app_name_fake_calculator">Calculator</string>
+    <string name="delete_galleries">Delete galleries</string>
+    <string name="delete">Delete</string>
+    <string name="pause_selected_downloads">Pause selected downloads</string>
+    <string name="start_selected_downloads">Start selected downloads</string>
+    <string name="custom_path">Custom path</string>
+    <string name="insert_path">Insert path:</string>
+    <string name="requesting_storage_access">Requesting storage access</string>
+    <string name="request_storage_manager_summary">Due to some restriction in Android 11 to the storage access this app will require you to give additional permission to use custom paths.\nIf you want to give those permission please enable the setting in the next dialog.</string>
+    <string name="summary_beta">Switching to a beta version will make you unable to return to stable versions without uninstalling</string>
+    <string name="navigation_settings_per_screen">Navigation settings per screen</string>
+    <string name="downloaded_update_at" formatted="true">Downloaded update at %s</string>
+    <string name="summary_offscreen_limit">Set the number of images to preload offscreen when reading a gallery</string>
+    <string name="title_offscreen_limit">Image to preload</string>
+    <string name="sort_popoular_month">Monthly popular</string>
+    <string name="random">Random</string>
+    <string name="summary_fetch_metadata">Periodically sync the tag database in the background for better search suggestions</string>
+    <string name="title_fetch_metadata">Sync tag database</string>
+    <string name="title_change_page_buttons">Change page clicking on the image</string>
+    <string name="export_finished">Export finished</string>
+    <string name="import_finished">Import finished</string>
+    <string name="system_default">System default</string>
+    <string name="clear_cookies">Clear cookies</string>
+    <string name="fetching_cloudflare_token">Fetching Cloudflare token …</string>
+    <string name="exact_title_match_title">Exact tag match only</string>
+    <string name="exact_title_match_summary">Hide galleries which would appear in the site but doesn\'t contains all the tags searched</string>
+    <string name="hide">Hide</string>
+    <string name="shuffle_contentDescription">Random Gallery Button</string>
+    <string name="copy_logs">Copy logs to file</string>
+    <string name="copy_logs_summary">This will put all available logs of this App into a file. The available logs could extend multiple days. Also, it is possible that the logs contain personal information to be sure to check before publishing the file. Use this to attach logs to a Bug report.</string>
+    <string name="copy_logs_fail">Problem generating logfile</string>
+
+
+    <string-array name="scroll_type">
+        <item>Horizontal</item>
+        <item>Vertical</item>
+    </string-array>
+
+    <string-array name="theme">
+        <item>Light</item>
+        <item>Dark</item>
+        <item>True Black</item>
+    </string-array>
+
+    <string-array name="theme_data" translatable="false">
+        <item>light</item>
+        <item>dark</item>
+        <item>black</item>
+    </string-array>
+
+    <string-array name="site_mirrors" translatable="false">
+        <item>nhentai.net</item>
+    </string-array>
+
+    <string-array name="title_type_array">
+        <item>English</item>
+        <item>Japanese</item>
+        <item>Pretty</item>
+    </string-array>
+
+    <string-array name="title_type_array_data" translatable="false">
+        <item>english</item>
+        <item>japanese</item>
+        <item>pretty</item>
+    </string-array>
+    <string name="online_blacklist_add_error">Error adding to online blacklist</string>
+    <string name="clipboard_settings_error">Error copying settings into clipboard</string>
+    <string name="send_image_error">Error creating Image to send</string>
+    <string name="unlock">Unlock</string>
+    <string name="auth_error">Authentication error</string>
+    <string name="auth_title">TriKoma</string>
+    <string name="auth_subtitle">Verify identity to continue</string>
+    <string name="privacy_shield_title">Privacy Protection Active</string>
+    <string name="privacy_shield_subtitle">Content hidden while switching apps</string>
+    <string name="login_step_open_settings">1. Open account settings to generate an API key</string>
+    <string name="login_step_paste_verify">2. Paste the key below and verify</string>
+    <string name="login_paste_and_verify">Paste &amp; Login</string>
+    <string name="login_open_settings_page">Account Settings</string>
+    <string name="login_web_key_detected">API key detected! Tap to fill &amp; login</string>
+    <string name="login_web_loading_hint">If verification or dropdown fails, open in system browser</string>
+    <string name="login_tab_password">Account</string>
+    <string name="login_username_hint">Username or email</string>
+    <string name="login_password_hint">Password</string>
+    <string name="login_action_sign_in">Sign in</string>
+    <string name="login_captcha_title">Human verification</string>
+    <string name="login_captcha_ready">Verified</string>
+    <string name="login_captcha_waiting">Complete verification below to sign in</string>
+    <string name="login_solving_pow">Computing security challenge…</string>
+    <string name="login_empty_credentials">Please enter username and password</string>
+    <string name="login_captcha_required">Please complete human verification first</string>
+    <string name="login_success">Signed in successfully</string>
+    <string name="login_failed_credentials">Invalid username or password</string>
+    <string name="login_rate_limited">Too many attempts, try again later</string>
+    <string name="login_sign_out">Sign out</string>
+    <string name="login_signed_out">Signed out</string>
+    <string name="login_mode_user_token">Signed in with account</string>
+    <string name="login_mode_api_key">Signed in with API Key</string>
+
+    <string name="nav_discover">Discover</string>
+    <string name="explore">Explore</string>
+    <string name="dynamic_color">Dynamic color</string>
+    <string name="dynamic_color_summary">Adapt app colors to your system wallpaper (Android 12+)</string>
+    <string name="theme_black">AMOLED Black</string>
+    <string name="notification_permission_title">Notification permission needed</string>
+    <string name="notification_permission_rationale">Notifications let TriKoma show live download progress and completed exports.</string>
+    <string name="open_app_settings">App settings</string>
+    <string name="selected_count_format">%d selected</string>
+    <string name="select_all">Select all</string>
+    <string name="clear_selection">Clear selection</string>
+    <string name="search_history">Search history</string>
+    <string name="viewed_history">Viewed galleries</string>
+    <string name="sort_by_name">Sort by name</string>
+    <string name="sort_by_count">Sort by count</string>
+    <string name="appearance">Appearance</string>
+    <string name="layout_waterfall">Waterfall</string>
+    <string name="layout_grid">Compact Grid</string>
+    <string name="layout_list">Detailed List</string>
+    <string name="switch_layout">Switch layout</string>
+    <string name="quick_search_hint">Search keywords or #ID…</string>
+    <string name="more_tags_format">+%d more</string>
+    <string name="collapse_tags">Collapse</string>
+    <string name="filters">Filters</string>
+    <string name="tab_discover">Explore</string>
+    <string name="tab_favorites">Saved</string>
+    <string name="tab_downloads">Library</string>
+    <string name="drawer_records">Bookmarks &amp; History</string>
+    <string name="action_read">Read</string>
+    <string name="local_and_active_format">%1$d local · %2$d active</string>
+    <string name="galleries_count_format">%d galleries</string>
+    <string name="statuses_count_format">%d statuses</string>
+    <string name="bookmarks_count_format">%d bookmarks</string>
+    <string name="download_queued">Queued…</string>
+    <string name="pick_color">Pick Color</string>
+    <string name="color_saturation">Saturation</string>
+    <string name="color_brightness">Brightness</string>
+    <string name="comment_deactivated">Comments disabled</string>
+    <string name="scroll_to_top">Back to top</string>
+    <string name="page_number_format">Page %d</string>
+    <string name="more_actions">More actions</string>
+    <string name="local_favorites">Favorites</string>
+    <string name="online_favorites">Favorites</string>
+    <string name="cloud_favorites">Favorites</string>
+    <string name="login_required_online_fav">Sign in to sync and view your favorites.</string>
+    <string name="sign_in_now">Sign in</string>
+    <string name="added_to_cloud_favorites">Added to favorites</string>
+    <string name="removed_from_cloud_favorites">Removed from favorites</string>
+    <string name="fav_folder_all">All</string>
+    <string name="fav_folder_uncategorized">Uncategorized</string>
+    <string name="fav_folder_select_title">Save to folders</string>
+    <string name="fav_folder_manage_title">Manage folders</string>
+    <string name="fav_folder_new">New folder</string>
+    <string name="fav_folder_edit">Edit folder</string>
+    <string name="fav_folder_name_hint">Folder name</string>
+    <string name="fav_folder_delete_confirm">Delete folder \"%s\"? Your favorites themselves will not be removed.</string>
+    <string name="fav_folder_empty_hint">Long-press any favorite card to add it to this folder.</string>
+    <string name="fav_folder_organize">Organize</string>
+    <string name="fav_folder_count_format">%d folders</string>
+    <string name="fav_loaded_count_format">%d loaded</string>
+    <string name="fav_cloud_sort_default">Default order</string>
+    <string name="settings_cat_appearance">Appearance</string>
+    <string name="settings_cat_reader">Reader &amp; Browsing</string>
+    <string name="settings_cat_storage">Downloads &amp; Storage</string>
+    <string name="settings_cat_privacy">Privacy &amp; Security</string>
+    <string name="settings_cat_data">About &amp; Updates</string>
+    <string name="custom_download_location">Download location</string>
+    <string name="select_folder">Choose folder</string>
+    <string name="default_location">App default</string>
+    <string name="settings_proxy_title">In-App Proxy</string>
+    <string name="settings_proxy_direct">Direct (System)</string>
+    <string name="settings_proxy_host">Host (e.g. 127.0.0.1)</string>
+    <string name="settings_proxy_port">Port (e.g. 7890)</string>
+    <string name="settings_proxy_invalid">Enter valid host and port (1–65535)</string>
+    <string name="settings_proxy_saved">Proxy applied to all 3 sites</string>
+    <string name="settings_net_diag_title">3-Site Diagnostics</string>
+    <string name="settings_net_diag_action">Run Check</string>
+    <string name="settings_net_diag_running">Testing all 3 sites…</string>
+    <string name="downloads_search_hint">Search offline library…</string>
+    <string name="downloads_sort_recent">Recent</string>
+    <string name="downloads_sort_title">Title</string>
+    <string name="downloads_sort_progress">Progress</string>
+    <string name="web_login_helper">In-app Web Login</string>
+    <string name="api_key_login_tab">API Key</string>
+    <string name="open_in_external_browser">External browser</string>
+    <string name="paste_from_clipboard">Paste</string>
+    <string name="logged_in_user_format">Signed in: %s</string>
+    <string name="not_logged_in">Not signed in</string>
+    <string name="signed_in_status">Signed in</string>
+    <string name="status_none">Uncategorized</string>
+    <string name="custom_download_manual_path">Enter download path</string>
+    <string name="reader_mode_ltr">LTR</string>
+    <string name="reader_mode_rtl">RTL</string>
+    <string name="reader_mode_vertical">Scroll</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_downloading">Downloading update…</string>
+    <string name="update_changelog_label">What\'s new</string>
+    <string name="update_version_transition">v%1$s → %2$s</string>
+    <string name="update_open_release_page">Open Release</string>
+    <string name="update_download_install">Download &amp; Install</string>
+    <string name="update_install_now">Install Now</string>
+    <string name="update_grant_install_permission">Allow installing unknown apps, then tap Install Now.</string>
+    <string name="update_later">Later</string>
+    <string name="update_retry_download">Retry download</string>
+    <string name="update_no_notes">No release notes provided.</string>
+    <string name="sort_by_added_time">Added time</string>
+    <string name="sort_by_upload_date">Upload date</string>
+    <string name="sort_by_favorites_count">Favorites count</string>
+    <string name="sort_by_gallery_id">Gallery ID</string>
+    <string name="sort_by_reading_progress">Reading progress</string>
+    <string name="sort_by_language">Language</string>
+    <string name="sort_by_folder_size">Folder size</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="sort_descending">Descending</string>
+    <string name="login_switch_account">Switch account or credentials</string>
+    <string name="login_captcha_expired">Verification expired, tap refresh</string>
+    <string name="login_to_comment">Sign in to post a comment</string>
+    <string name="update_signature_mismatch">Package signature does not match this build. Please open the release page to install manually.</string>
+    <string name="drawer_section_tools">Discover &amp; Tools</string>
+    <string name="drawer_section_library">Library &amp; Records</string>
+    <string name="settings_section_general">General</string>
+    <string name="device_credentials_unavailable">Set up a screen lock in system settings first</string>
+
+    <!-- TriKoma unified trilingual strings -->
+    <string name="drawer_section_sites">Sources</string>
+    <string name="drawer_section_features">Features</string>
+    <string name="eh_site_surface">E-Hentai</string>
+    <string name="eh_site_ex">ExHentai</string>
+    <string name="eh_ex_no_access">No ExHentai access</string>
+    <string name="eh_ex_unlocked">Switched to ExHentai</string>
+    <string name="eh_ex_valid">ExHentai access verified</string>
+    <string name="eh_image_search">Image Search</string>
+    <string name="eh_image_original">Original image</string>
+    <string name="eh_image_standard">Standard image</string>
+    <string name="jm_daily_checkin">Daily Check-in</string>
+    <string name="jm_id_jump_title">Open by ID</string>
+    <string name="jm_my_comments">My Comments</string>
+    <string name="reader_prev_chapter">Prev</string>
+    <string name="reader_next_chapter">Next</string>
+    <string name="reader_chapters">Chapters</string>
+    <string name="chapter_index_format">Ch. %d</string>
+    <string name="density_title">Layout Density</string>
+    <string name="density_info_list">Detail List</string>
+    <string name="density_poster_1">Large Card</string>
+    <string name="density_grid_2">2 Columns</string>
+    <string name="density_grid_3">3 Columns</string>
+    <string name="density_grid_4">4 Columns</string>
+    <string name="tab_jm_recommend">For You</string>
+    <string name="tab_jm_latest">Latest</string>
+    <string name="tab_jm_ranking">Rankings</string>
+    <string name="tab_jm_weekly">Weekly</string>
+    <string name="tab_eh_latest">Latest</string>
+    <string name="tab_eh_popular">Popular</string>
+    <string name="tab_eh_toplist">Toplist</string>
+    <string name="tab_eh_watched">Watched</string>
+    <string name="eh_top_yesterday">Yesterday</string>
+    <string name="eh_top_month">Past Month</string>
+    <string name="eh_top_year">Past Year</string>
+    <string name="eh_top_all">All-Time</string>
+    <string name="jm_rank_all">All-Time</string>
+    <string name="jm_rank_month">Monthly</string>
+    <string name="jm_rank_week">Weekly</string>
+    <string name="jm_rank_day">Daily</string>
+    <string name="jm_rank_likes">Most Liked</string>
+    <string name="jm_sort_latest">Latest</string>
+    <string name="jm_sort_views">Most Viewed</string>
+    <string name="jm_sort_pages">Most Pages</string>
+    <string name="jm_sort_likes">Most Liked</string>
+    <string name="jm_week_hanman">Manhwa</string>
+    <string name="jm_week_manga">Manga</string>
+    <string name="jm_week_other">Other</string>
+    <string name="search_jm_hint">Search or ID…</string>
+    <string name="action_more">More</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_clear_history">Clear history</string>
+    <string name="detail_select_chapters">Select Chapters</string>
+    <string name="detail_downloaded">Downloaded</string>
+    <string name="detail_download">Download</string>
+    <string name="detail_rate">Rate</string>
+    <string name="detail_torrents">Torrents</string>
+    <string name="detail_archiver">Archive</string>
+    <string name="detail_folder">Folder</string>
+    <string name="detail_versions">Versions</string>
+    <string name="detail_preview">Preview</string>
+    <string name="detail_all_previews">All Previews</string>
+    <string name="detail_order_asc">Asc</string>
+    <string name="detail_order_desc">Desc</string>
+    <string name="detail_reply">Reply</string>
+    <string name="detail_replies_count">%d replies</string>
+    <string name="detail_load_more">Load more</string>
+    <string name="detail_added_download">Added to downloads</string>
+    <string name="detail_added_chapters_download">Queued %d chapters</string>
+    <string name="detail_comment_sent">Posted</string>
+    <string name="settings_accounts">Accounts</string>
+    <string name="settings_accounts_count">%d/3 signed in</string>
+    <string name="settings_section_sites">Sources</string>
+    <string name="settings_section_about">About &amp; Updates</string>
+    <string name="settings_update_accelerate">Download Mirror</string>
+    <string name="settings_update_mirror_hint">Mirror URL (leave empty to disable)</string>
+    <string name="settings_update_mirror_disabled">Disabled</string>
+    <string name="eh_fav_manage_folders">Favorite Folders</string>
+    <string name="eh_fav_rename_folder">Rename Folder</string>
+    <string name="eh_fav_batch_select">Batch Manage</string>
+    <string name="eh_fav_selected_count">%1$d selected</string>
+    <string name="eh_fav_move_to">Move to Folder</string>
+    <string name="eh_fav_remove_confirm">Remove %1$d item(s) from cloud favorites?</string>
+    <string name="eh_fav_note_label">Favorite Note</string>
+    <string name="eh_fav_note_hint">Add a cloud note…</string>
+    <string name="eh_fav_scope_title">Title</string>
+    <string name="eh_fav_scope_tags">Tags</string>
+    <string name="eh_fav_scope_note">Note</string>
+    <string name="settings_feedback">Feedback</string>
+    <string name="settings_eh_ex_mode">ExHentai Mode</string>
+    <string name="settings_eh_prefer_original">Prefer Original Image</string>
+    <string name="settings_eh_check_access">Check ExHentai Access</string>
+    <string name="settings_eh_access_ok">Verified</string>
+    <string name="settings_eh_quota">Image Quota</string>
+    <string name="settings_jm_vertical_default">Default Vertical Scroll</string>
+    <string name="settings_jm_image_line">Image Server</string>
+    <string name="settings_jm_line_format">Line %d</string>
+    <string name="settings_jm_api_server">API Server</string>
+    <string name="settings_jm_auto_speed">Auto Pick Fastest</string>
+    <string name="settings_jm_testing">Benchmarking all nodes…</string>
+    <string name="settings_jm_switched">Switched to %s</string>
+    <string name="settings_jm_switched_ms">Picked %1$s (%2$d ms)</string>
+    <string name="settings_jm_no_server">No reachable server found; check network/proxy</string>
+    <string name="settings_jm_retest_pick">Test &amp; Pick Fastest</string>
+    <string name="settings_jm_img_host">Image CDN: %s</string>
+    <string name="settings_jm_reachable_count">Reachable %1$d / %2$d</string>
+    <string name="lang_zh_cn">简体中文</string>
+    <string name="lang_zh_tw">繁體中文</string>
+    <string name="lang_en">English</string>
+    <string name="filter_period">Period</string>
+    <string name="filter_category">Category</string>
+    <string name="filter_sort">Sort</string>
+    <string name="filter_ranking">Ranking</string>
+    <string name="filter_issue">Issue</string>
+    <string name="reader_settings_title">Reader Settings</string>
+    <string name="reader_scroll_speed">Scroll Speed</string>
+    <string name="reader_speed_slow">Slow</string>
+    <string name="reader_speed_smooth">Smooth</string>
+    <string name="reader_speed_normal">Standard</string>
+    <string name="settings_cat_browsing">Browsing &amp; History</string>
+    <string name="first_page">First page</string>
+    <string name="last_page">Last page</string>
+    <string name="logout">Sign out</string>
+    <string name="confirm_logout_title">Sign out?</string>
+    <string name="confirm_logout_msg">Remove saved session credentials for this source?</string>
+    <string name="eh_web_login">Web Login</string>
+    <string name="eh_cookie_import">Cookie</string>
+    <string name="eh_cookie_extract">Extract Cookie</string>
+    <string name="eh_cookie_not_found">Login cookies not detected yet</string>
+    <string name="eh_cookie_invalid">Invalid cookie (requires ipb_member_id &amp; ipb_pass_hash)</string>
+    <string name="eh_reload_node">Switch Node</string>
+    <string name="eh_fav_slot_format">Favorites %d</string>
+    <string name="eh_fav_remove">Remove</string>
+    <string name="eh_fav_saved">Saved to favorites</string>
+    <string name="eh_fav_removed">Removed from favorites</string>
+    <string name="eh_rating_saved">Rated %.1f★</string>
+    <string name="eh_tag_add">Add Tag</string>
+    <string name="eh_tag_vote_up">Upvote</string>
+    <string name="eh_tag_vote_down">Downvote</string>
+    <string name="eh_tag_search">Search Tag</string>
+    <string name="jm_username_hint">Username</string>
+    <string name="jm_password_hint">Password</string>
+    <string name="jm_watch_history">Watch History</string>
+    <string name="jm_cloud_favorites">Cloud Favorites</string>
+    <string name="jm_sort_fav_time">Favorited time</string>
+    <string name="jm_sort_pub_time">Published time</string>
+    <string name="jm_sort_fav_latest">Recently favorited</string>
+    <string name="jm_sort_update_latest">Recently updated</string>
+    <string name="jm_folder_create">New Folder</string>
+    <string name="jm_folder_name_hint">Folder name</string>
+    <string name="jm_folder_created">Folder created</string>
+    <string name="jm_folder_moved">Moved to folder</string>
+    <string name="dl_status_completed">Done</string>
+    <string name="dl_status_downloading">Downloading</string>
+    <string name="dl_status_paused">Paused</string>
+    <string name="dl_status_failed">Failed</string>
+    <string name="dl_status_queued">Queued</string>
+    <string name="settings_cache_limit">Cache Limit</string>
+    <string name="settings_cache_limit_unlimited">Unlimited</string>
+    <string name="settings_cache_limit_hint">Automatically purges oldest cached files when exceeded</string>
+    <string name="settings_predictive_back">Predictive Back Gesture (Experimental)</string>
+    <string name="press_back_again_exit">Press back again to exit</string>
+    <string name="dl_confirm_delete_title">Delete download?</string>
+    <string name="dl_confirm_delete_msg">Remove downloaded files for this item from storage?</string>
+    <string name="dl_pause">Pause</string>
+    <string name="dl_resume">Resume</string>
+    <string name="history_clear_confirm">Clear all browsing history for this source?</string>
+    <string name="choose_image">Choose Image</string>
+    <string name="searching">Searching…</string>
+    <string name="no_similar_found">No similar galleries found</string>
+    <string name="reader_next_chapter_fmt">Next · %s</string>
+    <string name="anonymous_user">Anonymous</string>
+    <string name="clear_text">Clear</string>
+    <string name="jm_checkin_now">Check in today</string>
+    <string name="jm_checked_in_today">Checked in today</string>
+    <string name="jm_checkin_month_count">%d days this month</string>
+    <string name="jm_checkin_streak">%d-day streak</string>
+    <string name="jm_checkin_total_count">%d total</string>
+    <string name="jm_checkin_month_fmt">%1$04d-%2$02d</string>
+    <string name="jm_checkin_weekdays">S,M,T,W,T,F,S</string>
+    <string name="node_unreachable">Unreachable</string>
+    <string name="action_undo">Undo</string>
+    <string name="item_deleted">Removed</string>
+    <string name="nh_username_hint">Username or Email</string>
+    <string name="nh_password_hint">Password</string>
+    <string name="checking_status">Checking…</string>
+</resources>

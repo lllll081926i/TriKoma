@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primaryColorVariant">#FFF0F2</color>
+    <color name="colorAccent">#B3264E</color>
+    <color name="colorPrimary">#B3264E</color>
+    <color name="app_window_bg">#FFF8F7</color>
+    <color name="splash_logo_n">#1F1F1F</color>
+</resources>

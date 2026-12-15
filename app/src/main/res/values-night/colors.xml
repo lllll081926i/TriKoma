@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tint_dark">@android:color/white</color>
+    <color name="tint_light">@android:color/black</color>
+
+    <color name="primaryColorVariant">#22191B</color>
+    <color name="colorAccent">#FFB2C1</color>
+    <color name="colorPrimary">#FFB2C1</color>
+    <color name="app_window_bg">#191113</color>
+    <color name="splash_logo_n">#FFFFFF</color>
+</resources>
