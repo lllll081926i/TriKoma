@@ -246,8 +246,6 @@ fun UnifiedReaderScreen(
     }
     val activePreloadTargets = remember(galleryId, activeChapterId) { ConcurrentHashMap<Int, Target<*>>() }
     val diskPreloadedPages = remember(galleryId, activeChapterId) { ConcurrentHashMap.newKeySet<Int>() }
-    var ehLoadedThumbPage by remember(galleryId, activeChapterId) { mutableIntStateOf(0) }
-    var ehFetchingMoreThumbs by remember(galleryId, activeChapterId) { mutableStateOf(false) }
     val edgeTapEnabled = remember(readerPrefVersion) { Global.isButtonChangePage() }
     val stripDampingConnection = rememberStripScrollDampingConnection(scrollSpeed)
 
@@ -339,29 +337,36 @@ fun UnifiedReaderScreen(
                 SourceId.EHENTAI -> {
                     val d = detail ?: EhApiClient.fetchGalleryDetail(context, galleryId, token).getOrThrow().also { detail = it }
                     if (chapters.isEmpty() && d.chapters.isNotEmpty()) chapters = d.chapters
+                    EhApiClient.cacheThumbnailsFromDetail(d)
 
-                    fun toEhLazy(thumb: com.trikoma.app.sources.core.UnifiedThumbItem): UnifiedPageRequest.EhLazy {
-                        val imgKey = EH_IMG_KEY_REGEX.find(thumb.pageHref)?.groupValues?.get(1).orEmpty()
-                        return UnifiedPageRequest.EhLazy(
-                            pageIndex = thumb.pageIndex,
+                    val thumbMap = HashMap<Int, com.trikoma.app.sources.core.UnifiedThumbItem>(d.thumbnails.size)
+                    d.thumbnails.forEach { thumbMap[it.pageIndex] = it }
+                    if (thumbMap.isEmpty() && d.pageCount > 0) {
+                        val firstBatch = EhApiClient.fetchThumbnailPage(context, d.key.galleryId, d.key.token, 0, d.ehIsEx)
+                            .getOrNull().orEmpty()
+                        firstBatch.forEach { thumbMap[it.pageIndex] = it }
+                    }
+                    // 立即按画廊真实总页数完整构建页面槽位（进入即显示真实总页数，可直接拖进度条/跳任意页/续看任意页，
+                    // 超过首屏的页码由 EhApiClient.ensurePageLink 自动按需单飞补拉对应分页，不再受 20 页分段截断）
+                    val totalCount = d.pageCount.coerceAtLeast(thumbMap.keys.maxOrNull()?.plus(1) ?: 0)
+                    pages = List(totalCount) { idx ->
+                        val t = thumbMap[idx]
+                        val cachedLink = if (t == null) EhApiClient.getCachedPageLink(d.key.galleryId, d.ehIsEx, idx + 1) else null
+                        val href = t?.pageHref ?: cachedLink?.first.orEmpty()
+                        val imgKey = if (t != null) {
+                            EH_IMG_KEY_REGEX.find(t.pageHref)?.groupValues?.get(1).orEmpty()
+                        } else {
+                            cachedLink?.second.orEmpty()
+                        }
+                        UnifiedPageRequest.EhLazy(
+                            pageIndex = idx,
                             gid = d.key.galleryId,
                             token = d.key.token,
                             isEx = d.ehIsEx,
-                            pageHref = thumb.pageHref,
+                            pageHref = href,
                             imgKey = imgKey,
                             preferOriginal = preferEhOriginal
                         )
-                    }
-
-                    // 首屏缩略图立刻进阅读器，后续缩略图页按需在翻近末尾时懒加载（绝不抢占阅读主站限速令牌）
-                    val initialThumbs = d.thumbnails.sortedBy { it.pageIndex }
-                    ehLoadedThumbPage = 0
-                    if (initialThumbs.isNotEmpty()) {
-                        pages = initialThumbs.map(::toEhLazy)
-                    } else if (d.pageCount > 0) {
-                        val firstBatch = EhApiClient.fetchThumbnailPage(context, d.key.galleryId, d.key.token, 0, d.ehIsEx)
-                            .getOrNull().orEmpty()
-                        pages = firstBatch.sortedBy { it.pageIndex }.map(::toEhLazy)
                     }
                     isLoading = false
                 }
@@ -418,35 +423,20 @@ fun UnifiedReaderScreen(
         }
     }
 
-    // EH 超长画廊按需懒加载后续缩略图页（接近已加载页尾 12 页内时自动补拉一页）
-    LaunchedEffect(sourceId, currentPage, pages.size, detail?.pageCount) {
-        if (sourceId != SourceId.EHENTAI || ehFetchingMoreThumbs) return@LaunchedEffect
+    // EH 后台静默预热当前页及下一页所属的缩略图分页（不改动 pages 列表、零 UI 重组，翻跨 20/40 页边界零等待）
+    LaunchedEffect(sourceId, currentPage, pages.size, detail?.key?.compositeId) {
+        if (sourceId != SourceId.EHENTAI || pages.isEmpty()) return@LaunchedEffect
         val d = detail ?: return@LaunchedEffect
-        if (pages.isEmpty() || pages.size >= d.pageCount) return@LaunchedEffect
-        if (currentPage < pages.size - 12) return@LaunchedEffect
-        ehFetchingMoreThumbs = true
-        val nextThumbPage = ehLoadedThumbPage + 1
-        val more = EhApiClient.fetchThumbnailPage(appContext, d.key.galleryId, d.key.token, nextThumbPage, d.ehIsEx)
-            .getOrNull().orEmpty()
-        if (more.isNotEmpty()) {
-            ehLoadedThumbPage = nextThumbPage
-            val existing = LinkedHashMap<Int, UnifiedPageRequest>(pages.size + more.size)
-            pages.forEach { existing[it.pageIndex] = it }
-            more.forEach { t ->
-                val imgKey = EH_IMG_KEY_REGEX.find(t.pageHref)?.groupValues?.get(1).orEmpty()
-                existing[t.pageIndex] = UnifiedPageRequest.EhLazy(
-                    pageIndex = t.pageIndex,
-                    gid = d.key.galleryId,
-                    token = d.key.token,
-                    isEx = d.ehIsEx,
-                    pageHref = t.pageHref,
-                    imgKey = imgKey,
-                    preferOriginal = preferEhOriginal
-                )
+        val perPage = EhApiClient.getEstimatedThumbsPerPage(d.key.galleryId, d.ehIsEx).coerceAtLeast(1)
+        val totalThumbPages = ((pages.size - 1) / perPage) + 1
+        val curThumbPage = (currentPage / perPage).coerceIn(0, (totalThumbPages - 1).coerceAtLeast(0))
+        withContext(Dispatchers.IO) {
+            EhApiClient.fetchThumbnailPage(appContext, d.key.galleryId, d.key.token, curThumbPage, d.ehIsEx)
+            val posInPage = currentPage % perPage
+            if (curThumbPage + 1 < totalThumbPages && posInPage >= (perPage - 8).coerceAtLeast(0)) {
+                EhApiClient.fetchThumbnailPage(appContext, d.key.galleryId, d.key.token, curThumbPage + 1, d.ehIsEx)
             }
-            pages = existing.values.sortedBy { it.pageIndex }
         }
-        ehFetchingMoreThumbs = false
     }
 
     // 内存友好防抖预加载（与 ZoomReaderScreen 完全一致：120ms 防抖、追踪并取消滑出窗口请求、Priority.LOW、退出 trimMemory）

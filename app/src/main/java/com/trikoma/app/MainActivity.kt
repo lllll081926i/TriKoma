@@ -286,6 +286,10 @@ class MainActivity : GeneralActivity() {
             ) {
                 ScrapeTags.startWork(this)
             }
+        } else {
+            // 进程被杀后若系统带着 savedInstanceState 重建 Activity：
+            // 仅在 ViewModel 尚未初始化时加载默认推荐首页（横竖屏/深浅色切换因 ViewModel 存活会自动跳过）
+            browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = false)
         }
 
         setContent {
@@ -643,7 +647,8 @@ private fun NClientAdaptiveApp(
                         bottomOverlayPadding = if (navState.currentStack.size <= 1) islandReserveDp else 0.dp
                     )
                 } else {
-                    val routeViewModel: BrowseViewModel = if (key.transferKey == null) {
+                    val isChildBrowse = key.transferKey != null
+                    val routeViewModel: BrowseViewModel = if (!isChildBrowse) {
                         browseViewModel
                     } else {
                         viewModel(key = key.transferKey)
@@ -651,17 +656,29 @@ private fun NClientAdaptiveApp(
                     LaunchedEffect(key.transferKey) {
                         val inspKey = key.transferKey
                         if (inspKey != null) {
-                            routeViewModel.initializeFromIntentIfNeeded(
+                            if (!NavTransferCache.hasKey(inspKey)) {
+                                // 内存载荷已随进程结束失效：自动退回首页根页，避免子搜索路由退化成“假主页面”
+                                navigator.goBack()
+                            } else {
+                                routeViewModel.initializeFromIntentIfNeeded(
+                                    intent = null,
+                                    transferKey = inspKey,
+                                    forceReinit = false
+                                )
+                            }
+                        } else {
+                            // 兜底保证首页根路由始终处于默认推荐态
+                            browseViewModel.initializeFromIntentIfNeeded(
                                 intent = null,
-                                transferKey = inspKey,
+                                transferKey = null,
                                 forceReinit = false
                             )
                         }
                     }
                     BrowseScreen(
                         viewModel = routeViewModel,
-                        showBackButton = key.transferKey != null || navState.currentStack.size > 1,
-                        showDrawerButton = !useNavigationRail && key.transferKey == null && navState.currentStack.size <= 1,
+                        showBackButton = isChildBrowse,
+                        showDrawerButton = !useNavigationRail && !isChildBrowse,
                         onOpenDrawer = toggleDrawer,
                         onBack = { navigator.goBack() },
                         onOpenSearch = { q -> navigator.navigate(NClientRoute.SearchRoute(initialQuery = q)) },
@@ -690,8 +707,8 @@ private fun NClientAdaptiveApp(
                         onOpenLocalFolder = openLocalFolder,
                         onOpenOnlineFavorites = openOnlineFavorites,
                         onScrollDirectionChanged = onScrollDirectionChanged,
-                        scrollToTopTrigger = if (key.transferKey == null) browseScrollToTopTick else 0,
-                        bottomOverlayPadding = if (key.transferKey == null && navState.currentStack.size <= 1) islandReserveDp else 0.dp
+                        scrollToTopTrigger = if (!isChildBrowse) browseScrollToTopTick else 0,
+                        bottomOverlayPadding = if (!isChildBrowse && isCoreIslandRoute) islandReserveDp else 0.dp
                     )
                 }
             }

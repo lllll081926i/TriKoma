@@ -228,8 +228,12 @@ fun BrowseScreen(
 
     var showFilterSheet by remember { mutableStateOf(false) }
 
-    // Direct inline editable search state inside TopAppBar (no extra popup search box!)
-    var searchText by rememberSaveable { mutableStateOf(state.quickSearchQuery) }
+    // Direct inline editable search state inside TopAppBar (root home does NOT save stale search text across process death)
+    var searchText by if (showBackButton) {
+        rememberSaveable { mutableStateOf(state.quickSearchQuery) }
+    } else {
+        remember { mutableStateOf("") }
+    }
     var searchFocused by remember { mutableStateOf(false) }
     val fuzzySuggestions = remember { mutableStateListOf<QuickSuggestion>() }
 

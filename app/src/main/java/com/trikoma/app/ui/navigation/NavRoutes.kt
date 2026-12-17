@@ -6,6 +6,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSerializable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -219,16 +220,32 @@ object NavTransferCache {
     }
 
     fun getUnifiedDetail(key: String?): UnifiedGalleryDetail? = key?.let { unifiedDetails.get(it) }
+
+    fun hasKey(key: String?): Boolean {
+        if (key.isNullOrBlank()) return false
+        return galleries.get(key) != null ||
+            folders.get(key) != null ||
+            inspectors.get(key) != null ||
+            tags.get(key) != null ||
+            searchPayloads.get(key) != null ||
+            unifiedSummaries.get(key) != null ||
+            unifiedDetails.get(key) != null
+    }
 }
 
+private val CURRENT_PROCESS_SESSION_ID: String = java.util.UUID.randomUUID().toString()
+
 /**
- * Creates a multi-back-stack Navigation 3 state holder that survives configuration changes and process death.
+ * Creates a multi-back-stack Navigation 3 state holder that survives configuration changes
+ * (rotation / theme / split screen) while resetting cleanly to root after process death so
+ * transient search routes with expired in-memory transfer keys can never hijack the home screen.
  */
 @Composable
 fun rememberNavigationState(
     startRoute: NavKey,
     topLevelRoutes: Set<NavKey>
 ): NavigationState {
+    var savedProcessSessionId by rememberSaveable { mutableStateOf(CURRENT_PROCESS_SESSION_ID) }
     val topLevelRoute = rememberSerializable(
         startRoute, topLevelRoutes,
         serializer = MutableStateSerializer(NavKeySerializer())
@@ -237,6 +254,22 @@ fun rememberNavigationState(
     }
 
     val backStacks = topLevelRoutes.associateWith { key -> rememberNavBackStack(key) }
+
+    // 进程被系统回收/用户清理后台后若系统恢复了 SavedInstanceState：
+    // 自动把导航栈重置回干净的首页根路由，杜绝旧搜索子页残留变成主页面
+    if (savedProcessSessionId != CURRENT_PROCESS_SESSION_ID) {
+        topLevelRoute.value = startRoute
+        backStacks.forEach { (rootKey, stack) ->
+            while (stack.size > 1) {
+                stack.removeLastOrNull()
+            }
+            if (stack.isEmpty() || stack.firstOrNull() != rootKey) {
+                stack.clear()
+                stack.add(rootKey)
+            }
+        }
+        savedProcessSessionId = CURRENT_PROCESS_SESSION_ID
+    }
 
     return remember(startRoute, topLevelRoutes) {
         NavigationState(

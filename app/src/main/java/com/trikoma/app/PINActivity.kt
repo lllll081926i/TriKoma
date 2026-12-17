@@ -160,7 +160,10 @@ class PINActivity : GeneralActivity() {
         if (reauthOnly) {
             finish()
         } else {
-            startActivity(Intent(this, MainActivity::class.java))
+            val mainIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(mainIntent)
             finish()
         }
     }

@@ -1242,9 +1242,38 @@ fun UnifiedDetailScreen(
                         }
                     }
 
-                    // 4. E-Hentai 缩略图预览墙（卡片化 + 点击展开全量懒加载网格）
+                    // 4. E-Hentai 缩略图预览墙（滑近末尾自动续拉后续分页，不再局限于首屏 20 页，并支持一键展开全部预览）
                     if (sourceId == SourceId.EHENTAI && d.thumbnails.isNotEmpty()) {
                         item(key = "eh_thumbs") {
+                            val inlineThumbs = remember(d.key.compositeId) {
+                                mutableStateListOf<UnifiedThumbItem>().apply { addAll(d.thumbnails) }
+                            }
+                            var inlineThumbPage by remember(d.key.compositeId) { mutableIntStateOf(0) }
+                            var inlineLoadingMore by remember(d.key.compositeId) { mutableStateOf(false) }
+                            val inlineRowState = rememberLazyListState()
+                            val firstPageSize = d.thumbnails.size.coerceAtLeast(20)
+                            val totalThumbPages = ((d.pageCount - 1) / firstPageSize) + 1
+                            val shouldLoadMoreInline by remember(d.pageCount) {
+                                derivedStateOf {
+                                    val total = inlineRowState.layoutInfo.totalItemsCount
+                                    val lastVisible = inlineRowState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                    total > 0 && lastVisible >= total - 5
+                                }
+                            }
+                            LaunchedEffect(shouldLoadMoreInline, inlineThumbPage, inlineThumbs.size) {
+                                if (shouldLoadMoreInline && !inlineLoadingMore && inlineThumbPage + 1 < totalThumbPages && inlineThumbs.size < d.pageCount) {
+                                    inlineLoadingMore = true
+                                    val nextP = inlineThumbPage + 1
+                                    val more = EhApiClient.fetchThumbnailPage(context, d.key.galleryId, d.key.token, nextP, d.ehIsEx)
+                                        .getOrNull().orEmpty()
+                                    if (more.isNotEmpty()) {
+                                        val seen = inlineThumbs.mapTo(HashSet()) { it.pageIndex }
+                                        more.forEach { if (seen.add(it.pageIndex)) inlineThumbs.add(it) }
+                                        inlineThumbPage = nextP
+                                    }
+                                    inlineLoadingMore = false
+                                }
+                            }
                             ElevatedCard(
                                 shape = MaterialTheme.shapes.large,
                                 colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -1272,8 +1301,11 @@ fun UnifiedDetailScreen(
                                             }
                                         }
                                     }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        items(d.thumbnails, key = { it.pageIndex }) { thumb ->
+                                    LazyRow(
+                                        state = inlineRowState,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(inlineThumbs, key = { it.pageIndex }) { thumb ->
                                             val model: Any = if (thumb.isSprite) {
                                                 EhSpriteThumbModel(
                                                     url = thumb.thumbUrl,

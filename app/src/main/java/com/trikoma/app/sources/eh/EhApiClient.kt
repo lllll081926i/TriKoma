@@ -48,6 +48,11 @@ object EhApiClient {
     private val showKeyLocks = ConcurrentHashMap<String, Mutex>()
     private val mpvCache = android.util.LruCache<String, Pair<String, List<String>>>(24)
     private val favMutationLocks = ConcurrentHashMap<String, Mutex>()
+    private val thumbPageCache = android.util.LruCache<String, List<UnifiedThumbItem>>(96)
+    private val pageLinkCache = android.util.LruCache<String, Pair<String, String>>(1024)
+    private val galleryThumbPerPage = ConcurrentHashMap<String, Int>()
+    private val thumbPageLocks = ConcurrentHashMap<String, Mutex>()
+    private val IMG_KEY_REGEX = Regex("""/s/([0-9a-f]+)/""")
 
     // 内存缓存已解析的图片地址（有界 256 项，含 nl 参数供重试切换 H@H 节点），彻底杜绝长会话无限增长
     private val resolvedPageCache = android.util.LruCache<String, EhResolvedImage>(256)
@@ -57,8 +62,40 @@ object EhApiClient {
         resolvedPageCache.evictAll()
         mpvCache.evictAll()
         showKeyCache.evictAll()
+        thumbPageCache.evictAll()
+        pageLinkCache.evictAll()
+        galleryThumbPerPage.clear()
         if (showKeyLocks.size > 64) showKeyLocks.clear()
         if (favMutationLocks.size > 64) favMutationLocks.clear()
+        if (thumbPageLocks.size > 128) thumbPageLocks.clear()
+    }
+
+    fun getCachedPageLink(gid: String, isEx: Boolean, pageOneBased: Int): Pair<String, String>? =
+        pageLinkCache.get("$gid:$isEx:$pageOneBased")
+
+    fun getEstimatedThumbsPerPage(gid: String, isEx: Boolean): Int =
+        galleryThumbPerPage["$gid:$isEx"] ?: 20
+
+    fun cacheThumbnailsFromDetail(detail: UnifiedGalleryDetail) {
+        val gid = detail.key.galleryId
+        val isEx = detail.ehIsEx
+        val thumbs = detail.thumbnails
+        if (thumbs.isEmpty()) return
+        thumbPageCache.put("$gid:$isEx:0", thumbs)
+        if (detail.pageCount > thumbs.size) {
+            galleryThumbPerPage["$gid:$isEx"] = thumbs.size.coerceAtLeast(1)
+        } else {
+            galleryThumbPerPage.putIfAbsent("$gid:$isEx", thumbs.size.coerceAtLeast(20))
+        }
+        cacheThumbLinks(gid, isEx, thumbs)
+    }
+
+    private fun cacheThumbLinks(gid: String, isEx: Boolean, thumbs: List<UnifiedThumbItem>) {
+        for (t in thumbs) {
+            if (t.pageHref.isBlank()) continue
+            val imgKey = IMG_KEY_REGEX.find(t.pageHref)?.groupValues?.get(1).orEmpty()
+            pageLinkCache.put("$gid:$isEx:${t.pageIndex + 1}", t.pageHref to imgKey)
+        }
     }
 
     private fun baseUrl(context: Context, forceEx: Boolean? = null): String = when (forceEx) {
@@ -293,7 +330,9 @@ object EhApiClient {
         val isEx = forceEx ?: EhCookieStore.isExMode(context)
         val url = "${baseUrl(context, isEx)}/g/$gid/$token/"
         val html = getHtml(context, url)
-        EhParsers.parseGalleryDetail(html, gid, token, isEx)
+        EhParsers.parseGalleryDetail(html, gid, token, isEx).also { detail ->
+            cacheThumbnailsFromDetail(detail)
+        }
     }
 
     suspend fun fetchGalleryComments(
@@ -315,9 +354,76 @@ object EhApiClient {
         thumbPageZeroBased: Int,
         isEx: Boolean
     ): Result<List<UnifiedThumbItem>> = runCatching {
-        val url = "${baseUrl(context, isEx)}/g/$gid/$token/?p=${thumbPageZeroBased.coerceAtLeast(0)}"
-        val html = getHtml(context, url)
-        EhParsers.parseThumbnails(html)
+        val p = thumbPageZeroBased.coerceAtLeast(0)
+        val cacheKey = "$gid:$isEx:$p"
+        thumbPageCache.get(cacheKey)?.let { cached ->
+            if (cached.isNotEmpty()) return@runCatching cached
+        }
+        if (thumbPageLocks.size > 256) thumbPageLocks.clear()
+        val mutex = thumbPageLocks.computeIfAbsent(cacheKey) { Mutex() }
+        mutex.withLock {
+            thumbPageCache.get(cacheKey)?.let { cached ->
+                if (cached.isNotEmpty()) return@withLock cached
+            }
+            val url = "${baseUrl(context, isEx)}/g/$gid/$token/?p=$p"
+            val html = getHtml(context, url)
+            val parsed = EhParsers.parseThumbnails(html)
+            if (parsed.isNotEmpty()) {
+                thumbPageCache.put(cacheKey, parsed)
+                cacheThumbLinks(gid, isEx, parsed)
+                if (p == 0 && parsed.size >= 10) {
+                    galleryThumbPerPage["$gid:$isEx"] = parsed.size
+                }
+            }
+            parsed
+        }
+    }
+
+    /**
+     * 按页码精确按需获取页面链接 (pageHref, imgKey)，支持 20/40 缩略图分页自适应与同页并发合并。
+     */
+    suspend fun ensurePageLink(
+        context: Context,
+        gid: String,
+        token: String,
+        pageOneBased: Int,
+        isEx: Boolean
+    ): Pair<String, String>? {
+        val linkKey = "$gid:$isEx:$pageOneBased"
+        pageLinkCache.get(linkKey)?.let { return it }
+
+        val perPageKey = "$gid:$isEx"
+        var perPage = galleryThumbPerPage[perPageKey] ?: 20
+        val tried = HashSet<Int>()
+
+        suspend fun probe(thumbPage: Int): Pair<String, String>? {
+            val safeP = thumbPage.coerceAtLeast(0)
+            if (!tried.add(safeP)) return pageLinkCache.get(linkKey)
+            val items = fetchThumbnailPage(context, gid, token, safeP, isEx).getOrNull().orEmpty()
+            pageLinkCache.get(linkKey)?.let { return it }
+            // 根据实际返回页码区间自动校正每页缩略图数量（兼容账号设置 20 / 40 / 其他分档）
+            if (items.size >= 10 && safeP > 0) {
+                val firstIdx = items.first().pageIndex
+                if (firstIdx > 0 && firstIdx % safeP == 0) {
+                    perPage = firstIdx / safeP
+                    galleryThumbPerPage[perPageKey] = perPage
+                }
+            }
+            return null
+        }
+
+        // 1. 直接按当前已知每页条数定位目标缩略图页
+        probe((pageOneBased - 1) / perPage)?.let { return it }
+
+        // 2. 若未能命中（账号改过每页 20/40 或首次未读到 p=0），校正后再探测目标页
+        val correctedPage = (pageOneBased - 1) / perPage.coerceAtLeast(1)
+        probe(correctedPage)?.let { return it }
+
+        // 3. 兜底尝试 40 / 20 两种官方标准分档
+        val altPerPage = if (perPage == 40) 20 else 40
+        probe((pageOneBased - 1) / altPerPage)?.let { return it }
+
+        return pageLinkCache.get(linkKey)
     }
 
     /**
@@ -375,14 +481,29 @@ object EhApiClient {
             }
         }
 
+        // 若阅读器直接预占位总页数（跳页/续看/超 20 页），此处按需单飞拉取对应缩略图分页补全 pageHref & imgKey
+        var effectiveHref = pageHref
+        var effectiveImgKey = imgKey
+        if (effectiveHref.isBlank() && effectiveImgKey.isBlank()) {
+            val cachedLink = getCachedPageLink(gid, isEx, pageOneBased)
+                ?: ensurePageLink(context, gid, token, pageOneBased, isEx)
+            if (cachedLink != null) {
+                effectiveHref = cachedLink.first
+                effectiveImgKey = cachedLink.second
+            }
+        }
+        if (effectiveHref.isBlank() && effectiveImgKey.isBlank()) {
+            throw IOException("无法获取第 $pageOneBased 页链接")
+        }
+
         // MPV path
-        if (pageHref.contains("/mpv/")) {
+        if (effectiveHref.contains("/mpv/")) {
             val mpv = mpvCache.get(gid) ?: run {
                 val mpvHtml = getHtml(context, "${baseUrl(context, isEx)}/mpv/$gid/$token/")
                 EhParsers.parseMpvData(mpvHtml)?.also { mpvCache.put(gid, it) }
             }
             if (mpv != null) {
-                val pageKey = mpv.second.getOrNull(pageOneBased - 1) ?: imgKey
+                val pageKey = mpv.second.getOrNull(pageOneBased - 1) ?: effectiveImgKey
                 val payload = buildJsonObject {
                     put("method", "imagedispatch")
                     put("gid", gid.toLongOrNull() ?: 0L)
@@ -397,8 +518,8 @@ object EhApiClient {
             }
         }
 
-        val resolvedImgKey = imgKey.ifBlank {
-            Regex("""/s/([0-9a-f]+)/""").find(pageHref)?.groupValues?.get(1).orEmpty()
+        val resolvedImgKey = effectiveImgKey.ifBlank {
+            IMG_KEY_REGEX.find(effectiveHref)?.groupValues?.get(1).orEmpty()
         }
 
         // Fast JSON showpage path when showKey is available and not forcing nl reload
@@ -426,7 +547,7 @@ object EhApiClient {
         if (showKeyLocks.size > 128) showKeyLocks.clear()
         val mutex = showKeyLocks.computeIfAbsent(gid) { Mutex() }
         val htmlUrl = buildString {
-            val base = pageHref.ifBlank { "${baseUrl(context, isEx)}/s/$resolvedImgKey/$gid-$pageOneBased" }
+            val base = effectiveHref.ifBlank { "${baseUrl(context, isEx)}/s/$resolvedImgKey/$gid-$pageOneBased" }
             append(if (base.startsWith("http")) base else "${baseUrl(context, isEx)}$base")
             if (reloadNl.isNotBlank()) {
                 append(if (contains("?")) "&nl=" else "?nl=")
