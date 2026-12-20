@@ -21,6 +21,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -216,6 +217,7 @@ class MainActivity : GeneralActivity() {
 
     private val browseViewModel: BrowseViewModel by viewModels()
     private val unifiedBrowseViewModel: UnifiedBrowseViewModel by viewModels()
+    private val unifiedFavoritesViewModel: com.trikoma.app.ui.multisource.UnifiedFavoritesViewModel by viewModels()
     private var isInReader: Boolean = false
     private var upPressed: Boolean = false
     private var downPressed: Boolean = false
@@ -227,6 +229,18 @@ class MainActivity : GeneralActivity() {
 
     private fun resolveSpecialRouteFromIntent(incoming: Intent?): NClientRoute? {
         if (incoming == null) return null
+        val shortcutAction = incoming.getStringExtra(com.trikoma.app.utility.AppShortcutsHelper.EXTRA_SHORTCUT_ACTION)
+        if (!shortcutAction.isNullOrBlank()) {
+            return when (shortcutAction) {
+                com.trikoma.app.utility.AppShortcutsHelper.ACTION_OPEN_FAVORITES -> NClientRoute.FavoritesRoute
+                com.trikoma.app.utility.AppShortcutsHelper.ACTION_SWITCH_SOURCE -> {
+                    val srcKey = incoming.getStringExtra(com.trikoma.app.utility.AppShortcutsHelper.EXTRA_SHORTCUT_SOURCE)
+                    SourceManager.selectSource(this, SourceId.fromKey(srcKey))
+                    NClientRoute.BrowseRoute(null)
+                }
+                else -> null
+            }
+        }
         val pkg = packageName
         val localFolderPath = incoming.getStringExtra("$pkg.LOCAL_FOLDER_PATH")
         val explicitId = incoming.getIntExtra("$pkg.GALLERY_ID", -1)
@@ -239,8 +253,40 @@ class MainActivity : GeneralActivity() {
             )
         }
         val uri = incoming.data ?: return null
+        val host = uri.host?.lowercase().orEmpty()
         val path = uri.path?.lowercase().orEmpty()
         val segments = uri.pathSegments
+
+        // 1. E-Hentai / ExHentai App Links (/g/{gid}/{token}/)
+        if (host.endsWith("e-hentai.org") || host.endsWith("exhentai.org")) {
+            if (segments.size >= 3 && segments[0].equals("g", ignoreCase = true)) {
+                val gid = segments[1]
+                val token = segments[2]
+                if (gid.all(Char::isDigit) && token.isNotBlank()) {
+                    return NClientRoute.UnifiedDetailRoute(
+                        sourceId = SourceId.EHENTAI.dbKey,
+                        galleryId = gid,
+                        token = token
+                    )
+                }
+            }
+            return null
+        }
+
+        // 2. JMComic App Links (/album/{id} or /photo/{id})
+        if (host.contains("18comic") || host.contains("jmcomic") || host.contains("jm-") || host.contains("cdn")) {
+            if (segments.size >= 2 && (segments[0].equals("album", ignoreCase = true) || segments[0].equals("photo", ignoreCase = true))) {
+                val aid = segments[1].filter(Char::isDigit)
+                if (aid.isNotBlank()) {
+                    return NClientRoute.UnifiedDetailRoute(
+                        sourceId = SourceId.JMCOMIC.dbKey,
+                        galleryId = aid
+                    )
+                }
+            }
+        }
+
+        // 3. nHentai App Links
         return when {
             segments.size >= 2 && segments[0].equals("g", ignoreCase = true) -> {
                 val gid = segments[1].toIntOrNull() ?: return null
@@ -265,19 +311,41 @@ class MainActivity : GeneralActivity() {
         }
     }
 
+    private fun hasExplicitNhBrowseIntent(incoming: Intent?): Boolean {
+        if (incoming == null) return false
+        val pkg = packageName
+        if (incoming.getBooleanExtra("$pkg.ISBYTAG", false) ||
+            incoming.getBooleanExtra("$pkg.SEARCHMODE", false) ||
+            incoming.getBooleanExtra("$pkg.FAVORITE", false) ||
+            incoming.getBooleanExtra("$pkg.BYBOOKMARK", false)
+        ) {
+            return true
+        }
+        val host = incoming.data?.host?.lowercase().orEmpty()
+        return host.endsWith("nhentai.net")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SourceManager.init(this)
         EhCookieStore.ensureInit(this)
         JmNetwork.ensureInit(this)
         CacheLimitManager.initPredictiveBack(this)
+        com.trikoma.app.utility.AppShortcutsHelper.syncDynamicShortcuts(this)
         volumeSide = getSharedPreferences("Settings", Context.MODE_PRIVATE).getBoolean("volumeSide", true)
         if (savedInstanceState == null) {
             val specialRoute = resolveSpecialRouteFromIntent(intent)
+            val isNhActive = SourceManager.activeSource.value == SourceId.NHENTAI
             if (specialRoute != null) {
-                browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = true)
+                if (isNhActive) {
+                    browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = true)
+                }
                 _pendingRouteFlow.tryEmit(specialRoute)
-            } else {
+            } else if (hasExplicitNhBrowseIntent(intent)) {
+                SourceManager.selectSource(this, SourceId.NHENTAI)
+                browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
+            } else if (isNhActive) {
+                // 冷启动阶段 1：仅优先加载当前记忆站点，非 nHentai 时绝不无条件强刷 nHentai
                 browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
             }
             checkForUpdatesIfNeeded()
@@ -286,9 +354,8 @@ class MainActivity : GeneralActivity() {
             ) {
                 ScrapeTags.startWork(this)
             }
-        } else {
-            // 进程被杀后若系统带着 savedInstanceState 重建 Activity：
-            // 仅在 ViewModel 尚未初始化时加载默认推荐首页（横竖屏/深浅色切换因 ViewModel 存活会自动跳过）
+        } else if (SourceManager.activeSource.value == SourceId.NHENTAI) {
+            // 进程被杀重建后仅在当前激活站点为 nHentai 且尚未初始化时恢复默认首页
             browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = false)
         }
 
@@ -297,6 +364,7 @@ class MainActivity : GeneralActivity() {
                 NClientAdaptiveApp(
                     browseViewModel = browseViewModel,
                     unifiedBrowseViewModel = unifiedBrowseViewModel,
+                    unifiedFavoritesViewModel = unifiedFavoritesViewModel,
                     startRoute = NClientRoute.BrowseRoute(null),
                     readerPageDeltaFlow = _readerPageDeltaFlow.asSharedFlow(),
                     openSearchShortcutFlow = _openSearchShortcutFlow.asSharedFlow(),
@@ -313,7 +381,8 @@ class MainActivity : GeneralActivity() {
         val specialRoute = resolveSpecialRouteFromIntent(intent)
         if (specialRoute != null) {
             _pendingRouteFlow.tryEmit(specialRoute)
-        } else {
+        } else if (hasExplicitNhBrowseIntent(intent)) {
+            SourceManager.selectSource(this, SourceId.NHENTAI)
             browseViewModel.initializeFromIntentIfNeeded(intent = intent, transferKey = null, forceReinit = true)
             _pendingRouteFlow.tryEmit(NClientRoute.BrowseRoute(null))
         }
@@ -395,6 +464,7 @@ class MainActivity : GeneralActivity() {
 private fun NClientAdaptiveApp(
     browseViewModel: BrowseViewModel,
     unifiedBrowseViewModel: UnifiedBrowseViewModel,
+    unifiedFavoritesViewModel: com.trikoma.app.ui.multisource.UnifiedFavoritesViewModel,
     startRoute: NClientRoute,
     readerPageDeltaFlow: SharedFlow<Pair<Int, Long>>,
     openSearchShortcutFlow: SharedFlow<Unit>,
@@ -439,11 +509,47 @@ private fun NClientAdaptiveApp(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val predictiveBackEnabled by CacheLimitManager.predictiveBackEnabled.collectAsStateWithLifecycle()
+    val doubleBackExitEnabled by CacheLimitManager.doubleBackExitEnabled.collectAsStateWithLifecycle()
     var dismissOverlaysTick by remember { mutableIntStateOf(0) }
     var lastBackExitMs by remember { mutableStateOf(0L) }
     var browseScrollToTopTick by remember { mutableIntStateOf(0) }
     var showJmSignInDialog by remember { mutableStateOf(false) }
     var showEhImageSearchDialog by remember { mutableStateOf(false) }
+
+    // 两段式冷启动异步预热：
+    // 阶段 1 优先完成当前记忆站点首屏（或 900ms 兜底），阶段 2 后台低优先级静默预热其余两站默认首屏与已登录收藏夹首页
+    LaunchedEffect(Unit) {
+        val initialSource = SourceManager.activeSource.value
+        val waitPrimaryJob = launch {
+            if (initialSource == SourceId.NHENTAI) {
+                browseViewModel.uiState.collect { st ->
+                    if (!st.isLoading && (st.galleries.isNotEmpty() || st.errorMessage != null)) {
+                        throw kotlinx.coroutines.CancellationException("primary_ready")
+                    }
+                }
+            } else {
+                unifiedBrowseViewModel.primaryFirstLoadReady.collect { ready ->
+                    if (ready) throw kotlinx.coroutines.CancellationException("primary_ready")
+                }
+            }
+        }
+        kotlinx.coroutines.withTimeoutOrNull(900L) {
+            runCatching { waitPrimaryJob.join() }
+        }
+        waitPrimaryJob.cancel()
+
+        // 后台异步预热另外两个站点的首页 + 三站中已登录站点的收藏夹第 1 页（全部静默执行，失败不打扰用户）
+        SourceId.entries.forEach { src ->
+            if (src != initialSource) {
+                if (src == SourceId.NHENTAI) {
+                    browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = false)
+                } else {
+                    unifiedBrowseViewModel.prewarmSourceIfNeeded(context, src)
+                }
+            }
+            unifiedFavoritesViewModel.prewarmFavoritesIfLoggedIn(context, src)
+        }
+    }
 
     // 抽屉即将展开或展开中时，自动通知所有页面互斥关闭搜索弹窗、筛选抽屉与软键盘
     LaunchedEffect(drawerState.targetValue) {
@@ -459,8 +565,14 @@ private fun NClientAdaptiveApp(
         scope.launch { drawerState.close() }
     }
 
-    // 处于发现页最顶层根部时防误触退出：连续两次返回键确认退出（避免随便点几次返回就误退出应用）
-    BackHandler(enabled = !isDesktopOrLargeTablet && !drawerState.isOpen && drawerState.targetValue == DrawerValue.Closed && navState.isAtTrueRoot) {
+    // 根部“再按一次退出”改为可选开关（默认关闭以释放 Android 14+ 系统原生 Back-to-Home 预测性返回缩放动画）
+    BackHandler(
+        enabled = doubleBackExitEnabled &&
+            !isDesktopOrLargeTablet &&
+            !drawerState.isOpen &&
+            drawerState.targetValue == DrawerValue.Closed &&
+            navState.isAtTrueRoot
+    ) {
         val now = SystemClock.uptimeMillis()
         if (now - lastBackExitMs < 2000L) {
             (context as? Activity)?.finish()
@@ -605,7 +717,7 @@ private fun NClientAdaptiveApp(
                 key = key,
                 metadata = ListDetailSceneStrategy.listPane()
             ) {
-                if (key.transferKey == null && activeSource != SourceId.NHENTAI) {
+                if (key.transferKey == null && key.query == null && activeSource != SourceId.NHENTAI) {
                     UnifiedBrowseScreen(
                         sourceId = activeSource,
                         browseViewModel = unifiedBrowseViewModel,
@@ -647,24 +759,31 @@ private fun NClientAdaptiveApp(
                         bottomOverlayPadding = if (navState.currentStack.size <= 1) islandReserveDp else 0.dp
                     )
                 } else {
-                    val isChildBrowse = key.transferKey != null
+                    val isChildBrowse = key.transferKey != null || !key.query.isNullOrBlank()
+                    val vmKey = key.transferKey ?: "q_${key.query}"
                     val routeViewModel: BrowseViewModel = if (!isChildBrowse) {
                         browseViewModel
                     } else {
-                        viewModel(key = key.transferKey)
+                        viewModel(key = vmKey)
                     }
-                    LaunchedEffect(key.transferKey) {
+                    LaunchedEffect(key.transferKey, key.query) {
                         val inspKey = key.transferKey
-                        if (inspKey != null) {
-                            if (!NavTransferCache.hasKey(inspKey)) {
-                                // 内存载荷已随进程结束失效：自动退回首页根页，避免子搜索路由退化成“假主页面”
-                                navigator.goBack()
-                            } else {
+                        val directQ = key.query
+                        if (isChildBrowse) {
+                            // 若 ViewModel 已初始化完成，即使 NavTransferCache 被低内存裁剪也不再把用户误踢出搜索页！
+                            if (routeViewModel.isInitialized) {
+                                return@LaunchedEffect
+                            }
+                            if (NavTransferCache.hasKey(inspKey) || !directQ.isNullOrBlank()) {
                                 routeViewModel.initializeFromIntentIfNeeded(
                                     intent = null,
                                     transferKey = inspKey,
-                                    forceReinit = false
+                                    forceReinit = false,
+                                    directQuery = directQ
                                 )
+                            } else {
+                                // 内存载荷已随进程结束失效且无 query 兜底：安全退回首页根页
+                                navigator.goBack()
                             }
                         } else {
                             // 兜底保证首页根路由始终处于默认推荐态
@@ -687,15 +806,16 @@ private fun NClientAdaptiveApp(
                             if (directId != null && directId > 0) {
                                 navigator.navigate(NClientRoute.GalleryDetailRoute(galleryId = directId))
                             } else {
+                                val trimmedQ = rawQuery.trim()
                                 val pKey = NavTransferCache.putSearch(
                                     SearchNavPayload(
-                                        query = rawQuery.trim(),
+                                        query = trimmedQ,
                                         advanced = false,
                                         tags = arrayListOf(),
                                         ranges = null
                                     )
                                 )
-                                navigator.navigate(NClientRoute.BrowseRoute(pKey))
+                                navigator.navigate(NClientRoute.BrowseRoute(transferKey = pKey, query = trimmedQ))
                             }
                         },
                         onOpenTagSuggestion = { tag ->
@@ -720,6 +840,7 @@ private fun NClientAdaptiveApp(
                 if (activeSource != SourceId.NHENTAI) {
                     UnifiedFavoritesScreen(
                         sourceId = activeSource,
+                        favoritesViewModel = unifiedFavoritesViewModel,
                         showDrawerButton = !useNavigationRail,
                         onOpenDrawer = toggleDrawer,
                         onOpenAccountHub = {
@@ -742,6 +863,7 @@ private fun NClientAdaptiveApp(
                 } else {
                     FavoritesScreen(
                         showBackButton = false,
+                        favoritesViewModel = unifiedFavoritesViewModel,
                         showDrawerButton = !useNavigationRail,
                         onOpenDrawer = toggleDrawer,
                         onBack = { navigator.goBack() },
@@ -1011,7 +1133,12 @@ private fun NClientAdaptiveApp(
                             val pKey = NavTransferCache.putSearch(
                                 SearchNavPayload(q, adv, tags, ranges)
                             )
-                            navigator.replaceTop(NClientRoute.BrowseRoute(pKey))
+                            navigator.replaceTop(
+                                NClientRoute.BrowseRoute(
+                                    transferKey = pKey,
+                                    query = q.trim().takeIf { it.isNotBlank() && !adv && tags.isEmpty() }
+                                )
+                            )
                         }
                     }
                 )
@@ -1169,6 +1296,9 @@ private fun NClientAdaptiveApp(
                     },
                     onOpenAccountHub = {
                         navigator.navigate(NClientRoute.UnifiedAccountHubRoute(focusSource = sid.dbKey))
+                    },
+                    onFavoriteMutated = { mutatedSource ->
+                        unifiedFavoritesViewModel.invalidateSource(mutatedSource)
                     }
                 )
             }
@@ -1367,53 +1497,76 @@ private fun NClientAdaptiveApp(
                                     val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
                                     if (fromTabIdx >= 0 && toTabIdx >= 0) {
                                         val goingRight = toTabIdx >= fromTabIdx
-                                        (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { if (goingRight) it else -it } +
-                                            fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { if (goingRight) -it / 3 else it / 3 } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) it else -it } +
+                                            fadeIn(NClientMotion.fastEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) -it / 3 else it / 3 } +
+                                                fadeOut(NClientMotion.fastEffects()))
                                     } else {
-                                        (slideInHorizontally(tween(270, easing = NClientMotion.EmphasizedDecelerate)) { it } +
-                                            fadeIn(tween(180, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(250, easing = NClientMotion.EmphasizedAccelerate)) { -it / 4 } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { it } +
+                                            fadeIn(NClientMotion.fastEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { -it / 4 } +
+                                                fadeOut(NClientMotion.fastEffects()))
                                     }
                                 },
                                 popTransitionSpec = {
                                     val fromTabIdx = ISLAND_ROUTES.indexOf(initialState.key)
                                     val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
+                                    val isSharedCoverDetail = !isDualPane && (
+                                        initialState.key is NClientRoute.GalleryDetailRoute ||
+                                            initialState.key is NClientRoute.UnifiedDetailRoute
+                                    )
                                     if (fromTabIdx >= 0 && toTabIdx >= 0) {
                                         val goingRight = toTabIdx >= fromTabIdx
-                                        (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { if (goingRight) it else -it } +
-                                            fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { if (goingRight) -it / 3 else it / 3 } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) it else -it } +
+                                            fadeIn(NClientMotion.fastEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) -it / 3 else it / 3 } +
+                                                fadeOut(NClientMotion.fastEffects()))
+                                    } else if (isSharedCoverDetail) {
+                                        // 详情页返回列表时优先让共享元素封面平滑飞回网格，避免整页横滑拉扯封面
+                                        fadeIn(NClientMotion.defaultEffects()) togetherWith fadeOut(NClientMotion.fastEffects())
                                     } else {
-                                        (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { -it / 4 } +
-                                            fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { it } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -it / 4 } +
+                                            fadeIn(NClientMotion.defaultEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { it } +
+                                                fadeOut(NClientMotion.fastEffects()))
                                     }
                                 },
                                 predictivePopTransitionSpec = { swipeEdge ->
+                                    val isRightEdge = swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
                                     val fromTabIdx = ISLAND_ROUTES.indexOf(initialState.key)
                                     val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
+                                    val isSharedCoverDetail = !isDualPane && (
+                                        initialState.key is NClientRoute.GalleryDetailRoute ||
+                                            initialState.key is NClientRoute.UnifiedDetailRoute
+                                    )
                                     if (fromTabIdx >= 0 && toTabIdx >= 0) {
-                                        val goingRight = toTabIdx >= fromTabIdx
-                                        (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { if (goingRight) it else -it } +
-                                            fadeIn(tween(220, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { if (goingRight) -it / 3 else it / 3 } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        // 频道间预测性回退同样严格遵循手指滑动边缘方向，杜绝右边缘左滑反向顶手
+                                        val exitDir = if (isRightEdge) -1 else 1
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 4 } +
+                                            fadeIn(NClientMotion.fastEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it / 2 } +
+                                                scaleOut(targetScale = 0.94f, animationSpec = NClientMotion.defaultSpatial()) +
+                                                fadeOut(NClientMotion.fastEffects()))
+                                    } else if (isSharedCoverDetail && predictiveBackEnabled) {
+                                        // 共享元素与 Predictive Back 协同避坑：不叠加整页 90% 缩小，仅轻微跟手淡出，让封面无抖动精准归位
+                                        fadeIn(NClientMotion.defaultEffects()) togetherWith
+                                            fadeOut(NClientMotion.fastEffects())
                                     } else if (predictiveBackEnabled) {
-                                        val isRightEdge = swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
-                                        (fadeIn(tween(240, easing = NClientMotion.EmphasizedDecelerate)) +
-                                            scaleIn(initialScale = 0.93f, animationSpec = tween(240, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = NClientMotion.EmphasizedAccelerate)) { if (isRightEdge) -it else it } +
-                                                fadeOut(tween(200, easing = NClientMotion.EmphasizedAccelerate)))
+                                        // MD3 预测性返回：当前页随手势向滑出边轻移并微缩至 0.90f 淡出，底页从 0.94f 视差浮出
+                                        val exitDir = if (isRightEdge) -1 else 1
+                                        (fadeIn(NClientMotion.defaultEffects()) +
+                                            slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 8 } +
+                                            scaleIn(initialScale = 0.94f, animationSpec = NClientMotion.defaultSpatial())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it / 3 } +
+                                                scaleOut(targetScale = 0.90f, animationSpec = NClientMotion.defaultSpatial()) +
+                                                fadeOut(NClientMotion.fastEffects()))
                                     } else {
-                                        (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { -it / 4 } +
-                                            fadeIn(tween(200, easing = NClientMotion.EmphasizedDecelerate))) togetherWith
-                                            (slideOutHorizontally(tween(260, easing = NClientMotion.EmphasizedAccelerate)) { it } +
-                                                fadeOut(tween(180, easing = NClientMotion.EmphasizedAccelerate)))
+                                        // 关闭预测性缩放时同样遵守 swipeEdge 方向，彻底杜绝反向顶手
+                                        val exitDir = if (isRightEdge) -1 else 1
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 4 } +
+                                            fadeIn(NClientMotion.defaultEffects())) togetherWith
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it } +
+                                                fadeOut(NClientMotion.fastEffects()))
                                     }
                                 }
                                 )

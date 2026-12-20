@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -98,6 +99,9 @@ import com.trikoma.app.settings.AppProxyConfig
 import com.trikoma.app.settings.AppProxyType
 import com.trikoma.app.settings.ProxyManager
 import com.trikoma.app.settings.SiteDiagnosticItem
+import com.trikoma.app.settings.SiteProxyMode
+import com.trikoma.app.settings.SiteProxyOverride
+import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.jm.JmNodeProbeResult
 import com.trikoma.app.ui.theme.MdSpacing
 import kotlinx.coroutines.Dispatchers
@@ -140,10 +144,11 @@ fun JmSignInDialog(
     var statusIsError by remember { mutableStateOf(false) }
 
     val signedDates = remember(localDates, info?.signedDates) {
-        if (info != null && info!!.signedDates.isNotEmpty()) localDates + info!!.signedDates else localDates
+        if (info != null) info!!.signedDates else localDates
     }
+    val bonusDates = remember(info?.bonusDates) { info?.bonusDates.orEmpty() }
     val signedToday = remember(signedDates, info?.signedToday, todayIso) {
-        (info?.signedToday == true) || (todayIso in signedDates)
+        if (info != null) info!!.signedToday else (todayIso in signedDates)
     }
     val currentStreak = remember(signedDates) { JmCheckInHistoryStore.computeStreak(signedDates) }
     val displayedMonthPrefix = remember(displayYear, displayMonth) {
@@ -375,6 +380,7 @@ fun JmSignInDialog(
                                             if (dayNum in 1..daysInMonth) {
                                                 val iso = JmCheckInHistoryStore.formatDate(displayYear, displayMonth, dayNum)
                                                 val isSigned = iso in signedDates
+                                                val isBonusDay = iso in bonusDates
                                                 val isTodayCell = isCurrentMonth && dayNum == todayDay
                                                 val isFuture = isCurrentMonth && dayNum > todayDay
 
@@ -386,42 +392,92 @@ fun JmSignInDialog(
                                                 val borderStroke = when {
                                                     isTodayCell && isSigned -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
                                                     isTodayCell -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                                    isBonusDay && !isSigned -> BorderStroke(1.dp, accentAmber.copy(alpha = 0.75f))
                                                     else -> null
                                                 }
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = bgColor,
-                                                    border = borderStroke,
-                                                    modifier = Modifier.size(32.dp)
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        if (isSigned) {
-                                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = bgColor,
+                                                        border = borderStroke,
+                                                        modifier = Modifier.size(32.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            if (isSigned) {
                                                                 Text(
                                                                     text = "$dayNum",
                                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                                     color = Color.White
                                                                 )
+                                                            } else {
+                                                                Text(
+                                                                    text = "$dayNum",
+                                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                                        fontWeight = if (isTodayCell || isBonusDay) FontWeight.Bold else FontWeight.Normal
+                                                                    ),
+                                                                    color = when {
+                                                                        isTodayCell -> MaterialTheme.colorScheme.primary
+                                                                        isBonusDay -> accentAmber
+                                                                        isFuture -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
+                                                                        else -> MaterialTheme.colorScheme.onSurface
+                                                                    }
+                                                                )
                                                             }
-                                                        } else {
-                                                            Text(
-                                                                text = "$dayNum",
-                                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                                    fontWeight = if (isTodayCell) FontWeight.Bold else FontWeight.Normal
-                                                                ),
-                                                                color = when {
-                                                                    isTodayCell -> MaterialTheme.colorScheme.primary
-                                                                    isFuture -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f)
-                                                                    else -> MaterialTheme.colorScheme.onSurface
-                                                                }
-                                                            )
                                                         }
+                                                    }
+                                                    if (isBonusDay) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (isSigned) Color(0xFFFFF59D) else accentAmber)
+                                                        )
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+
+                // 云端连续签到活动进度与奖励摘要
+                val dailyRewardInfo = info
+                if (dailyRewardInfo != null && (dailyRewardInfo.threeDaysCoin > 0 || dailyRewardInfo.sevenDaysCoin > 0 || dailyRewardInfo.currentProgress.isNotBlank())) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            if (dailyRewardInfo.eventName.isNotBlank() || dailyRewardInfo.currentProgress.isNotBlank()) {
+                                Text(
+                                    text = listOf(dailyRewardInfo.eventName, dailyRewardInfo.currentProgress)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = accentAmber
+                                )
+                            }
+                            if (dailyRewardInfo.threeDaysCoin > 0 || dailyRewardInfo.sevenDaysCoin > 0) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.jm_checkin_reward_summary,
+                                        dailyRewardInfo.threeDaysCoin,
+                                        dailyRewardInfo.threeDaysExp,
+                                        dailyRewardInfo.sevenDaysCoin,
+                                        dailyRewardInfo.sevenDaysExp
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -523,7 +579,7 @@ fun EhImageSearchDialog(
     var results by remember { mutableStateOf<List<UnifiedGallerySummary>>(emptyList()) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             searching = true
@@ -588,7 +644,7 @@ fun EhImageSearchDialog(
                 FilledTonalButton(
                     enabled = !searching,
                     shape = CircleShape,
-                    onClick = { picker.launch("image/*") }
+                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                 ) {
                     Icon(Icons.Rounded.ImageSearch, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -955,6 +1011,146 @@ fun AppProxyConfigDialog(
                             host = hostInput.trim(),
                             port = portInput.trim().toInt()
                         )
+                    )
+                    onSaved()
+                    onDismiss()
+                }
+            ) {
+                Text(stringResource(R.string.ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
+/**
+ * 按站点独立代理策略覆写弹窗（跟随全局代理 / 强制直连 / 独立 HTTP 或 SOCKS5 代理）。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SiteProxyOverrideDialog(
+    sourceId: SourceId,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    val overrides by ProxyManager.siteOverrides.collectAsStateWithLifecycle()
+    val current = overrides[sourceId] ?: SiteProxyOverride()
+
+    var selectedMode by remember(sourceId, current) { mutableStateOf(current.mode) }
+    var customType by remember(sourceId, current) {
+        mutableStateOf(
+            if (current.customConfig.type == AppProxyType.NONE) AppProxyType.HTTP else current.customConfig.type
+        )
+    }
+    var hostInput by remember(sourceId, current) { mutableStateOf(current.customConfig.host) }
+    var portInput by remember(sourceId, current) { mutableStateOf(current.customConfig.port.toString()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = { Icon(Icons.Rounded.VpnKey, contentDescription = null) },
+        title = {
+            Text(
+                text = "${sourceId.displayName} · ${stringResource(R.string.settings_site_proxy)}",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val modeLabels = mapOf(
+                        SiteProxyMode.FOLLOW_GLOBAL to stringResource(R.string.settings_site_proxy_follow),
+                        SiteProxyMode.DIRECT to stringResource(R.string.settings_site_proxy_direct),
+                        SiteProxyMode.CUSTOM to stringResource(R.string.settings_site_proxy_custom)
+                    )
+                    SiteProxyMode.entries.forEach { m ->
+                        FilterChip(
+                            selected = selectedMode == m,
+                            onClick = {
+                                selectedMode = m
+                                errorMsg = null
+                            },
+                            label = { Text(modeLabels[m] ?: m.displayLabel, style = MaterialTheme.typography.labelMedium) }
+                        )
+                    }
+                }
+                if (selectedMode == SiteProxyMode.CUSTOM) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(AppProxyType.HTTP, AppProxyType.SOCKS).forEach { t ->
+                            FilterChip(
+                                selected = customType == t,
+                                onClick = {
+                                    customType = t
+                                    errorMsg = null
+                                },
+                                label = { Text(t.displayLabel, style = MaterialTheme.typography.labelMedium) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = {
+                            hostInput = it
+                            errorMsg = null
+                        },
+                        label = { Text(stringResource(R.string.settings_proxy_host)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = portInput,
+                        onValueChange = {
+                            portInput = it.filter(Char::isDigit).take(5)
+                            errorMsg = null
+                        },
+                        label = { Text(stringResource(R.string.settings_proxy_port)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (selectedMode == SiteProxyMode.CUSTOM && !ProxyManager.isValidHostPort(hostInput, portInput)) {
+                        errorMsg = context.getString(R.string.settings_proxy_invalid)
+                        return@Button
+                    }
+                    val customCfg = if (selectedMode == SiteProxyMode.CUSTOM) {
+                        AppProxyConfig(
+                            type = customType,
+                            host = hostInput.trim(),
+                            port = portInput.trim().toInt()
+                        )
+                    } else {
+                        current.customConfig
+                    }
+                    ProxyManager.updateSiteOverride(
+                        context = context,
+                        sourceId = sourceId,
+                        override = SiteProxyOverride(mode = selectedMode, customConfig = customCfg)
                     )
                     onSaved()
                     onDismiss()

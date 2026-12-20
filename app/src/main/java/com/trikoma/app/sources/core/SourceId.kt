@@ -41,11 +41,12 @@ enum class SourceId(
 
 /**
  * 全局激活站点状态管理器（单一真源）。
- * 未激活的站点不会做任何后台初始化，保证启动速度与内存开销零劣化。
+ * 负责持久化当前激活站点以及各站点上次停留的子 Tab 索引，支持两段式冷启动按记忆站点分流。
  */
 object SourceManager {
     private const val PREF_NAME = "TriKomaSources"
     private const val KEY_ACTIVE_SOURCE = "active_source"
+    private fun tabKey(source: SourceId) = "last_tab_${source.dbKey}"
 
     private val _activeSource = MutableStateFlow(SourceId.NHENTAI)
     val activeSource: StateFlow<SourceId> = _activeSource.asStateFlow()
@@ -79,6 +80,21 @@ object SourceManager {
             .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_ACTIVE_SOURCE, source.dbKey)
+            .apply()
+    }
+
+    fun getLastTabIndex(context: Context, source: SourceId): Int {
+        return context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getInt(tabKey(source), 0)
+            .coerceAtLeast(0)
+    }
+
+    fun setLastTabIndex(context: Context, source: SourceId, tabIndex: Int) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(tabKey(source), tabIndex.coerceAtLeast(0))
             .apply()
     }
 }

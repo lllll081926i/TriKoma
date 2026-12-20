@@ -633,7 +633,7 @@
     <string name="settings_cache_limit">快取上限</string>
     <string name="settings_cache_limit_unlimited">不限制</string>
     <string name="settings_cache_limit_hint">超過上限後自動清理最舊的快取檔案</string>
-    <string name="settings_predictive_back">預測性返回手勢（實驗性）</string>
+    <string name="settings_predictive_back">預測性返回手勢</string>
     <string name="press_back_again_exit">再按一次返回退出應用程式</string>
     <string name="dl_confirm_delete_title">刪除下載？</string>
     <string name="dl_confirm_delete_msg">確定刪除該作品的本地下載檔案嗎？</string>
@@ -659,4 +659,23 @@
     <string name="nh_username_hint">使用者名稱或電子郵件</string>
     <string name="nh_password_hint">密碼</string>
     <string name="checking_status">檢查中…</string>
+    <string name="settings_double_back_exit">首頁雙擊返回退出應用程式</string>
+    <string name="settings_site_proxy">站點代理策略</string>
+    <string name="settings_site_proxy_follow">跟隨全域代理</string>
+    <string name="settings_site_proxy_direct">強制直連</string>
+    <string name="settings_site_proxy_custom">獨立代理</string>
+    <string name="jm_checkin_reward_summary">連簽 3 天 +%1$d 幣/%2$d 經驗 · 7 天 +%3$d 幣/%4$d 經驗</string>
+    <string name="shortcut_favorites">我的收藏</string>
+    <string name="shortcut_switch_eh">E-Hentai</string>
+    <string name="shortcut_switch_jm">JMComic</string>
+    <string name="shortcut_switch_nh">nHentai</string>
+    <string name="reader_color_filter">閱讀護眼濾鏡</string>
+    <string name="reader_filter_none">原色</string>
+    <string name="reader_filter_night_dim">夜間柔光</string>
+    <string name="reader_filter_warm">暖色護眼</string>
+    <string name="reader_chapter_finished">已完成</string>
+    <string name="reader_chapter_next_up">下一話</string>
+    <string name="reader_chapter_offline_ready">已離線</string>
+    <string name="reader_chapter_online">線上</string>
+    <string name="chapter_display_toggle">切換</string>
 </resources>

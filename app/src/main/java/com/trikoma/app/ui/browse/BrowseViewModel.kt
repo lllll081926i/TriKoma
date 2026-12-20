@@ -76,7 +76,9 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     private var inspector: InspectorV3? = null
     @Volatile
     private var inFlightInspector: InspectorV3? = null
+    @Volatile
     private var initialized = false
+    val isInitialized: Boolean get() = initialized
     private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     init {
@@ -205,7 +207,8 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
     fun initializeFromIntentIfNeeded(
         intent: Intent?,
         transferKey: String?,
-        forceReinit: Boolean = false
+        forceReinit: Boolean = false,
+        directQuery: String? = null
     ) {
         if (initialized && !forceReinit) return
         initialized = true
@@ -228,6 +231,29 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         1,
                         Global.getSortType(),
                         searchPayload.ranges,
+                        resetResponse
+                    )
+                    val displayQuery = trimmedQuery.ifBlank { next.searchTitle ?: "" }
+                    _uiState.update {
+                        it.copy(
+                            mode = BrowseMode.SEARCH,
+                            quickSearchQuery = displayQuery,
+                            title = displayQuery
+                        )
+                    }
+                    startInspector(next)
+                }
+            }
+            !directQuery.isNullOrBlank() -> {
+                val trimmedQuery = directQuery.trim()
+                if (!tryOpenId(trimmedQuery)) {
+                    val next = InspectorV3.searchInspector(
+                        appContext,
+                        trimmedQuery,
+                        null,
+                        1,
+                        Global.getSortType(),
+                        null,
                         resetResponse
                     )
                     val displayQuery = trimmedQuery.ifBlank { next.searchTitle ?: "" }

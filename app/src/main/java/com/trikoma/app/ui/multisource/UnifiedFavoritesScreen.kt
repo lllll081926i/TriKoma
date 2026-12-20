@@ -167,6 +167,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun UnifiedFavoritesScreen(
     sourceId: SourceId,
+    favoritesViewModel: UnifiedFavoritesViewModel,
     showDrawerButton: Boolean = true,
     onOpenDrawer: () -> Unit = {},
     onOpenDetail: (UnifiedGallerySummary) -> Unit,
@@ -210,17 +211,41 @@ fun UnifiedFavoritesScreen(
     var ehSearchName by rememberSaveable(sourceId) { mutableStateOf(true) }
     var ehSearchTags by rememberSaveable(sourceId) { mutableStateOf(true) }
     var ehSearchNote by rememberSaveable(sourceId) { mutableStateOf(true) }
-    var slots by remember(sourceId) { mutableStateOf<List<UnifiedFavoriteSlot>>(emptyList()) }
+    var slots by remember(sourceId) {
+        mutableStateOf(favoritesViewModel.getCachedSlots(sourceId))
+    }
 
-    val items = remember(sourceId) { mutableStateListOf<UnifiedGallerySummary>() }
+    val bucketSignature = remember(
+        mode,
+        selectedSlotId,
+        sortKey,
+        ehFavSearchQuery,
+        ehSearchName,
+        ehSearchTags,
+        ehSearchNote,
+        ehSession.useExHentai
+    ) {
+        favoritesViewModel.buildUnifiedSignature(
+            mode = mode,
+            slotId = selectedSlotId,
+            sortKey = sortKey,
+            ehQuery = ehFavSearchQuery,
+            ehSearchName = ehSearchName,
+            ehSearchTags = ehSearchTags,
+            ehSearchNote = ehSearchNote,
+            useEx = ehSession.useExHentai
+        )
+    }
+    val activeBucket = remember(sourceId, bucketSignature) {
+        favoritesViewModel.getUnifiedBucket(sourceId, bucketSignature)
+    }
+    val items = activeBucket.items
     var isLoading by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var isMutating by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var hasNextPage by remember { mutableStateOf(false) }
-    var nextPage by remember { mutableIntStateOf(1) }
-    var nextCursor by remember { mutableStateOf<String?>(null) }
+    val hasNextPage = activeBucket.hasNextPage
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showSortSheet by remember { mutableStateOf(false) }
 
@@ -273,14 +298,15 @@ fun UnifiedFavoritesScreen(
     var loadSeq by remember(sourceId) { mutableIntStateOf(0) }
 
     fun load(reset: Boolean) {
+        val bucket = activeBucket
         if (reset) {
             activeLoadJob?.cancel()
-            isLoading = items.isEmpty()
-            isRefreshing = items.isNotEmpty()
+            isLoading = bucket.items.isEmpty()
+            isRefreshing = bucket.items.isNotEmpty()
             isLoadingMore = false
             errorMsg = null
         } else {
-            if (isLoadingMore || isLoading || !hasNextPage) return
+            if (isLoadingMore || isLoading || !bucket.hasNextPage) return
             isLoadingMore = true
         }
 
@@ -288,9 +314,10 @@ fun UnifiedFavoritesScreen(
         activeLoadJob = scope.launch {
             if (!isLoggedIn) {
                 if (mySeq != loadSeq) return@launch
-                items.clear()
+                bucket.items.clear()
+                bucket.hasLoadedOnce = false
                 errorMsg = context.getString(R.string.not_logged_in)
-                hasNextPage = false
+                bucket.hasNextPage = false
                 isLoading = false
                 isRefreshing = false
                 isLoadingMore = false
@@ -300,7 +327,7 @@ fun UnifiedFavoritesScreen(
             fun handleFailure(err: Throwable) {
                 if (mySeq != loadSeq) return
                 val msg = err.message ?: context.getString(R.string.failed)
-                if (reset && items.isEmpty()) {
+                if (reset && bucket.items.isEmpty()) {
                     errorMsg = msg
                 } else {
                     scope.launch {
@@ -316,55 +343,67 @@ fun UnifiedFavoritesScreen(
                         context = context,
                         favCat = selectedSlotId,
                         query = ehFavSearchQuery,
-                        nextCursor = if (reset) null else nextCursor,
+                        nextCursor = if (reset) null else bucket.nextCursor,
                         sortOrder = sortKey,
                         searchName = ehSearchName,
                         searchTags = ehSearchTags,
                         searchNote = ehSearchNote
                     ).onSuccess { (page, parsedSlots) ->
                         if (mySeq != loadSeq) return@launch
-                        if (parsedSlots.isNotEmpty()) slots = parsedSlots
-                        if (reset) {
-                            items.clear()
-                            items.addAll(page.items)
-                        } else {
-                            val seen = items.mapTo(HashSet()) { it.key.compositeId }
-                            page.items.forEach { if (seen.add(it.key.compositeId)) items.add(it) }
+                        if (parsedSlots.isNotEmpty()) {
+                            slots = parsedSlots
+                            favoritesViewModel.updateSlots(SourceId.EHENTAI, parsedSlots)
                         }
-                        hasNextPage = page.hasNextPage
-                        nextCursor = page.nextCursor
+                        if (reset) {
+                            bucket.items.clear()
+                            bucket.items.addAll(page.items)
+                        } else {
+                            val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
+                            page.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
+                        }
+                        bucket.hasNextPage = page.hasNextPage
+                        bucket.nextCursor = page.nextCursor
+                        bucket.hasLoadedOnce = true
+                        bucket.loadedAtMs = System.currentTimeMillis()
                         errorMsg = null
                     }.onFailure(::handleFailure)
                 }
                 SourceId.JMCOMIC -> {
-                    val pageNum = if (reset) 1 else nextPage
+                    val pageNum = if (reset) 1 else bucket.nextPage
                     if (mode == "watch") {
                         JmApiClient.fetchWatchHistory(context, pageNum).onSuccess { page ->
                             if (mySeq != loadSeq) return@launch
                             if (reset) {
-                                items.clear()
-                                items.addAll(page.items)
+                                bucket.items.clear()
+                                bucket.items.addAll(page.items)
                             } else {
-                                val seen = items.mapTo(HashSet()) { it.key.compositeId }
-                                page.items.forEach { if (seen.add(it.key.compositeId)) items.add(it) }
+                                val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
+                                page.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
                             }
-                            hasNextPage = page.hasNextPage
-                            nextPage = page.nextPageNumber
+                            bucket.hasNextPage = page.hasNextPage
+                            bucket.nextPage = page.nextPageNumber
+                            bucket.hasLoadedOnce = true
+                            bucket.loadedAtMs = System.currentTimeMillis()
                             errorMsg = null
                         }.onFailure(::handleFailure)
                     } else {
                         JmApiClient.fetchFavorites(context, pageNum, sortKey, selectedSlotId).onSuccess { favRes ->
                             if (mySeq != loadSeq) return@launch
-                            if (favRes.folders.isNotEmpty()) slots = favRes.folders
-                            if (reset) {
-                                items.clear()
-                                items.addAll(favRes.items)
-                            } else {
-                                val seen = items.mapTo(HashSet()) { it.key.compositeId }
-                                favRes.items.forEach { if (seen.add(it.key.compositeId)) items.add(it) }
+                            if (favRes.folders.isNotEmpty()) {
+                                slots = favRes.folders
+                                favoritesViewModel.updateSlots(SourceId.JMCOMIC, favRes.folders)
                             }
-                            hasNextPage = favRes.hasNextPage
-                            nextPage = pageNum + 1
+                            if (reset) {
+                                bucket.items.clear()
+                                bucket.items.addAll(favRes.items)
+                            } else {
+                                val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
+                                favRes.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
+                            }
+                            bucket.hasNextPage = favRes.hasNextPage
+                            bucket.nextPage = pageNum + 1
+                            bucket.hasLoadedOnce = true
+                            bucket.loadedAtMs = System.currentTimeMillis()
                             errorMsg = null
                         }.onFailure(::handleFailure)
                     }
@@ -379,22 +418,26 @@ fun UnifiedFavoritesScreen(
         }
     }
 
-    LaunchedEffect(
-        sourceId,
-        mode,
-        selectedSlotId,
-        sortKey,
-        ehFavSearchQuery,
-        ehSearchName,
-        ehSearchTags,
-        ehSearchNote,
-        isLoggedIn,
-        ehSession.useExHentai
-    ) {
+    LaunchedEffect(sourceId, bucketSignature, isLoggedIn) {
         selectionMode = false
         selectedGids.clear()
-        gridState.scrollToItem(0)
-        load(reset = true)
+        val cachedSlots = favoritesViewModel.getCachedSlots(sourceId)
+        if (cachedSlots.isNotEmpty() && slots.isEmpty()) {
+            slots = cachedSlots
+        }
+        if (!isLoggedIn) {
+            load(reset = true)
+            return@LaunchedEffect
+        }
+        // 命中 ViewModel 内新鲜分桶缓存时秒开零重载（返回详情或切 Tab 零闪烁）
+        if (favoritesViewModel.isBucketFresh(activeBucket)) {
+            isLoading = false
+            isRefreshing = false
+            errorMsg = null
+        } else {
+            gridState.scrollToItem(0)
+            load(reset = true)
+        }
     }
 
     LaunchedEffect(sourceId) {
@@ -1167,6 +1210,7 @@ fun UnifiedFavoritesScreen(
                         val res = EhApiClient.renameFavoriteFolders(context, mapOf(slotIdx to newName))
                         isMutating = false
                         if (res.isSuccess) {
+                            favoritesViewModel.invalidateSource(sourceId)
                             snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_saved))
                             load(reset = true)
                         } else {
@@ -1206,6 +1250,7 @@ fun UnifiedFavoritesScreen(
                     )
                     isMutating = false
                     if (res.isSuccess) {
+                        favoritesViewModel.invalidateSource(sourceId)
                         snackbarHostState.showSnackbar(
                             context.getString(if (chosenSlot == null) R.string.removed_from_cloud_favorites else R.string.eh_fav_saved)
                         )
@@ -1258,6 +1303,7 @@ fun UnifiedFavoritesScreen(
                                         val res = EhApiClient.batchModifyFavorites(context, gidsCopy, slotIdx, selectedSlotId)
                                         isMutating = false
                                         if (res.isSuccess) {
+                                            favoritesViewModel.invalidateSource(sourceId)
                                             selectionMode = false
                                             selectedGids.clear()
                                             snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_saved))
@@ -1314,6 +1360,7 @@ fun UnifiedFavoritesScreen(
                     val res = EhApiClient.batchModifyFavorites(context, gidsCopy, null, selectedSlotId)
                     isMutating = false
                     if (res.isSuccess) {
+                        favoritesViewModel.invalidateSource(sourceId)
                         selectionMode = false
                         selectedGids.clear()
                         snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
@@ -1355,7 +1402,10 @@ fun UnifiedFavoritesScreen(
                             snackbarHostState.showSnackbar(
                                 context.getString(if (ok) R.string.jm_folder_created else R.string.failed)
                             )
-                            if (ok) load(reset = true)
+                            if (ok) {
+                                favoritesViewModel.invalidateSource(sourceId)
+                                load(reset = true)
+                            }
                         }
                     }
                 ) { Text(stringResource(R.string.ok)) }

@@ -65,6 +65,7 @@ import com.trikoma.app.api.enums.Language
 import com.trikoma.app.settings.Global
 import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
+import com.trikoma.app.ui.theme.tactilePressScale
 import kotlin.math.abs
 
 private val CardBottomScrimBrush = Brush.verticalGradient(
@@ -102,12 +103,16 @@ fun GalleryCard(
     val cardShape = MaterialTheme.shapes.large
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val cardBorder = remember(outlineColor) { BorderStroke(0.5.dp, outlineColor.copy(alpha = 0.24f)) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource)
             .clip(cardShape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
                 onClick = {
                     if (hasIgnoredTags && !censorDismissed) {
                         censorDismissed = true
@@ -345,12 +350,16 @@ fun WaterfallGalleryCard(
     val cardShape = MaterialTheme.shapes.large
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val cardBorder = remember(outlineColor) { BorderStroke(0.5.dp, outlineColor.copy(alpha = 0.24f)) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource)
             .clip(cardShape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
                 onClick = {
                     if (hasIgnoredTags && !censorDismissed) {
                         censorDismissed = true
@@ -538,11 +547,15 @@ fun RichListGalleryCard(
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val cardBorder = remember(outlineColor) { BorderStroke(0.5.dp, outlineColor.copy(alpha = 0.24f)) }
 
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource, pressedScale = 0.985f)
             .clip(cardShape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
                 onClick = {
                     if (hasIgnoredTags && !censorDismissed) censorDismissed = true else onClick()
                 }

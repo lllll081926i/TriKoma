@@ -157,6 +157,7 @@ private enum class CloudFavSortOption(val labelRes: Int) {
 fun FavoritesScreen(
     showBackButton: Boolean,
     onBack: () -> Unit,
+    favoritesViewModel: com.trikoma.app.ui.multisource.UnifiedFavoritesViewModel? = null,
     showDrawerButton: Boolean = false,
     onOpenDrawer: () -> Unit = {},
     onOpenGallery: (Gallery) -> Unit,
@@ -202,13 +203,19 @@ fun FavoritesScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var pickerTarget by remember { mutableStateOf<SimpleGallery?>(null) }
 
+    // 仅在“全部/未归类”视图下变更搜索词才请求云端接口，本地收藏夹内搜索完全走本地内存过滤
+    val effectiveCloudSearch = if (selectedFolderId <= 0L) searchQuery else ""
+    val nhFavBucket = remember(favoritesViewModel, effectiveCloudSearch) {
+        favoritesViewModel?.getNhBucket(effectiveCloudSearch)
+    }
+
     var reloadNonce by remember { mutableIntStateOf(0) }
     var resumeNonce by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var cloudError by remember { mutableStateOf<String?>(null) }
-    var cloudPage by remember { mutableIntStateOf(1) }
-    var cloudPageCount by remember { mutableIntStateOf(1) }
+    var cloudPage by remember(nhFavBucket) { mutableIntStateOf(nhFavBucket?.currentPage ?: 1) }
+    var cloudPageCount by remember(nhFavBucket) { mutableIntStateOf(nhFavBucket?.totalPages ?: 1) }
     var activeInspector by remember { mutableStateOf<InspectorV3?>(null) }
     var requestGeneration by remember { mutableLongStateOf(0L) }
 
@@ -219,8 +226,8 @@ fun FavoritesScreen(
         }
     }
 
-    val cloudGalleries = remember { mutableStateListOf<SimpleGallery>() }
-    val statusColors = remember { mutableStateMapOf<Int, Int>() }
+    val cloudGalleries = remember(nhFavBucket) { nhFavBucket?.galleries ?: mutableStateListOf<SimpleGallery>() }
+    val statusColors = remember(nhFavBucket) { nhFavBucket?.statusColors ?: mutableStateMapOf<Int, Int>() }
     var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
     var galleryFolderMap by remember { mutableStateOf<Map<Int, Set<Long>>>(emptyMap()) }
     var folderSnapshotGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
@@ -309,6 +316,12 @@ fun FavoritesScreen(
                         statusColors.putAll(colorMap)
                         cloudPage = page
                         cloudPageCount = realPageCount
+                        nhFavBucket?.let { b ->
+                            b.currentPage = page
+                            b.totalPages = realPageCount
+                            b.hasLoadedOnce = true
+                            b.loadedAtMs = System.currentTimeMillis()
+                        }
                         isLoading = false
                         isLoadingMore = false
                     }
@@ -333,14 +346,26 @@ fun FavoritesScreen(
         inspector.start()
     }
 
-    // 仅在“全部/未归类”视图下变更搜索词才请求云端接口，本地收藏夹内搜索完全走本地内存过滤
-    val effectiveCloudSearch = if (selectedFolderId <= 0L) searchQuery else ""
+    var lastObservedSyncVersion by remember { mutableIntStateOf(syncVersion) }
+    var lastObservedReloadNonce by remember { mutableIntStateOf(reloadNonce) }
     LaunchedEffect(effectiveCloudSearch, reloadNonce, syncVersion, hasValidKey) {
         if (!hasValidKey) {
             cloudGalleries.clear()
             statusColors.clear()
+            nhFavBucket?.hasLoadedOnce = false
             isLoading = false
             isLoadingMore = false
+            return@LaunchedEffect
+        }
+        val forceRefresh = reloadNonce != lastObservedReloadNonce || syncVersion != lastObservedSyncVersion
+        lastObservedReloadNonce = reloadNonce
+        lastObservedSyncVersion = syncVersion
+        if (!forceRefresh && nhFavBucket != null && favoritesViewModel != null && favoritesViewModel.isNhBucketFresh(nhFavBucket)) {
+            cloudPage = nhFavBucket.currentPage
+            cloudPageCount = nhFavBucket.totalPages
+            isLoading = false
+            isLoadingMore = false
+            cloudError = null
             return@LaunchedEffect
         }
         if (effectiveCloudSearch.isNotBlank()) {
@@ -418,7 +443,7 @@ fun FavoritesScreen(
         derivedStateOf { gridState.firstVisibleItemIndex > 2 }
     }
 
-    val globalDensity by remember { BrowseDensityStore.flow(context) }.collectAsState()
+    val globalDensity by remember { BrowseDensityStore.flowFor(context, com.trikoma.app.sources.core.SourceId.NHENTAI) }.collectAsState()
     var layoutToastText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(layoutToastText) {
         if (layoutToastText != null) {
@@ -748,7 +773,7 @@ fun FavoritesScreen(
                             densityMode = globalDensity,
                             glass = true,
                             onCycle = { next ->
-                                BrowseDensityStore.setGlobalMode(context, next)
+                                BrowseDensityStore.setMode(context, com.trikoma.app.sources.core.SourceId.NHENTAI, next)
                                 layoutToastText = context.getString(next.labelRes)
                             }
                         )

@@ -359,6 +359,85 @@ object MultiSourceStore {
         }
     }
 
+    @Volatile
+    private var nhDownloadsIndexed = false
+
+    @Volatile
+    private var lastNhFolderSignature = ""
+
+    /**
+     * 将 nHentai 本地下载目录增量索引同步到 UnifiedDownload 表中，使三站离线下载索引完全统一，
+     * 彻底消除每次进入下载管理页全量扫描磁盘带来的卡顿与骨架屏闪烁。
+     */
+    @JvmStatic
+    fun syncNhDownloadsFromDisk(force: Boolean = false) {
+        val db = dbOrNull() ?: return
+        val root = Global.DOWNLOADFOLDER ?: return
+        if (!root.exists() || !root.isDirectory) return
+
+        val subDirs = root.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val sig = buildString {
+            append(subDirs.size)
+            append('|')
+            for (d in subDirs) {
+                if (d.name.equals(SourceId.EHENTAI.dbKey, true) || d.name.equals(SourceId.JMCOMIC.dbKey, true)) continue
+                append(d.name).append(':').append(d.lastModified()).append(';')
+            }
+        }
+        if (!force && nhDownloadsIndexed && sig == lastNhFolderSignature) return
+
+        synchronized(this) {
+            if (!force && nhDownloadsIndexed && sig == lastNhFolderSignature) return
+            val validIds = HashSet<String>()
+            var changed = false
+            val existingById = getDownloads(SourceId.NHENTAI).associateBy { it.key.galleryId }
+
+            for (dir in subDirs) {
+                if (dir.name.equals(SourceId.EHENTAI.dbKey, true) || dir.name.equals(SourceId.JMCOMIC.dbKey, true)) continue
+                val lg = runCatching { com.trikoma.app.api.local.LocalGallery(dir) }.getOrNull() ?: continue
+                if (!lg.isValid) continue
+                val gid = lg.id.toString()
+                validIds.add(gid)
+                val pageCnt = lg.pageCount.coerceAtLeast(0)
+                val mtime = dir.lastModified()
+                val prev = existingById[gid]
+                if (prev == null || prev.dirPath != dir.absolutePath || prev.pageCount != pageCnt || prev.updatedAt != mtime) {
+                    val cv = ContentValues().apply {
+                        put("source_id", SourceId.NHENTAI.dbKey)
+                        put("gallery_id", gid)
+                        put("token", "")
+                        put("chapter_id", "")
+                        put("chapter_title", "")
+                        put("title", lg.title.ifBlank { dir.name })
+                        put("cover_url", lg.getPage(1)?.absolutePath.orEmpty())
+                        put("dir_path", dir.absolutePath)
+                        put("page_count", pageCnt)
+                        put("downloaded_count", pageCnt)
+                        put("status", UnifiedDownloadStatus.COMPLETED)
+                        put("updated_at", mtime)
+                    }
+                    runCatching {
+                        db.insertWithOnConflict("UnifiedDownload", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        changed = true
+                    }
+                }
+            }
+            for ((gid, _) in existingById) {
+                if (gid !in validIds) {
+                    runCatching {
+                        db.delete("UnifiedDownload", "source_id = ? AND gallery_id = ?", arrayOf(SourceId.NHENTAI.dbKey, gid))
+                        changed = true
+                    }
+                }
+            }
+            lastNhFolderSignature = sig
+            nhDownloadsIndexed = true
+            if (changed) {
+                _downloadsVersion.update { it + 1 }
+            }
+        }
+    }
+
     fun getDownloads(sourceFilter: SourceId? = null): List<UnifiedDownloadRecord> {
         val db = dbOrNull() ?: return emptyList()
         val result = ArrayList<UnifiedDownloadRecord>()

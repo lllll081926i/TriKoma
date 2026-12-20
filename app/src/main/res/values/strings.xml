@@ -728,7 +728,7 @@
     <string name="settings_cache_limit">Cache Limit</string>
     <string name="settings_cache_limit_unlimited">Unlimited</string>
     <string name="settings_cache_limit_hint">Automatically purges oldest cached files when exceeded</string>
-    <string name="settings_predictive_back">Predictive Back Gesture (Experimental)</string>
+    <string name="settings_predictive_back">Predictive Back Gesture</string>
     <string name="press_back_again_exit">Press back again to exit</string>
     <string name="dl_confirm_delete_title">Delete download?</string>
     <string name="dl_confirm_delete_msg">Remove downloaded files for this item from storage?</string>
@@ -754,4 +754,23 @@
     <string name="nh_username_hint">Username or Email</string>
     <string name="nh_password_hint">Password</string>
     <string name="checking_status">Checking…</string>
+    <string name="settings_double_back_exit">Double-back to exit</string>
+    <string name="settings_site_proxy">Site Proxy Policy</string>
+    <string name="settings_site_proxy_follow">Follow Global</string>
+    <string name="settings_site_proxy_direct">Force Direct</string>
+    <string name="settings_site_proxy_custom">Custom Proxy</string>
+    <string name="jm_checkin_reward_summary">3d: +%1$d Coin / +%2$d EXP · 7d: +%3$d Coin / +%4$d EXP</string>
+    <string name="shortcut_favorites">Favorites</string>
+    <string name="shortcut_switch_eh">E-Hentai</string>
+    <string name="shortcut_switch_jm">JMComic</string>
+    <string name="shortcut_switch_nh">nHentai</string>
+    <string name="reader_color_filter">Eye Care Filter</string>
+    <string name="reader_filter_none">Original</string>
+    <string name="reader_filter_night_dim">Night Dim</string>
+    <string name="reader_filter_warm">Warm Paper</string>
+    <string name="reader_chapter_finished">Finished</string>
+    <string name="reader_chapter_next_up">Up Next</string>
+    <string name="reader_chapter_offline_ready">Offline</string>
+    <string name="reader_chapter_online">Online</string>
+    <string name="chapter_display_toggle">Switch</string>
 </resources>

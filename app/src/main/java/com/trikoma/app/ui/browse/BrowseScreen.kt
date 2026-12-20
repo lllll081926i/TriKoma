@@ -212,7 +212,7 @@ fun BrowseScreen(
     val staggeredState = rememberLazyStaggeredGridState()
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
-    val globalDensity by remember { BrowseDensityStore.flow(context) }.collectAsState()
+    val globalDensity by remember { BrowseDensityStore.flowFor(context, com.trikoma.app.sources.core.SourceId.NHENTAI) }.collectAsState()
     val effectiveLayoutMode = when (globalDensity) {
         BrowseDensityMode.INFO_LIST -> HomeLayoutMode.RICH_LIST
         BrowseDensityMode.GRID_2 -> HomeLayoutMode.WATERFALL
@@ -994,7 +994,7 @@ fun BrowseScreen(
                             densityMode = globalDensity,
                             glass = true,
                             onCycle = { next ->
-                                BrowseDensityStore.setGlobalMode(context, next)
+                                BrowseDensityStore.setMode(context, com.trikoma.app.sources.core.SourceId.NHENTAI, next)
                                 layoutToastText = context.getString(next.labelRes)
                             }
                         )

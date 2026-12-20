@@ -12,7 +12,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -101,6 +105,184 @@ import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
 import com.trikoma.app.ui.theme.liquidGlassSurface
 import kotlin.math.roundToInt
+
+/**
+ * 阅读器画布护眼色彩滤镜（纯 GPU 零解码开销，三站阅读器共用）：
+ * - NONE：原色
+ * - NIGHT_DIM：夜间柔光压暗（半透明黑层柔和压低黑白纸底刺眼高光）
+ * - WARM_PAPER：暖色护眼（浅琥珀柔光过滤蓝光）
+ */
+enum class ReaderColorFilterMode(val code: Int, val labelRes: Int) {
+    NONE(0, R.string.reader_filter_none),
+    NIGHT_DIM(1, R.string.reader_filter_night_dim),
+    WARM_PAPER(2, R.string.reader_filter_warm);
+
+    companion object {
+        private const val KEY = "reader_color_filter_mode"
+        fun load(context: Context): ReaderColorFilterMode {
+            val v = context.applicationContext
+                .getSharedPreferences("Settings", Context.MODE_PRIVATE)
+                .getInt(KEY, 0)
+            return entries.firstOrNull { it.code == v } ?: NONE
+        }
+
+        fun save(context: Context, mode: ReaderColorFilterMode) {
+            context.applicationContext
+                .getSharedPreferences("Settings", Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY, mode.code)
+                .apply()
+        }
+    }
+}
+
+/**
+ * 纯 GPU 零开销阅读护眼叠加层（不拦截任何触摸手势，不触发图片重解码）。
+ */
+@Composable
+fun ReaderColorFilterOverlay(
+    mode: ReaderColorFilterMode,
+    modifier: Modifier = Modifier
+) {
+    val tint = when (mode) {
+        ReaderColorFilterMode.NONE -> Color.Transparent
+        ReaderColorFilterMode.NIGHT_DIM -> Color.Black.copy(alpha = 0.28f)
+        ReaderColorFilterMode.WARM_PAPER -> Color(0xFFFFB74D).copy(alpha = 0.14f)
+    }
+    if (tint != Color.Transparent) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(tint)
+        )
+    }
+}
+
+/**
+ * 章节无缝衔接过渡卡（用于多章节条漫章尾）：
+ * 展示已完成当前话与下一话标题、离线/在线徽标及一键直达按钮。
+ */
+@Composable
+fun ChapterTransitionCard(
+    currentChapterTitle: String,
+    nextChapterTitle: String,
+    nextChapterOffline: Boolean,
+    onOpenNextChapter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = MdSpacing.md, vertical = 28.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF1A1C22),
+            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+            ) {
+                if (currentChapterTitle.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.reader_chapter_finished),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.56f)
+                        )
+                        Text(
+                            text = currentChapterTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.82f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_chapter_next_up),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (nextChapterOffline) {
+                                Color(0xFF2E7D32).copy(alpha = 0.28f)
+                            } else {
+                                Color.White.copy(alpha = 0.12f)
+                            }
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (nextChapterOffline) R.string.reader_chapter_offline_ready
+                                    else R.string.reader_chapter_online
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (nextChapterOffline) Color(0xFFA5D6A7) else Color.White.copy(alpha = 0.78f),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = nextChapterTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenNextChapter()
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_next_chapter),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * 条漫滚动速度/阻尼档位（三站阅读器共用）：
@@ -655,6 +837,8 @@ fun ReaderSettingsSheet(
     onPreloadCountChanged: (Int) -> Unit,
     onPrefsChanged: () -> Unit,
     onDismiss: () -> Unit,
+    colorFilterMode: ReaderColorFilterMode = ReaderColorFilterMode.NONE,
+    onSelectColorFilter: ((ReaderColorFilterMode) -> Unit)? = null,
     showEhOriginalOption: Boolean = false,
     ehPreferOriginal: Boolean = false,
     onToggleEhOriginal: ((Boolean) -> Unit)? = null
@@ -800,6 +984,61 @@ fun ReaderSettingsSheet(
                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1.5 护眼色彩滤镜（原色 / 夜间柔光 / 暖色护眼，纯 GPU 零解码开销）
+            if (onSelectColorFilter != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.reader_color_filter),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ReaderColorFilterMode.entries.forEach { mode ->
+                                val selected = mode == colorFilterMode
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            ReaderColorFilterMode.save(appContext, mode)
+                                            onSelectColorFilter(mode)
+                                        }
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(mode.labelRes),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

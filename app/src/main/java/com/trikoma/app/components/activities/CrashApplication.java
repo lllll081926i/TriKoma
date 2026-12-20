@@ -78,6 +78,7 @@ public class CrashApplication extends Application {
                 }
                 Queries.GalleryTable.clearGalleries();
                 DownloadGalleryV2.loadDownloads(appCtx);
+                com.trikoma.app.sources.core.MultiSourceStore.syncNhDownloadsFromDisk(false);
                 cleanupStaleShareCache(appCtx);
                 com.trikoma.app.sources.core.MultiSourceStore.INSTANCE.pruneOldRecords();
                 com.trikoma.app.settings.CacheLimitManager.enforceCacheLimit(appCtx);
@@ -132,17 +133,7 @@ public class CrashApplication extends Application {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         try {
-            com.bumptech.glide.Glide.get(this).trimMemory(level);
-            if (level >= TRIM_MEMORY_UI_HIDDEN) {
-                com.trikoma.app.ui.navigation.NavTransferCache.INSTANCE.trim(level >= TRIM_MEMORY_MODERATE);
-                com.trikoma.app.sources.core.EhSpriteSheetCache.evictAll();
-                com.trikoma.app.ui.components.CoverBitmapL1Cache.evictAll();
-                if (level >= TRIM_MEMORY_MODERATE) {
-                    com.trikoma.app.ui.components.CoverAspectRatioCache.INSTANCE.clear();
-            com.trikoma.app.ui.components.CoverBitmapL1Cache.evictAll();
-                    com.trikoma.app.sources.eh.EhApiClient.clearCaches();
-                }
-            }
+            com.trikoma.app.settings.AppCacheRegistry.onTrimMemory(this, level);
         } catch (Throwable ignored) {
         }
     }
@@ -151,12 +142,7 @@ public class CrashApplication extends Application {
     public void onLowMemory() {
         super.onLowMemory();
         try {
-            com.bumptech.glide.Glide.get(this).clearMemory();
-            com.trikoma.app.ui.navigation.NavTransferCache.INSTANCE.trim(true);
-            com.trikoma.app.ui.components.CoverAspectRatioCache.INSTANCE.clear();
-            com.trikoma.app.ui.components.CoverBitmapL1Cache.evictAll();
-            com.trikoma.app.sources.core.EhSpriteSheetCache.evictAll();
-            com.trikoma.app.sources.eh.EhApiClient.clearCaches();
+            com.trikoma.app.settings.AppCacheRegistry.onLowMemory(this);
         } catch (Throwable ignored) {
         }
     }

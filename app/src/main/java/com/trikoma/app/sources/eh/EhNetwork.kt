@@ -202,7 +202,8 @@ object EhNetwork {
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .callTimeout(35, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true),
-            appContext
+            appContext,
+            com.trikoma.app.sources.core.SourceId.EHENTAI
         )
         if (forImages) {
             builder.dispatcher(Global.getSharedImageDispatcher())

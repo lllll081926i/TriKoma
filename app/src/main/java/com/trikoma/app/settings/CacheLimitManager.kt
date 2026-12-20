@@ -1,26 +1,34 @@
 package com.trikoma.app.settings
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 /**
- * 统一缓存上限管理（自动清理最旧文件）+ 实验性预测性返回手势开关。
+ * 统一缓存上限管理（自动清理最旧文件）+ 预测性返回手势（Android 14+ 默认开启）+ 可选根部防误退开关。
  */
 object CacheLimitManager {
     private const val PREF_NAME = "Settings"
     private const val KEY_CACHE_LIMIT_MB = "cache_limit_mb"
     private const val KEY_PREDICTIVE_BACK = "experimental_predictive_back"
+    private const val KEY_DOUBLE_BACK_EXIT = "double_back_to_exit"
 
     /** 0 表示不限制；默认 512 MB */
     const val DEFAULT_CACHE_LIMIT_MB = 512
 
     val PRESET_LIMITS_MB: List<Int> = listOf(256, 512, 1024, 2048, 4096, 0)
 
-    private val _predictiveBackEnabled = MutableStateFlow(false)
+    private val defaultPredictiveBack: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+
+    private val _predictiveBackEnabled = MutableStateFlow(defaultPredictiveBack)
     val predictiveBackEnabled: StateFlow<Boolean> = _predictiveBackEnabled.asStateFlow()
+
+    private val _doubleBackExitEnabled = MutableStateFlow(false)
+    val doubleBackExitEnabled: StateFlow<Boolean> = _doubleBackExitEnabled.asStateFlow()
 
     @Volatile
     private var predictiveInit = false
@@ -99,7 +107,12 @@ object CacheLimitManager {
         synchronized(this) {
             if (predictiveInit) return
             val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            _predictiveBackEnabled.value = prefs.getBoolean(KEY_PREDICTIVE_BACK, false)
+            _predictiveBackEnabled.value = if (prefs.contains(KEY_PREDICTIVE_BACK)) {
+                prefs.getBoolean(KEY_PREDICTIVE_BACK, defaultPredictiveBack)
+            } else {
+                defaultPredictiveBack
+            }
+            _doubleBackExitEnabled.value = prefs.getBoolean(KEY_DOUBLE_BACK_EXIT, false)
             predictiveInit = true
         }
     }
@@ -117,6 +130,22 @@ object CacheLimitManager {
             .putBoolean(KEY_PREDICTIVE_BACK, enabled)
             .apply()
         _predictiveBackEnabled.value = enabled
+        predictiveInit = true
+    }
+
+    @JvmStatic
+    fun isDoubleBackExitEnabled(context: Context): Boolean {
+        initPredictiveBack(context)
+        return _doubleBackExitEnabled.value
+    }
+
+    @JvmStatic
+    fun setDoubleBackExitEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_DOUBLE_BACK_EXIT, enabled)
+            .apply()
+        _doubleBackExitEnabled.value = enabled
         predictiveInit = true
     }
 }

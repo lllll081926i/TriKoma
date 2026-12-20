@@ -144,6 +144,8 @@ class MultiSourceDownloadWorker(
 object MultiSourceDownloader {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val detailCache = ConcurrentHashMap<String, UnifiedGalleryDetail>()
+    // 全局下载并发令牌桶（默认 3 路），防止多个后台下载任务同时打满带宽与解扰 CPU 拖慢前台阅读
+    private val globalDownloadSemaphore = Semaphore(3)
 
     @Volatile
     private var appContextRef: Context? = null
@@ -340,7 +342,8 @@ object MultiSourceDownloader {
         coroutineScope {
             pages.map { page ->
                 async {
-                    semaphore.withPermit {
+                    globalDownloadSemaphore.withPermit {
+                        semaphore.withPermit {
                         val isGif = page.pageName.substringBefore('?').endsWith(".gif", true)
                         val ext = if (isGif) "gif" else "webp"
                         val outFile = File(dir, String.format("%04d.%s", page.pageIndex + 1, ext))
@@ -382,6 +385,7 @@ object MultiSourceDownloader {
                             val c = doneCounter.incrementAndGet()
                             MultiSourceStore.updateDownloadProgress(key, c, total, UnifiedDownloadStatus.DOWNLOADING)
                             onProgress(c, total)
+                        }
                         }
                     }
                 }
@@ -477,8 +481,10 @@ object MultiSourceDownloader {
             coroutineScope {
                 thumbs.drop(1).map { thumb ->
                     async {
-                        semaphore.withPermit {
-                            downloadOneEhPage(thumb)
+                        globalDownloadSemaphore.withPermit {
+                            semaphore.withPermit {
+                                downloadOneEhPage(thumb)
+                            }
                         }
                     }
                 }.awaitAll()

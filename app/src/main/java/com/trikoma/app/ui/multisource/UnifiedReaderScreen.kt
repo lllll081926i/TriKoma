@@ -53,6 +53,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -63,16 +68,20 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -101,6 +110,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -111,6 +121,7 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.window.layout.FoldingFeature
 import com.bumptech.glide.Glide
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
@@ -123,6 +134,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.R
 import com.trikoma.app.settings.Global
+import com.trikoma.app.settings.ReaderDirectionStore
 import com.trikoma.app.sources.core.GalleryKey
 import com.trikoma.app.sources.core.MultiSourceDownloader
 import com.trikoma.app.sources.core.MultiSourceStore
@@ -135,6 +147,7 @@ import com.trikoma.app.sources.eh.EhCookieStore
 import com.trikoma.app.sources.jm.JmApiClient
 import com.trikoma.app.ui.components.GlideAsyncImage
 import com.trikoma.app.ui.components.PageJumpDialog
+import com.trikoma.app.ui.components.rememberFoldingFeature
 import com.trikoma.app.ui.reader.ReaderBottomDock
 import com.trikoma.app.ui.reader.ReaderCornerPageBadge
 import com.trikoma.app.ui.reader.ReaderDirectionMode
@@ -206,15 +219,9 @@ fun UnifiedReaderScreen(
     var errorMsg by remember(sourceId, galleryId, activeChapterId) { mutableStateOf<String?>(null) }
     var retryLoadNonce by remember(sourceId, galleryId, activeChapterId) { mutableIntStateOf(0) }
 
-    // 全三站严格共用同一套全局阅读方向偏好（与 ZoomReaderScreen 完全一致，零割裂感）
-    var readMode by rememberSaveable {
-        mutableStateOf(
-            when {
-                prefs.getInt(UNIFIED_SCROLL_TYPE_KEY, 0) == 1 -> ReaderDirectionMode.VERTICAL
-                Global.useRtl() -> ReaderDirectionMode.RTL
-                else -> ReaderDirectionMode.LTR
-            }
-        )
+    // 按站点独立记忆阅读方向（JM 默认竖向条漫，EH 默认日漫右翻），跨站零干扰
+    var readMode by rememberSaveable(sourceId) {
+        mutableStateOf(ReaderDirectionStore.get(appContext, sourceId))
     }
     var preferEhOriginal by remember(sourceId) {
         mutableStateOf(if (sourceId == SourceId.EHENTAI) EhCookieStore.session.value.preferOriginalImage else false)
@@ -226,6 +233,7 @@ fun UnifiedReaderScreen(
     var showJumpPageDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var scrollSpeed by remember { mutableStateOf(ReaderStripScrollSpeed.load(appContext)) }
+    var colorFilterMode by remember { mutableStateOf(com.trikoma.app.ui.reader.ReaderColorFilterMode.load(appContext)) }
     var preloadCount by remember { mutableIntStateOf(Global.getOffscreenLimit().coerceIn(1, 7)) }
     var readerPrefVersion by remember { mutableIntStateOf(0) }
     val pageAngles = remember(activeChapterId) { mutableStateMapOf<Int, Int>() }
@@ -442,8 +450,17 @@ fun UnifiedReaderScreen(
     // 内存友好防抖预加载（与 ZoomReaderScreen 完全一致：120ms 防抖、追踪并取消滑出窗口请求、Priority.LOW、退出 trimMemory）
     LaunchedEffect(currentPage, pages.size, preloadCount, activeChapterId) {
         if (pages.isEmpty() || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
-        delay(120)
-        val lookahead = preloadCount.coerceIn(1, 7)
+        delay(160)
+        // EH showKey 预载门控：首图拿到 showKey 之前暂缓后台批量预加载，杜绝并发撞锁雪崩
+        if (sourceId == SourceId.EHENTAI && !EhApiClient.hasShowKey(galleryId)) {
+            var waited = 0
+            while (!EhApiClient.hasShowKey(galleryId) && waited < 10) {
+                delay(250)
+                waited++
+            }
+            if (!EhApiClient.hasShowKey(galleryId)) return@LaunchedEffect
+        }
+        val lookahead = preloadCount.coerceIn(1, 5)
         val current = currentPage
         withContext(Dispatchers.IO) {
             val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext
@@ -462,12 +479,13 @@ fun UnifiedReaderScreen(
                 if (!diskPreloadedPages.add(targetIdx)) continue
                 try {
                     val reqModel = resolveGlideModel(target, pageCustomNl[targetIdx].orEmpty(), pageReloadNonces[targetIdx] ?: 0)
+                    // 所有后台预加载均采用 Priority.LOW，绝不与当前可见页（Priority.IMMEDIATE）争抢网络与解扰 CPU
                     val t = if (isVerticalStrip && ahead == 1) {
                         rm.asDrawable()
                             .load(reqModel)
                             .override(screenWidthPx, maxStripHeightPx)
                             .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-                            .priority(Priority.HIGH)
+                            .priority(Priority.LOW)
                             .preload()
                     } else {
                         rm.downloadOnly()
@@ -574,11 +592,7 @@ fun UnifiedReaderScreen(
 
     fun applyReadMode(next: ReaderDirectionMode) {
         readMode = next
-        prefs.edit()
-            .putInt(UNIFIED_SCROLL_TYPE_KEY, if (next == ReaderDirectionMode.VERTICAL) 1 else 0)
-            .putBoolean(rtlKey, next == ReaderDirectionMode.RTL)
-            .apply()
-        Global.reloadPreferencesOnly(appContext)
+        ReaderDirectionStore.set(appContext, sourceId, next)
         val modeRes = when (next) {
             ReaderDirectionMode.LTR -> R.string.reader_mode_ltr
             ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
@@ -699,176 +713,257 @@ fun UnifiedReaderScreen(
 
     val readerBackdrop = rememberLayerBackdrop()
     val readerGlassActive = barsVisible || sliderDragPage != null || statusBannerText != null
+    val foldingFeature = rememberFoldingFeature()
+    val isTabletop = foldingFeature != null &&
+        foldingFeature.state == FoldingFeature.State.HALF_OPENED &&
+        foldingFeature.orientation == FoldingFeature.Orientation.HORIZONTAL
+
+    val readerCanvasContent: @Composable (Modifier) -> Unit = { canvasModifier ->
+        Box(modifier = canvasModifier) {
+            when {
+                isLoading -> {
+                    Box(Modifier.fillMaxSize()) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .statusBarsPadding()
+                                .padding(MdSpacing.sm)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.prev),
+                                tint = Color.White
+                            )
+                        }
+                        ExpressiveLoadingIndicator(
+                            size = 46.dp,
+                            color = Color.White,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+                }
+                errorMsg != null || pages.isEmpty() -> {
+                    Box(Modifier.fillMaxSize()) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .statusBarsPadding()
+                                .padding(MdSpacing.sm)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.prev),
+                                tint = Color.White
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(MdSpacing.lg)
+                        ) {
+                            Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(44.dp))
+                            Text(
+                                text = errorMsg ?: stringResource(R.string.no_entry_found),
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)) {
+                                FilledTonalButton(onClick = { retryLoadNonce++ }) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.retry))
+                                }
+                                Button(onClick = onBack) {
+                                    Text(stringResource(R.string.prev))
+                                }
+                            }
+                        }
+                    }
+                }
+                isVerticalStrip -> {
+                    // 竖向条漫：与 ZoomReaderScreen 共用统一手势引擎与按需离屏层（1x 浏览零额外 graphicsLayer）
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && !isTabletop)
+                            .webtoonZoomGestures(
+                                zoomState = webtoonZoom,
+                                edgeTapEnabled = edgeTapEnabled,
+                                onTapTop = { stepPage(-1) },
+                                onTapBottom = { stepPage(1) },
+                                onTapCenter = { barsVisible = !barsVisible }
+                            )
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(stripDampingConnection)
+                                .applyWebtoonZoomLayer(webtoonZoom)
+                        ) {
+                            itemsIndexed(pages, key = { idx, _ -> "${activeChapterId}_$idx" }) { idx, req ->
+                                UnifiedReaderPageItem(
+                                    pageRequest = req,
+                                    customNl = pageCustomNl[idx].orEmpty(),
+                                    reloadNonce = pageReloadNonces[idx] ?: 0,
+                                    isVerticalMode = true,
+                                    rotationDegrees = pageAngles[idx] ?: 0,
+                                    verticalAspectRatio = pageRatios[idx] ?: 0.68f,
+                                    verticalMaxSizePx = screenWidthPx,
+                                    verticalMaxHeightPx = maxStripHeightPx,
+                                    onRatioLoaded = { r -> if (r in 0.1f..4f) pageRatios[idx] = r },
+                                    onTapZone = { barsVisible = !barsVisible },
+                                    onRetry = { useNl ->
+                                        if (useNl && req is UnifiedPageRequest.EhLazy) {
+                                            val nl = EhApiClient.getLastResolvedNl(req.gid, req.pageIndex + 1)
+                                            EhApiClient.invalidateResolvedPage(req.gid, req.pageIndex + 1)
+                                            if (nl.isNotBlank()) pageCustomNl[idx] = nl
+                                        }
+                                        pageReloadNonces[idx] = (pageReloadNonces[idx] ?: 0) + 1
+                                    }
+                                )
+                            }
+                            if (nextChapter != null && !nextChapter.isPageJumpChapter) {
+                                item(key = "next_chapter_footer") {
+                                    var nextOffline by remember(nextChapter.chapterId) { mutableStateOf(false) }
+                                    LaunchedEffect(nextChapter.chapterId) {
+                                        nextOffline = withContext(Dispatchers.IO) {
+                                            val nextKey = GalleryKey(sourceId, galleryId, token, nextChapter.chapterId)
+                                            val rec = MultiSourceStore.findDownload(nextKey)
+                                            rec != null && MultiSourceDownloader.listDownloadedPages(rec.dirPath).isNotEmpty()
+                                        }
+                                    }
+                                    val curChapterTitle = chapters.getOrNull(currentChapterIdx)?.title.orEmpty()
+                                    com.trikoma.app.ui.reader.ChapterTransitionCard(
+                                        currentChapterTitle = curChapterTitle,
+                                        nextChapterTitle = nextChapter.title,
+                                        nextChapterOffline = nextOffline,
+                                        onOpenNextChapter = { openChapter(nextChapter) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    HorizontalPager(
+                        state = pagerState,
+                        reverseLayout = isRtl,
+                        beyondViewportPageCount = 1,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && !isTabletop)
+                    ) { idx ->
+                        val req = pages[idx]
+                        UnifiedReaderPageItem(
+                            pageRequest = req,
+                            customNl = pageCustomNl[idx].orEmpty(),
+                            reloadNonce = pageReloadNonces[idx] ?: 0,
+                            isVerticalMode = false,
+                            rotationDegrees = pageAngles[idx] ?: 0,
+                            onTapZone = { zone ->
+                                if (!edgeTapEnabled || zone == 0) {
+                                    barsVisible = !barsVisible
+                                } else {
+                                    // zone: -1 = left 25%, +1 = right 25%
+                                    val dir = if (isRtl) -zone else zone
+                                    stepPage(dir)
+                                }
+                            },
+                            onRetry = { useNl ->
+                                if (useNl && req is UnifiedPageRequest.EhLazy) {
+                                    val nl = EhApiClient.getLastResolvedNl(req.gid, req.pageIndex + 1)
+                                    EhApiClient.invalidateResolvedPage(req.gid, req.pageIndex + 1)
+                                    if (nl.isNotBlank()) pageCustomNl[idx] = nl
+                                }
+                                pageReloadNonces[idx] = (pageReloadNonces[idx] ?: 0) + 1
+                            }
+                        )
+                    }
+                }
+            }
+            com.trikoma.app.ui.reader.ReaderColorFilterOverlay(mode = colorFilterMode)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        when {
-            isLoading -> {
-                Box(Modifier.fillMaxSize()) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .statusBarsPadding()
-                            .padding(MdSpacing.sm)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.prev),
-                            tint = Color.White
-                        )
-                    }
-                    ExpressiveLoadingIndicator(
-                        size = 46.dp,
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
-            }
-            errorMsg != null || pages.isEmpty() -> {
-                Box(Modifier.fillMaxSize()) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .statusBarsPadding()
-                            .padding(MdSpacing.sm)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.prev),
-                            tint = Color.White
-                        )
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(MdSpacing.sm),
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(MdSpacing.lg)
-                    ) {
-                        Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(44.dp))
-                        Text(
-                            text = errorMsg ?: stringResource(R.string.no_entry_found),
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)) {
-                            FilledTonalButton(onClick = { retryLoadNonce++ }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(stringResource(R.string.retry))
-                            }
-                            Button(onClick = onBack) {
-                                Text(stringResource(R.string.prev))
-                            }
-                        }
-                    }
-                }
-            }
-            isVerticalStrip -> {
-                // 竖向条漫：与 ZoomReaderScreen 共用统一手势引擎与按需离屏层（1x 浏览零额外 graphicsLayer）
-                Box(
+        if (isTabletop && pages.isNotEmpty() && !isLoading && errorMsg == null) {
+            val density = LocalDensity.current
+            val topHeightDp = with(density) { foldingFeature.bounds.top.toDp() }
+            val hingeHeightDp = with(density) { foldingFeature.bounds.height().toDp() }
+            Column(modifier = Modifier.fillMaxSize()) {
+                readerCanvasContent(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(topHeightDp.coerceAtLeast(180.dp))
+                )
+                Spacer(Modifier.height(hingeHeightDp))
+                Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .conditionalLayerBackdrop(readerBackdrop, readerGlassActive)
-                        .webtoonZoomGestures(
-                            zoomState = webtoonZoom,
-                            edgeTapEnabled = edgeTapEnabled,
-                            onTapTop = { stepPage(-1) },
-                            onTapBottom = { stepPage(1) },
-                            onTapCenter = { barsVisible = !barsVisible }
-                        )
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(MaterialTheme.colorScheme.surface)
+                        .navigationBarsPadding()
+                        .padding(MdSpacing.md),
+                    verticalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    LazyColumn(
-                        state = listState,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(stripDampingConnection)
-                            .applyWebtoonZoomLayer(webtoonZoom)
-                    ) {
-                        itemsIndexed(pages, key = { idx, _ -> "${activeChapterId}_$idx" }) { idx, req ->
-                            UnifiedReaderPageItem(
-                                pageRequest = req,
-                                customNl = pageCustomNl[idx].orEmpty(),
-                                reloadNonce = pageReloadNonces[idx] ?: 0,
-                                isVerticalMode = true,
-                                rotationDegrees = pageAngles[idx] ?: 0,
-                                verticalAspectRatio = pageRatios[idx] ?: 0.68f,
-                                verticalMaxSizePx = screenWidthPx,
-                                verticalMaxHeightPx = maxStripHeightPx,
-                                onRatioLoaded = { r -> if (r in 0.1f..4f) pageRatios[idx] = r },
-                                onTapZone = { barsVisible = !barsVisible },
-                                onRetry = { useNl ->
-                                    if (useNl && req is UnifiedPageRequest.EhLazy) {
-                                        val nl = EhApiClient.getLastResolvedNl(req.gid, req.pageIndex + 1)
-                                        EhApiClient.invalidateResolvedPage(req.gid, req.pageIndex + 1)
-                                        if (nl.isNotBlank()) pageCustomNl[idx] = nl
-                                    }
-                                    pageReloadNonces[idx] = (pageReloadNonces[idx] ?: 0) + 1
-                                }
-                            )
-                        }
-                        if (nextChapter != null && !nextChapter.isPageJumpChapter) {
-                            item(key = "next_chapter_footer") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Button(onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        openChapter(nextChapter)
-                                    }) {
-                                        Text(stringResource(R.string.reader_next_chapter_fmt, nextChapter.title))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            else -> {
-                HorizontalPager(
-                    state = pagerState,
-                    reverseLayout = isRtl,
-                    beyondViewportPageCount = 1,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .conditionalLayerBackdrop(readerBackdrop, readerGlassActive)
-                ) { idx ->
-                    val req = pages[idx]
-                    UnifiedReaderPageItem(
-                        pageRequest = req,
-                        customNl = pageCustomNl[idx].orEmpty(),
-                        reloadNonce = pageReloadNonces[idx] ?: 0,
-                        isVerticalMode = false,
-                        rotationDegrees = pageAngles[idx] ?: 0,
-                        onTapZone = { zone ->
-                            if (!edgeTapEnabled || zone == 0) {
-                                barsVisible = !barsVisible
-                            } else {
-                                // zone: -1 = left 25%, +1 = right 25%
-                                val dir = if (isRtl) -zone else zone
-                                stepPage(dir)
-                            }
+                    ReaderTopCapsule(
+                        title = detail?.title ?: "${sourceId.shortBadge}#$galleryId",
+                        subtitle = chapters.getOrNull(currentChapterIdx)?.title?.takeIf { it.isNotBlank() && chapters.size > 1 },
+                        onBack = onBack,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    ReaderBottomDock(
+                        currentPageIndex = currentPage,
+                        sliderDragPage = sliderDragPage,
+                        pageCount = pages.size,
+                        directionMode = readMode,
+                        canSave = true,
+                        onSliderChange = { sliderDragPage = it },
+                        onSliderFinished = { target ->
+                            sliderDragPage = null
+                            jumpToPage(target, animated = false)
                         },
-                        onRetry = { useNl ->
-                            if (useNl && req is UnifiedPageRequest.EhLazy) {
-                                val nl = EhApiClient.getLastResolvedNl(req.gid, req.pageIndex + 1)
-                                EhApiClient.invalidateResolvedPage(req.gid, req.pageIndex + 1)
-                                if (nl.isNotBlank()) pageCustomNl[idx] = nl
-                            }
-                            pageReloadNonces[idx] = (pageReloadNonces[idx] ?: 0) + 1
-                        }
+                        onStepLeft = { stepVisual(false) },
+                        onStepRight = { stepVisual(true) },
+                        onOpenJumpDialog = { showJumpPageDialog = true },
+                        onCycleDirection = ::cycleReadMode,
+                        onRotate = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val p = currentPage
+                            pageAngles[p] = ((pageAngles[p] ?: 0) + 270) % 360
+                        },
+                        onBookmark = null,
+                        onSave = ::saveCurrentPageToGallery,
+                        onShare = ::shareCurrentPage,
+                        onOpenSettings = { showSettingsSheet = true },
+                        showChapterControls = chapters.size > 1,
+                        hasPrevChapter = prevChapter != null,
+                        hasNextChapter = nextChapter != null,
+                        onPrevChapter = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            prevChapter?.let { openChapter(it) }
+                        },
+                        onNextChapter = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            nextChapter?.let { openChapter(it) }
+                        },
+                        onOpenChapters = if (chapters.size > 1) ({ showChapterSheet = true }) else null,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
-        }
+        } else {
+            readerCanvasContent(Modifier.fillMaxSize())
 
         val topHudInsets = WindowInsets.statusBarsIgnoringVisibility
             .union(WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -981,6 +1076,7 @@ fun UnifiedReaderScreen(
                 .padding(end = 8.dp, bottom = 6.dp)
         )
         }
+        }
 
         // 6. 与原版共用的快速跳页弹窗
         if (showJumpPageDialog && pages.isNotEmpty()) {
@@ -1011,6 +1107,11 @@ fun UnifiedReaderScreen(
                 onPreloadCountChanged = { preloadCount = it },
                 onPrefsChanged = { readerPrefVersion++ },
                 onDismiss = { showSettingsSheet = false },
+                colorFilterMode = colorFilterMode,
+                onSelectColorFilter = { mode ->
+                    colorFilterMode = mode
+                    statusBannerText = "${context.getString(R.string.reader_color_filter)}: ${context.getString(mode.labelRes)}"
+                },
                 showEhOriginalOption = sourceId == SourceId.EHENTAI,
                 ehPreferOriginal = preferEhOriginal,
                 onToggleEhOriginal = if (sourceId == SourceId.EHENTAI) {
@@ -1025,74 +1126,198 @@ fun UnifiedReaderScreen(
             )
         }
 
-        // 7. 阅读器内章节目录抽屉
+        // 7. 阅读器内章节目录抽屉（按章节名长度与屏幕宽度自适应 2~5 列固定等宽网格 + 「切换」精简/完整名 + 分段胶囊 + 正倒序 + 自动定位当前话）
         if (showChapterSheet && chapters.isNotEmpty()) {
-            ModalBottomSheet(onDismissRequest = { showChapterSheet = false }) {
+            ModalBottomSheet(
+                onDismissRequest = { showChapterSheet = false },
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                var reverseOrder by remember(chapters) { mutableStateOf(false) }
+                var showFullChapterName by remember(chapters) { mutableStateOf(false) }
+                val chunkSize = 40
+                val indexedChapters = remember(chapters, reverseOrder) {
+                    val base = chapters.mapIndexed { origIdx, ch -> origIdx to ch }
+                    if (reverseOrder) base.asReversed() else base
+                }
+                val chunkCount = ((indexedChapters.size - 1) / chunkSize) + 1
+                val initialChunk = remember(chapters, currentChapterIdx, reverseOrder) {
+                    val pos = indexedChapters.indexOfFirst { it.first == currentChapterIdx }.coerceAtLeast(0)
+                    (pos / chunkSize).coerceIn(0, (chunkCount - 1).coerceAtLeast(0))
+                }
+                var selectedChunk by remember(chapters, reverseOrder) { mutableIntStateOf(initialChunk) }
+                val safeChunk = selectedChunk.coerceIn(0, (chunkCount - 1).coerceAtLeast(0))
+                val visibleChunk = remember(indexedChapters, safeChunk) {
+                    val from = safeChunk * chunkSize
+                    val to = (from + chunkSize).coerceAtMost(indexedChapters.size)
+                    if (from < to) indexedChapters.subList(from, to) else emptyList()
+                }
+                val chapterGridState = rememberLazyGridState()
+                LaunchedEffect(safeChunk, reverseOrder, showChapterSheet) {
+                    val localIdx = visibleChunk.indexOfFirst { it.first == currentChapterIdx }
+                    if (localIdx >= 0) {
+                        chapterGridState.scrollToItem(localIdx)
+                    } else {
+                        chapterGridState.scrollToItem(0)
+                    }
+                }
+
                 Column(
+                    verticalArrangement = Arrangement.spacedBy(MdSpacing.xs),
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = MdSpacing.md, vertical = MdSpacing.xs)
+                        .padding(horizontal = MdSpacing.md)
+                        .padding(bottom = MdSpacing.md)
                 ) {
-                    Text(
-                        text = "${stringResource(R.string.reader_chapters)} (${chapters.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(bottom = MdSpacing.sm)
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(chapters, key = { idx, c -> "${c.chapterId}_$idx" }) { idx, ch ->
-                            val isCurrent = idx == currentChapterIdx
-                            Surface(
+                        Text(
+                            text = "${stringResource(R.string.reader_chapters)} (${chapters.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showChapterSheet = false
-                                    openChapter(ch)
+                                    showFullChapterName = !showFullChapterName
                                 },
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(
-                                    width = if (isCurrent) 1.dp else 0.5.dp,
-                                    color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                                ) {
-                                    Text(
-                                        text = ch.title.ifBlank { stringResource(R.string.chapter_index_format, idx + 1) },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (ch.isPageJumpChapter && ch.sortLabel.isNotBlank()) {
+                                Text(
+                                    text = stringResource(R.string.chapter_display_toggle),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (showFullChapterName) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    reverseOrder = !reverseOrder
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(if (reverseOrder) R.string.detail_order_desc else R.string.detail_order_asc),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+
+                    if (chunkCount > 1) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(chunkCount) { cIdx ->
+                                val startNum = cIdx * chunkSize + 1
+                                val endNum = ((cIdx + 1) * chunkSize).coerceAtMost(indexedChapters.size)
+                                FilterChip(
+                                    selected = safeChunk == cIdx,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedChunk = cIdx
+                                    },
+                                    label = {
                                         Text(
-                                            text = ch.sortLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(end = 6.dp)
+                                            text = "$startNum-$endNum",
+                                            style = MaterialTheme.typography.labelSmall
                                         )
                                     }
-                                    if (isCurrent) {
-                                        Icon(
-                                            Icons.Rounded.Check,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                )
+                            }
+                        }
+                    }
+
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(380.dp)
+                    ) {
+                        val cols = remember(chapters, maxWidth, showFullChapterName) {
+                            computeAdaptiveChapterColumns(chapters, maxWidth.value, showFullChapterName)
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(cols),
+                            state = chapterGridState,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            gridItemsIndexed(
+                                items = visibleChunk,
+                                key = { _, pair -> "${pair.second.chapterId}_${pair.first}" }
+                            ) { _, (origIdx, ch) ->
+                                val isCurrent = origIdx == currentChapterIdx
+                                val fallbackLabel = stringResource(R.string.chapter_index_format, origIdx + 1)
+                                val displayLabel = remember(ch.title, fallbackLabel, showFullChapterName) {
+                                    formatChapterGridLabel(
+                                        rawTitle = ch.title,
+                                        fallback = fallbackLabel,
+                                        showFullName = showFullChapterName
+                                    )
+                                }
+                                Surface(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showChapterSheet = false
+                                        openChapter(ch)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        width = if (isCurrent) 1.5.dp else 0.5.dp,
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (showFullChapterName) 52.dp else 44.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 6.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (ch.isPageJumpChapter && ch.sortLabel.isNotBlank()) {
+                                                Text(
+                                                    text = ch.sortLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(end = 3.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = displayLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                textAlign = TextAlign.Center,
+                                                maxLines = if (showFullChapterName) 2 else 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1101,6 +1326,70 @@ fun UnifiedReaderScreen(
                 }
             }
         }
+    }
+}
+
+private val CHAPTER_ZH_REGEX = Regex("""第\s*\d+(?:\.\d+)?\s*[话話章回卷集篇]""")
+private val CHAPTER_EN_REGEX = Regex("""(?i)\b(?:ep|ch|vol|part)\.?\s*\d+(?:\.\d+)?\b""")
+
+private fun visualTextWidth(text: String): Int {
+    var w = 0
+    for (c in text) {
+        w += if (c.code > 0x7F) 2 else 1
+    }
+    return w
+}
+
+/**
+ * 章节网格标签格式化：
+ * - 完整模式：保留服务端原始章节名；
+ * - 精简模式（默认）：自动剥离冗余书名前缀并提取话号（如 "那個小太妹 第12話" -> "第12話"），
+ *   确保多列网格下清晰看到是多少话，不再被长书名前缀截断。
+ */
+internal fun formatChapterGridLabel(
+    rawTitle: String,
+    fallback: String,
+    showFullName: Boolean
+): String {
+    val clean = rawTitle.trim()
+    if (clean.isBlank()) return fallback
+    if (showFullName) return clean
+    if (visualTextWidth(clean) <= 10) return clean
+
+    val zhEp = CHAPTER_ZH_REGEX.find(clean)?.value
+    if (!zhEp.isNullOrBlank()) return zhEp.replace(" ", "")
+
+    val enEp = CHAPTER_EN_REGEX.find(clean)?.value
+    if (!enEp.isNullOrBlank()) return enEp.replace(Regex("""\s+"""), "")
+
+    return fallback
+}
+
+/**
+ * 根据章节展示标签的视觉宽度与容器可用宽度，智能自适应固定等宽列数：
+ * - 精简模式（默认）：短名称（「第1話」等）手机 4 列 / 宽屏 5 列；中等名称手机 3 列 / 宽屏 4 列；
+ * - 完整名称模式：名称较长时自动放宽为手机 2 列 / 宽屏 3 列，避免长标题被过度裁切。
+ */
+internal fun computeAdaptiveChapterColumns(
+    chapters: List<UnifiedChapter>,
+    maxWidthDp: Float,
+    showFullName: Boolean = false
+): Int {
+    if (chapters.isEmpty()) return 4
+    val visualLens = chapters.take(60).mapIndexed { idx, ch ->
+        val label = formatChapterGridLabel(
+            rawTitle = ch.title,
+            fallback = "第${idx + 1}话",
+            showFullName = showFullName
+        )
+        visualTextWidth(label)
+    }.sorted()
+    val p75 = visualLens[((visualLens.size - 1) * 3) / 4]
+    val isWide = maxWidthDp >= 420f
+    return when {
+        p75 <= 11 -> if (isWide) 5 else 4
+        p75 <= 18 -> if (isWide) 4 else 3
+        else -> if (isWide) 3 else 2
     }
 }
 
@@ -1184,6 +1473,7 @@ private fun UnifiedReaderPageItem(
                 maxSizePx = verticalMaxSizePx,
                 maxHeightPx = verticalMaxHeightPx,
                 respectDataPolicy = pageRequest !is UnifiedPageRequest.LocalFile,
+                priority = Priority.IMMEDIATE,
                 allowErrorRetry = true,
                 placeholderColor = Color.Black,
                 onRatioLoaded = onRatioLoaded,
@@ -1301,6 +1591,7 @@ private fun UnifiedZoomablePagerPage(
                 ) { requestBuilder ->
                     var rb = requestBuilder
                         .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        .priority(Priority.IMMEDIATE)
                         .addListener(object : RequestListener<Drawable> {
                             override fun onLoadFailed(
                                 e: GlideException?,

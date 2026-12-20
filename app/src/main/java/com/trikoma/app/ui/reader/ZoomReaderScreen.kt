@@ -206,11 +206,10 @@ fun ZoomReaderScreen(
 
     var directionMode by rememberSaveable {
         mutableStateOf(
-            when {
-                prefs.getInt(SCROLL_TYPE_KEY, 0) == 1 -> ReaderDirectionMode.VERTICAL
-                Global.useRtl() -> ReaderDirectionMode.RTL
-                else -> ReaderDirectionMode.LTR
-            }
+            com.trikoma.app.settings.ReaderDirectionStore.get(
+                appContext,
+                com.trikoma.app.sources.core.SourceId.NHENTAI
+            )
         )
     }
     var currentPageIndex by rememberSaveable { mutableIntStateOf(startPage) }
@@ -221,6 +220,7 @@ fun ZoomReaderScreen(
     var showShareDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var scrollSpeed by remember { mutableStateOf(ReaderStripScrollSpeed.load(appContext)) }
+    var colorFilterMode by remember { mutableStateOf(ReaderColorFilterMode.load(appContext)) }
     var preloadCount by remember { mutableIntStateOf(Global.getOffscreenLimit().coerceIn(1, 7)) }
     var readerPrefVersion by remember { mutableIntStateOf(0) }
     var sliderDragPage by remember { mutableStateOf<Int?>(null) }
@@ -409,11 +409,11 @@ fun ZoomReaderScreen(
         val prevPage = currentPageIndex
         pendingSyncPage = prevPage
         directionMode = next
-        prefs.edit()
-            .putInt(SCROLL_TYPE_KEY, if (next == ReaderDirectionMode.VERTICAL) 1 else 0)
-            .putBoolean(rtlKey, next == ReaderDirectionMode.RTL)
-            .apply()
-        Global.reloadPreferencesOnly(appContext)
+        com.trikoma.app.settings.ReaderDirectionStore.set(
+            appContext,
+            com.trikoma.app.sources.core.SourceId.NHENTAI,
+            next
+        )
         val toastRes = when (next) {
             ReaderDirectionMode.LTR -> R.string.reader_mode_ltr
             ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
@@ -779,6 +779,8 @@ fun ZoomReaderScreen(
                 modifier = Modifier.align(Alignment.Center)
             )
 
+            ReaderColorFilterOverlay(mode = colorFilterMode)
+
             // 沉浸阅读最右下角轻量页码角标（共用组件）
             ReaderCornerPageBadge(
                 visible = !isHudVisible,
@@ -819,7 +821,12 @@ fun ZoomReaderScreen(
             },
             onPreloadCountChanged = { preloadCount = it },
             onPrefsChanged = { readerPrefVersion++ },
-            onDismiss = { showSettingsSheet = false }
+            onDismiss = { showSettingsSheet = false },
+            colorFilterMode = colorFilterMode,
+            onSelectColorFilter = { mode ->
+                colorFilterMode = mode
+                statusBannerText = "${context.getString(R.string.reader_color_filter)}: ${context.getString(mode.labelRes)}"
+            }
         )
     }
 

@@ -458,10 +458,31 @@ object EhParsers {
         val resolvedPageCount = pageCount.coerceAtLeast(thumbnails.size)
         val commentChapters = parseChaptersFromComments(comments, resolvedPageCount)
 
+        val prefTitleType = runCatching { com.trikoma.app.settings.Global.getTitleType() }.getOrNull()
+        val prettyStrip = Regex("""^(\s*(\[[^]]*]|\([^)]*\)|\{[^}]*\})\s*)+|(\s*(\[[^]]*]|\([^)]*\)|\{[^}]*\})\s*)+$""")
+        val resolvedTitle: String
+        val resolvedSubtitle: String
+        when (prefTitleType) {
+            com.trikoma.app.api.enums.TitleType.ENGLISH -> {
+                resolvedTitle = titleEn.ifBlank { titleJpn }.ifBlank { "EH#$gid" }
+                resolvedSubtitle = if (titleJpn.isNotBlank() && titleEn.isNotBlank() && titleJpn != titleEn) titleJpn else ""
+            }
+            com.trikoma.app.api.enums.TitleType.PRETTY -> {
+                val base = titleJpn.ifBlank { titleEn }
+                val stripped = base.replace(prettyStrip, "").trim()
+                resolvedTitle = stripped.ifBlank { base }.ifBlank { "EH#$gid" }
+                resolvedSubtitle = if (titleEn.isNotBlank() && titleEn != resolvedTitle) titleEn else ""
+            }
+            else -> {
+                resolvedTitle = titleJpn.ifBlank { titleEn }.ifBlank { "EH#$gid" }
+                resolvedSubtitle = if (titleJpn.isNotBlank() && titleEn.isNotBlank() && titleJpn != titleEn) titleEn else ""
+            }
+        }
+
         return UnifiedGalleryDetail(
             key = GalleryKey(SourceId.EHENTAI, gid, token),
-            title = titleJpn.ifBlank { titleEn }.ifBlank { "EH#$gid" },
-            subtitle = if (titleJpn.isNotBlank() && titleEn.isNotBlank() && titleJpn != titleEn) titleEn else "",
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
             coverUrl = coverUrl,
             category = category,
             categoryColorHex = CATEGORY_COLORS[category] ?: 0xFF607D8B,

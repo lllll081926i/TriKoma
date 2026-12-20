@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,7 +16,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,20 +105,41 @@ object NClientMotion {
     const val DurationNavPop = 220
     const val DurationSharedBounds = 340
 
-    fun <T> expressiveSpring() = spring<T>(
+    /**
+     * Material 3 Expressive 双轨物理弹簧：
+     * - Spatial（空间弹簧）：dampingRatio < 1，带恰当弹性过冲，仅用于位移/缩放/尺寸/旋转；
+     * - Effects（效果弹簧）：dampingRatio = 1（临界阻尼），零过冲，用于透明度/颜色/遮罩。
+     */
+    fun <T> fastSpatial() = spring<T>(
         dampingRatio = 0.72f,
-        stiffness = 460f
+        stiffness = 700f
     )
 
-    fun <T> snappySpring() = spring<T>(
+    fun <T> defaultSpatial() = spring<T>(
+        dampingRatio = 0.78f,
+        stiffness = 440f
+    )
+
+    fun <T> slowSpatial() = spring<T>(
+        dampingRatio = 0.82f,
+        stiffness = 280f
+    )
+
+    fun <T> fastEffects() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 900f
+    )
+
+    fun <T> defaultEffects() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = 520f
     )
 
-    fun <T> gentleSpring() = spring<T>(
-        dampingRatio = 0.85f,
-        stiffness = 340f
-    )
+    fun <T> expressiveSpring() = fastSpatial<T>()
+
+    fun <T> snappySpring() = defaultEffects<T>()
+
+    fun <T> gentleSpring() = defaultSpatial<T>()
 
     fun <T> enterTween() = tween<T>(
         durationMillis = DurationEnter,
@@ -129,6 +155,27 @@ object NClientMotion {
         durationMillis = DurationShort,
         easing = StandardEasing
     )
+}
+
+/**
+ * 120Hz 零重组卡片触感按压微缩放：
+ * 延迟在 `graphicsLayer {}` 绘制阶段读取按压缩放值，不触发布局与重组。
+ */
+fun Modifier.tactilePressScale(
+    interactionSource: InteractionSource,
+    pressedScale: Float = 0.972f
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = NClientMotion.fastSpatial(),
+        label = "tactilePressScale"
+    )
+    this.graphicsLayer {
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
+    }
 }
 
 enum class AppThemeMode(val prefValue: String) {

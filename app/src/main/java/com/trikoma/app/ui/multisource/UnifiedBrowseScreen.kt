@@ -197,9 +197,10 @@ fun UnifiedBrowseScreen(
     val ehSession by EhCookieStore.session.collectAsStateWithLifecycle()
     val jmActiveHost by JmNetwork.activeApiHostFlow.collectAsStateWithLifecycle()
 
-    // 主发现页复用 Activity 级缓存状态，子搜索页使用独立临时状态
+    // 主发现页复用 Activity 级按站点/按 Tab 缓存，子搜索页复用 ViewModel 内 LRU 搜索缓存（详情返回零刷新）
     val cacheState = remember(sourceId, isChildSearchPage, initialQuery) {
-        if (isChildSearchPage) SourceFeedCacheState() else browseViewModel.stateFor(sourceId)
+        if (isChildSearchPage) browseViewModel.searchStateFor(sourceId, initialQuery)
+        else browseViewModel.stateFor(sourceId, context)
     }
 
     val densityFlow = remember(sourceId) { BrowseDensityStore.flowFor(context, sourceId) }
@@ -228,6 +229,16 @@ fun UnifiedBrowseScreen(
             showFilterSheet = false
             keyboard?.hide()
             focusManager.clearFocus(force = true)
+        }
+    }
+
+    val activeTabKey = if (isChildSearchPage || activeQuery.isNotBlank()) -1 else cacheState.selectedTabIndex
+    val activeTabCache = remember(cacheState, activeTabKey) { cacheState.tabCache(activeTabKey) }
+
+    // 持久化各站点上次停留的子 Tab（仅主发现页）
+    LaunchedEffect(sourceId, isChildSearchPage, cacheState.selectedTabIndex) {
+        if (!isChildSearchPage) {
+            SourceManager.setLastTabIndex(context, sourceId, cacheState.selectedTabIndex)
         }
     }
 
@@ -321,21 +332,23 @@ fun UnifiedBrowseScreen(
     var loadSeq by remember(sourceId, isChildSearchPage) { mutableIntStateOf(0) }
 
     fun loadPage(reset: Boolean, clearOldOnSwitch: Boolean = false) {
+        val targetTabKey = activeTabKey
+        val tabCache = cacheState.tabCache(targetTabKey)
         if (reset) {
             activeLoadJob?.cancel()
             if (clearOldOnSwitch) {
-                cacheState.items.clear()
+                tabCache.items.clear()
                 if (!(sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0)) {
-                    cacheState.hasNextPage = false
+                    tabCache.hasNextPage = false
                 }
             }
-            val isPromoteEmpty = sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0 && cacheState.promoteSections.isEmpty()
-            isLoading = clearOldOnSwitch || (cacheState.items.isEmpty() && (isPromoteEmpty || cacheState.selectedTabIndex != 0 || sourceId != SourceId.JMCOMIC))
+            val isPromoteEmpty = sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0 && tabCache.promoteSections.isEmpty()
+            isLoading = clearOldOnSwitch || (tabCache.items.isEmpty() && (isPromoteEmpty || cacheState.selectedTabIndex != 0 || sourceId != SourceId.JMCOMIC))
             isRefreshing = !isLoading
             isLoadingMore = false
             errorMsg = null
         } else {
-            if (isLoadingMore || isLoading || !cacheState.hasNextPage) return
+            if (isLoadingMore || isLoading || !tabCache.hasNextPage) return
             isLoadingMore = true
         }
 
@@ -346,22 +359,25 @@ fun UnifiedBrowseScreen(
             if (sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0 && reset) {
                 JmApiClient.fetchPromoteSections(context).onSuccess { secs ->
                     if (mySeq != loadSeq) return@launch
-                    cacheState.promoteSections = secs
-                    cacheState.items.clear()
+                    tabCache.promoteSections = secs
+                    tabCache.items.clear()
                     val seen = HashSet<String>()
                     secs.forEach { sec ->
                         sec.items.forEach { item ->
-                            if (seen.add(item.key.compositeId)) cacheState.items.add(item)
+                            if (seen.add(item.key.compositeId)) tabCache.items.add(item)
                         }
                     }
-                    cacheState.hasNextPage = false
-                    cacheState.hasLoadedOnce = true
-                    cacheState.lastLoadSignature = sigSnapshot
+                    tabCache.hasNextPage = false
+                    tabCache.hasLoadedOnce = true
+                    tabCache.lastLoadSignature = sigSnapshot
+                    tabCache.recordFirstPageSnapshot()
                     errorMsg = null
+                    browseViewModel.markPrimaryFirstLoadReady()
                 }.onFailure { err ->
                     if (mySeq != loadSeq) return@launch
+                    browseViewModel.markPrimaryFirstLoadReady()
                     val msg = err.message ?: context.getString(R.string.failed)
-                    if (cacheState.promoteSections.isEmpty()) {
+                    if (tabCache.promoteSections.isEmpty()) {
                         errorMsg = msg
                     } else {
                         scope.launch {
@@ -380,7 +396,7 @@ fun UnifiedBrowseScreen(
 
             val result = when (sourceId) {
                 SourceId.JMCOMIC -> {
-                    val pageNum = if (reset) 1 else cacheState.nextPageNumber
+                    val pageNum = if (reset) 1 else tabCache.nextPageNumber
                     when {
                         activeQuery.isNotBlank() -> JmApiClient.search(context, activeQuery, pageNum, cacheState.jmSearchSort)
                         cacheState.selectedTabIndex == 1 -> JmApiClient.fetchCategoryFilter(context, pageNum, cacheState.jmSelectedCategory, "")
@@ -401,8 +417,8 @@ fun UnifiedBrowseScreen(
                     }
                 }
                 SourceId.EHENTAI -> {
-                    val cursor = if (reset) null else cacheState.nextCursor
-                    val topPage = if (reset) 0 else cacheState.nextPageNumber
+                    val cursor = if (reset) null else tabCache.nextCursor
+                    val topPage = if (reset) 0 else tabCache.nextPageNumber
                     val feedType = when {
                         activeQuery.isNotBlank() -> EhFeedType.FRONT
                         cacheState.selectedTabIndex == 0 -> EhFeedType.FRONT
@@ -434,23 +450,26 @@ fun UnifiedBrowseScreen(
                     return@onSuccess
                 }
                 if (reset) {
-                    cacheState.items.clear()
+                    tabCache.items.clear()
                     val seen = HashSet<String>(page.items.size)
-                    page.items.forEach { if (seen.add(it.key.compositeId)) cacheState.items.add(it) }
+                    page.items.forEach { if (seen.add(it.key.compositeId)) tabCache.items.add(it) }
                 } else {
-                    val existing = cacheState.items.mapTo(HashSet()) { it.key.compositeId }
-                    page.items.forEach { if (existing.add(it.key.compositeId)) cacheState.items.add(it) }
-                    cacheState.trimToWindow()
+                    val existing = tabCache.items.mapTo(HashSet()) { it.key.compositeId }
+                    page.items.forEach { if (existing.add(it.key.compositeId)) tabCache.items.add(it) }
+                    tabCache.trimToWindow()
                 }
-                cacheState.hasNextPage = page.hasNextPage
-                cacheState.nextPageNumber = page.nextPageNumber
-                cacheState.nextCursor = page.nextCursor
-                cacheState.hasLoadedOnce = true
-                cacheState.lastLoadSignature = sigSnapshot
+                tabCache.hasNextPage = page.hasNextPage
+                tabCache.nextPageNumber = page.nextPageNumber
+                tabCache.nextCursor = page.nextCursor
+                tabCache.hasLoadedOnce = true
+                tabCache.lastLoadSignature = sigSnapshot
+                if (reset) tabCache.recordFirstPageSnapshot()
                 errorMsg = null
+                browseViewModel.markPrimaryFirstLoadReady()
             }.onFailure { err ->
+                browseViewModel.markPrimaryFirstLoadReady()
                 val msg = err.message ?: context.getString(R.string.failed)
-                if (reset && cacheState.items.isEmpty()) {
+                if (reset && tabCache.items.isEmpty()) {
                     errorMsg = msg
                 } else {
                     scope.launch {
@@ -467,14 +486,22 @@ fun UnifiedBrowseScreen(
         }
     }
 
-    // 仅在首次加载或筛选签名变化时请求网络；切换 Tab/筛选时立即清空旧视图并展示骨架+波浪加载条
+    // 按 Tab 独立缓存：切到已加载的 Tab 零重载秒切，仅在首次进入、筛选签名变化或缓存超过 TTL 时请求网络
     LaunchedEffect(currentSignature) {
         if (sourceId == SourceId.JMCOMIC && cacheState.jmCategories.isEmpty()) {
             launch { JmApiClient.fetchCategories(context).onSuccess { cacheState.jmCategories = it } }
         }
-        if (!cacheState.hasLoadedOnce || cacheState.lastLoadSignature != currentSignature) {
-            val isSwitch = cacheState.hasLoadedOnce && cacheState.lastLoadSignature != currentSignature
-            loadPage(reset = true, clearOldOnSwitch = isSwitch)
+        val tabCache = cacheState.tabCache(activeTabKey)
+        val signatureMismatch = tabCache.lastLoadSignature != currentSignature
+        val expired = browseViewModel.isTabExpired(tabCache)
+        if (!tabCache.hasLoadedOnce || signatureMismatch || expired) {
+            val isFilterChangedOnLoadedTab = tabCache.hasLoadedOnce && signatureMismatch
+            loadPage(reset = true, clearOldOnSwitch = isFilterChangedOnLoadedTab)
+        } else {
+            isLoading = false
+            isRefreshing = false
+            errorMsg = null
+            browseViewModel.markPrimaryFirstLoadReady()
         }
     }
 
@@ -511,8 +538,8 @@ fun UnifiedBrowseScreen(
             total > 0 && lastVisible >= total - (effectiveColumns * 2)
         }
     }
-    LaunchedEffect(shouldLoadMore, cacheState.hasNextPage) {
-        if (shouldLoadMore && cacheState.hasNextPage) loadPage(reset = false)
+    LaunchedEffect(shouldLoadMore, activeTabCache.hasNextPage) {
+        if (shouldLoadMore && activeTabCache.hasNextPage) loadPage(reset = false)
     }
 
     fun submitQuery(raw: String) {
@@ -598,13 +625,14 @@ fun UnifiedBrowseScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             ) {
-                val showPromoteFloors = curSource == SourceId.JMCOMIC && curTab == 0 && cacheState.promoteSections.isNotEmpty()
+                val renderedTab = cacheState.tabCache(curTab)
+                val showPromoteFloors = curSource == SourceId.JMCOMIC && curTab == 0 && renderedTab.promoteSections.isNotEmpty()
                 val isPromoteSkeleton = curSource == SourceId.JMCOMIC && curTab == 0 && activeQuery.isBlank()
                 val bodyState = when {
-                    isLoading && !showPromoteFloors && cacheState.items.isEmpty() -> "skeleton"
-                    errorMsg != null && !showPromoteFloors && cacheState.items.isEmpty() -> "error"
+                    isLoading && !showPromoteFloors && renderedTab.items.isEmpty() -> "skeleton"
+                    errorMsg != null && !showPromoteFloors && renderedTab.items.isEmpty() -> "error"
                     showPromoteFloors -> "promote"
-                    cacheState.items.isEmpty() -> "empty"
+                    renderedTab.items.isEmpty() -> "empty"
                     else -> "grid"
                 }
                 AnimatedContent(
@@ -655,7 +683,7 @@ fun UnifiedBrowseScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(cacheState.promoteSections, key = { it.id }, contentType = { "promote_section" }) { sec ->
+                            items(renderedTab.promoteSections, key = { it.id }, contentType = { "promote_section" }) { sec ->
                                 Column(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -742,7 +770,7 @@ fun UnifiedBrowseScreen(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             itemsIndexed(
-                                items = cacheState.items,
+                                items = renderedTab.items,
                                 key = { _, it -> it.key.compositeId },
                                 contentType = { _, _ -> densityMode.ordinal }
                             ) { idx, summary ->

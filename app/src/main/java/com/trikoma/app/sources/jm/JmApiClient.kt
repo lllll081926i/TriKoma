@@ -47,7 +47,9 @@ data class JmWeekPeriod(
 @Immutable
 data class JmDailyDay(
     val dayNumber: Int,
-    val signed: Boolean
+    val signed: Boolean,
+    val bonus: Boolean = false,
+    val rawDate: String = ""
 )
 
 @Immutable
@@ -58,7 +60,14 @@ data class JmDailyInfo(
     val streakText: String = "",
     val days: List<JmDailyDay> = emptyList(),
     val signedDates: Set<String> = emptySet(),
-    val currentStreak: Int = 0
+    val bonusDates: Set<String> = emptySet(),
+    val currentStreak: Int = 0,
+    val eventName: String = "",
+    val currentProgress: String = "",
+    val threeDaysCoin: Int = 0,
+    val threeDaysExp: Int = 0,
+    val sevenDaysCoin: Int = 0,
+    val sevenDaysExp: Int = 0
 )
 
 /**
@@ -98,27 +107,35 @@ object JmCheckInHistoryStore {
         return merged
     }
 
-    fun mergeCurrentMonthServerDays(context: Context, uid: String, days: List<JmDailyDay>): Set<String> {
+    /**
+     * 以云端 GET /daily 当月真实签到记录作为权威真源（Single Source of Truth）：
+     * 精确替换本机缓存中的当月记录（防止重装/换机后缺失或脏数据残留），同时保留历史月份的本地归档。
+     */
+    fun replaceCurrentMonthFromServer(context: Context, uid: String, days: List<JmDailyDay>): Set<String> {
         if (uid.isBlank()) return emptySet()
         val cal = java.util.Calendar.getInstance()
         val year = cal.get(java.util.Calendar.YEAR)
         val month = cal.get(java.util.Calendar.MONTH) + 1
         val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+        val currentMonthPrefix = "%04d-%02d-".format(year, month)
+
         val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val merged = HashSet(sp.getStringSet(prefKey(uid), emptySet()).orEmpty())
-        var changed = false
-        for (d in days) {
-            if (d.signed && d.dayNumber in 1..maxDay) {
-                if (merged.add(formatDate(year, month, d.dayNumber))) {
-                    changed = true
+        if (days.isNotEmpty()) {
+            // 仅当云端返回了有效当月数组时，以云端当月记录覆盖当月本地记录
+            merged.removeAll { it.startsWith(currentMonthPrefix) }
+            for (d in days) {
+                if (d.signed && d.dayNumber in 1..maxDay) {
+                    merged.add(formatDate(year, month, d.dayNumber))
                 }
             }
-        }
-        if (changed) {
             sp.edit().putStringSet(prefKey(uid), merged).apply()
         }
         return merged
     }
+
+    fun mergeCurrentMonthServerDays(context: Context, uid: String, days: List<JmDailyDay>): Set<String> =
+        replaceCurrentMonthFromServer(context, uid, days)
 
     fun computeStreak(dates: Set<String>): Int {
         if (dates.isEmpty()) return 0
@@ -322,32 +339,62 @@ object JmApiClient {
         val raw = executeWithFailover(context, "daily", mapOf("user_id" to uid))
         val obj = json.parseToJsonElement(raw).jsonObject
         val dailyId = obj["daily_id"].str()
-        val record = obj["record"] as? JsonArray
-        val days = record?.mapIndexedNotNull { idx, el ->
-            val d = el as? JsonObject ?: return@mapIndexedNotNull null
-            JmDailyDay(
-                dayNumber = d["date"].intVal(idx + 1),
-                signed = d["signed"].intVal(0) == 1 || d["signed"].str().equals("true", true)
-            )
-        }.orEmpty()
+
+        // JM 服务端 GET /daily 返回的 record 为按周分组的二维数组 List<List<RecordItem>>，同时兼容一维数组
+        val rawRecord = obj["record"] as? JsonArray
+        val flatObjects = ArrayList<JsonObject>(31)
+        rawRecord?.forEach { el ->
+            when (el) {
+                is JsonArray -> el.forEach { inner ->
+                    if (inner is JsonObject) flatObjects.add(inner)
+                }
+                is JsonObject -> flatObjects.add(el)
+                else -> Unit
+            }
+        }
+
         val cal = java.util.Calendar.getInstance()
+        val curYear = cal.get(java.util.Calendar.YEAR)
+        val curMonth = cal.get(java.util.Calendar.MONTH) + 1
+        val maxDay = cal.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
         val todayDay = cal.get(java.util.Calendar.DAY_OF_MONTH)
         val todayIso = JmCheckInHistoryStore.todayDate()
-        var allDates = JmCheckInHistoryStore.mergeCurrentMonthServerDays(context, uid, days)
+
+        val days = flatObjects.mapIndexed { idx, d ->
+            val rawDate = d["date"].str()
+            val parsedDay = rawDate.trim().toIntOrNull()
+                ?: Regex("""(\d{1,2})$""").find(rawDate.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: (idx + 1)
+            val isSigned = d["signed"].intVal(0) == 1 || d["signed"].str().equals("true", ignoreCase = true)
+            val isBonus = d["bonus"].intVal(0) == 1 || d["bonus"].str().equals("true", ignoreCase = true)
+            JmDailyDay(
+                dayNumber = parsedDay,
+                signed = isSigned,
+                bonus = isBonus,
+                rawDate = rawDate
+            )
+        }
+
+        val bonusDates = buildSet {
+            for (d in days) {
+                if (d.bonus && d.dayNumber in 1..maxDay) {
+                    add(JmCheckInHistoryStore.formatDate(curYear, curMonth, d.dayNumber))
+                }
+            }
+        }
+
+        // 以云端当月签到记录作为权威真源同步更新本地缓存
+        var allDates = JmCheckInHistoryStore.replaceCurrentMonthFromServer(context, uid, days)
         val serverMsg = obj["msg"].str()
         val serverTodaySigned = days.any { it.dayNumber == todayDay && it.signed } ||
             obj["is_signed"].intVal(0) == 1 ||
             obj["signed"].intVal(0) == 1 ||
-            serverMsg.contains("已签到") || serverMsg.contains("已簽到") ||
-            (obj["three_days_coin"].str().isNotEmpty() && days.lastOrNull()?.let { it.dayNumber == todayDay && it.signed } == true)
-        val signedToday = serverTodaySigned || (todayIso in allDates)
+            serverMsg.contains("已签到") || serverMsg.contains("已簽到")
+        val signedToday = if (days.isNotEmpty()) serverTodaySigned else (serverTodaySigned || (todayIso in allDates))
         if (signedToday && todayIso !in allDates) {
             allDates = JmCheckInHistoryStore.recordDate(context, uid, todayIso)
         }
-        val currentMonthPrefix = "%04d-%02d-".format(
-            cal.get(java.util.Calendar.YEAR),
-            cal.get(java.util.Calendar.MONTH) + 1
-        )
+        val currentMonthPrefix = "%04d-%02d-".format(curYear, curMonth)
         val monthSignedCount = allDates.count { it.startsWith(currentMonthPrefix) }
         val streak = JmCheckInHistoryStore.computeStreak(allDates)
         JmDailyInfo(
@@ -357,7 +404,14 @@ object JmApiClient {
             streakText = if (monthSignedCount > 0) "$monthSignedCount" else "",
             days = days,
             signedDates = allDates,
-            currentStreak = streak
+            bonusDates = bonusDates,
+            currentStreak = streak,
+            eventName = obj["event_name"].str(),
+            currentProgress = obj["currentProgress"].str(),
+            threeDaysCoin = obj["three_days_coin"].intVal(0),
+            threeDaysExp = obj["three_days_exp"].intVal(0),
+            sevenDaysCoin = obj["seven_days_coin"].intVal(0),
+            sevenDaysExp = obj["seven_days_exp"].intVal(0)
         )
     }
 

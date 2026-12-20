@@ -80,6 +80,7 @@ import com.trikoma.app.ui.components.sharedUnifiedCover
 import com.trikoma.app.ui.components.tagNamespacePalette
 import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
+import com.trikoma.app.ui.theme.tactilePressScale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,9 +107,18 @@ enum class BrowseDensityMode(val labelRes: Int, val label: String, val columns: 
 object BrowseDensityStore {
     private const val PREF = "TriKomaDensityPrefs"
     private const val KEY_GLOBAL = "global_density_name"
+    private fun keyFor(sourceId: SourceId) = "density_${sourceId.dbKey}"
+
+    private fun defaultFor(sourceId: SourceId): BrowseDensityMode = when (sourceId) {
+        SourceId.EHENTAI -> BrowseDensityMode.INFO_LIST
+        SourceId.NHENTAI -> BrowseDensityMode.GRID_2
+        SourceId.JMCOMIC -> BrowseDensityMode.GRID_2
+    }
 
     @Volatile
     private var globalFlow: MutableStateFlow<BrowseDensityMode>? = null
+
+    private val sourceFlows = HashMap<SourceId, MutableStateFlow<BrowseDensityMode>>()
 
     @Synchronized
     fun flow(context: Context): StateFlow<BrowseDensityMode> {
@@ -136,11 +146,32 @@ object BrowseDensityStore {
             .apply()
     }
 
-    fun flowFor(context: Context, @Suppress("UNUSED_PARAMETER") sourceId: SourceId): StateFlow<BrowseDensityMode> =
-        flow(context)
+    @Synchronized
+    fun flowFor(context: Context, sourceId: SourceId): StateFlow<BrowseDensityMode> {
+        sourceFlows[sourceId]?.let { return it.asStateFlow() }
+        val prefs = context.applicationContext.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val savedPerSite = prefs.getString(keyFor(sourceId), null)
+            ?.let { runCatching { BrowseDensityMode.valueOf(it) }.getOrNull() }
+        val initial = savedPerSite
+            ?: prefs.getString(KEY_GLOBAL, null)
+                ?.let { runCatching { BrowseDensityMode.valueOf(it) }.getOrNull() }
+                ?.takeIf { sourceId != SourceId.EHENTAI }
+            ?: defaultFor(sourceId)
+        val created = MutableStateFlow(initial)
+        sourceFlows[sourceId] = created
+        return created.asStateFlow()
+    }
 
-    fun setMode(context: Context, @Suppress("UNUSED_PARAMETER") sourceId: SourceId, mode: BrowseDensityMode) =
-        setGlobalMode(context, mode)
+    @Synchronized
+    fun setMode(context: Context, sourceId: SourceId, mode: BrowseDensityMode) {
+        val f = sourceFlows.getOrPut(sourceId) { MutableStateFlow(mode) }
+        f.value = mode
+        context.applicationContext
+            .getSharedPreferences(PREF, Context.MODE_PRIVATE)
+            .edit()
+            .putString(keyFor(sourceId), mode.name)
+            .apply()
+    }
 }
 
 private val DensityCardScrim = Brush.verticalGradient(
@@ -213,6 +244,7 @@ private fun UnifiedInfoListCard(
     }
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val cardBorder = remember(outlineColor) { BorderStroke(0.5.dp, outlineColor.copy(alpha = 0.24f)) }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -221,8 +253,11 @@ private fun UnifiedInfoListCard(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource, pressedScale = 0.985f)
             .clip(MaterialTheme.shapes.large)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
                     {
@@ -442,6 +477,7 @@ private fun UnifiedPosterCard(
     val cardShape = if (ultraCompact) PosterCardShapeUltra else PosterCardShapeNormal
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val cardBorder = remember(outlineColor) { BorderStroke(0.5.dp, outlineColor.copy(alpha = 0.24f)) }
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         shape = cardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -449,8 +485,11 @@ private fun UnifiedPosterCard(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
+            .tactilePressScale(interactionSource)
             .clip(cardShape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = ripple(),
                 onClick = onClick,
                 onLongClick = onLongClick?.let { cb ->
                     {

@@ -101,6 +101,28 @@
                 <data android:pathPrefix="/groups" />
                 <data android:pathPrefix="/random" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="e-hentai.org" />
+                <data android:host="exhentai.org" />
+                <data android:pathPattern="/g/.*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="18comic.vip" />
+                <data android:host="18comic.org" />
+                <data android:host="jmcomic.me" />
+                <data android:pathPattern="/album/.*" />
+                <data android:pathPattern="/photo/.*" />
+            </intent-filter>
         </activity>
 
         <activity

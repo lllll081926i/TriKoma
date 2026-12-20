@@ -383,7 +383,8 @@ public class Global {
                     .writeTimeout(15, TimeUnit.SECONDS)
                     .callTimeout(40, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true),
-                appCtx
+                appCtx,
+                com.trikoma.app.sources.core.SourceId.NHENTAI
             ).build();
 
             client = baseClient.newBuilder()

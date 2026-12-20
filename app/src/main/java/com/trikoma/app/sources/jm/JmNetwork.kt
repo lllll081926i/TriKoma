@@ -459,7 +459,8 @@ object JmNetwork {
                     .writeTimeout(12, TimeUnit.SECONDS)
                     .callTimeout(25, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true),
-                context
+                context,
+                com.trikoma.app.sources.core.SourceId.JMCOMIC
             ).build().also { apiClientInstance = it }
         }
     }
@@ -477,7 +478,8 @@ object JmNetwork {
                     .writeTimeout(15, TimeUnit.SECONDS)
                     .callTimeout(40, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true),
-                context
+                context,
+                com.trikoma.app.sources.core.SourceId.JMCOMIC
             ).build().also { imageClientInstance = it }
         }
     }

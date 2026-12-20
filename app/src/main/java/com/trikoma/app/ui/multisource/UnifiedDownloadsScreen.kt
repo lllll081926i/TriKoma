@@ -165,36 +165,21 @@ fun UnifiedDownloadsScreen(
     LaunchedEffect(filterSource) { subBarVisible = true }
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
 
-    LaunchedEffect(downloadsVersion, nhCompletionVersion, filterSource, localRefreshNonce) {
+    LaunchedEffect(nhCompletionVersion) {
+        if (nhCompletionVersion > 0) {
+            withContext(Dispatchers.IO) {
+                MultiSourceStore.syncNhDownloadsFromDisk(force = true)
+            }
+        }
+    }
+
+    LaunchedEffect(downloadsVersion, filterSource, localRefreshNonce) {
         if (records.isEmpty()) isLoading = true
         records = withContext(Dispatchers.IO) {
-            val out = ArrayList<UnifiedDownloadRecord>()
-            if (filterSource != SourceId.NHENTAI) {
-                out.addAll(MultiSourceStore.getDownloads(filterSource))
-            }
             if (filterSource == null || filterSource == SourceId.NHENTAI) {
-                val root = Global.DOWNLOADFOLDER
-                val dirs = root?.listFiles()?.filter { it.isDirectory }.orEmpty()
-                for (dir in dirs) {
-                    val lg = runCatching { LocalGallery(dir) }.getOrNull() ?: continue
-                    if (!lg.isValid) continue
-                    val pageCnt = lg.pageCount.coerceAtLeast(0)
-                    out.add(
-                        UnifiedDownloadRecord(
-                            key = GalleryKey(SourceId.NHENTAI, lg.id.toString()),
-                            title = lg.title.ifBlank { dir.name },
-                            chapterTitle = "",
-                            coverUrl = lg.getPage(1)?.absolutePath.orEmpty(),
-                            dirPath = dir.absolutePath,
-                            status = UnifiedDownloadStatus.COMPLETED,
-                            downloadedCount = pageCnt,
-                            pageCount = pageCnt,
-                            updatedAt = dir.lastModified()
-                        )
-                    )
-                }
+                MultiSourceStore.syncNhDownloadsFromDisk(force = localRefreshNonce > 0)
             }
-            out.sortedByDescending { it.updatedAt }
+            MultiSourceStore.getDownloads(filterSource).sortedByDescending { it.updatedAt }
         }
         isLoading = false
     }
@@ -556,6 +541,7 @@ fun UnifiedDownloadsScreen(
                                 if (rec.dirPath.isNotBlank()) {
                                     runCatching { File(rec.dirPath).deleteRecursively() }
                                 }
+                                MultiSourceStore.deleteDownload(rec.key)
                             } else {
                                 MultiSourceDownloader.deleteDownload(rec)
                             }

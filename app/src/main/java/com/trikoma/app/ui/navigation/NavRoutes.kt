@@ -35,7 +35,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 sealed interface NClientRoute : NavKey {
     @Serializable
-    data class BrowseRoute(val transferKey: String? = null) : NClientRoute
+    data class BrowseRoute(
+        val transferKey: String? = null,
+        val query: String? = null
+    ) : NClientRoute
 
     @Serializable
     data object FavoritesRoute : NClientRoute

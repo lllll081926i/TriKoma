@@ -207,7 +207,8 @@ fun UnifiedDetailScreen(
     onOpenRelated: (UnifiedGallerySummary) -> Unit,
     onOpenLinkedGallery: (GalleryKey) -> Unit = {},
     onOpenComments: (UnifiedGalleryDetail) -> Unit,
-    onOpenAccountHub: () -> Unit
+    onOpenAccountHub: () -> Unit,
+    onFavoriteMutated: (SourceId) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -215,13 +216,17 @@ fun UnifiedDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val downloadsVersion by MultiSourceStore.downloadsVersion.collectAsStateWithLifecycle()
 
-    var detail by remember(sourceId, galleryId) { mutableStateOf<UnifiedGalleryDetail?>(null) }
-    var isLoading by remember(sourceId, galleryId) { mutableStateOf(true) }
+    val cachedDetail = remember(sourceId, galleryId) {
+        com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId)
+    }
+    var detail by remember(sourceId, galleryId) { mutableStateOf(cachedDetail) }
+    var isLoading by remember(sourceId, galleryId) { mutableStateOf(cachedDetail == null) }
     var errorMsg by remember(sourceId, galleryId) { mutableStateOf<String?>(null) }
     var lastReadInfo by remember(sourceId, galleryId) { mutableStateOf<Pair<String, Int>?>(null) }
     var readChapters by remember(sourceId, galleryId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var downloadedChapters by remember(sourceId, galleryId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var reverseChapters by remember(sourceId, galleryId) { mutableStateOf(false) }
+    var showFullChapterName by remember(sourceId, galleryId) { mutableStateOf(false) }
     var chapterGroupIdx by remember(sourceId, galleryId) { mutableIntStateOf(0) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var titleExpanded by rememberSaveable(sourceId.dbKey, galleryId) { mutableStateOf(false) }
@@ -245,12 +250,36 @@ fun UnifiedDetailScreen(
     var showArchiverDialog by remember { mutableStateOf(false) }
     var ehArchiverInfo by remember { mutableStateOf<EhArchiverInfo?>(null) }
 
+    // 本地乐观更新实时回写 UnifiedDetailCache，并检测收藏变化自动失效收藏页分桶缓存
+    var lastCachedFavState by remember(sourceId, galleryId) {
+        mutableStateOf(cachedDetail?.let { Triple(it.isFavorited, it.favoriteSlot, it.favoriteNote) })
+    }
+    LaunchedEffect(detail) {
+        val d = detail ?: return@LaunchedEffect
+        com.trikoma.app.settings.UnifiedDetailCache.put(d)
+        val curFav = Triple(d.isFavorited, d.favoriteSlot, d.favoriteNote)
+        val prev = lastCachedFavState
+        if (prev != null && prev != curFav) {
+            onFavoriteMutated(sourceId)
+        }
+        lastCachedFavState = curFav
+    }
+
     LaunchedEffect(sourceId, galleryId, token, reloadNonce) {
-        isLoading = true
         errorMsg = null
         lastReadInfo = withContext(Dispatchers.IO) { MultiSourceStore.getLastReadChapter(sourceId, galleryId) }
         readChapters = withContext(Dispatchers.IO) { MultiSourceStore.getReadChapters(sourceId, galleryId) }
 
+        val freshCached = if (reloadNonce == 0) {
+            com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId)
+        } else null
+        if (freshCached != null) {
+            detail = freshCached
+            isLoading = false
+            return@LaunchedEffect
+        }
+
+        isLoading = detail == null
         val result = when (sourceId) {
             SourceId.JMCOMIC -> JmApiClient.fetchAlbumDetail(context, galleryId)
             SourceId.EHENTAI -> EhApiClient.fetchGalleryDetail(context, galleryId, token)
@@ -258,6 +287,7 @@ fun UnifiedDetailScreen(
         }
         result.onSuccess { d ->
             detail = d
+            com.trikoma.app.settings.UnifiedDetailCache.put(d)
             if (Global.isKeepHistory()) {
                 withContext(Dispatchers.IO) {
                     MultiSourceStore.upsertHistory(
@@ -270,7 +300,9 @@ fun UnifiedDetailScreen(
                 }
             }
         }.onFailure { err ->
-            errorMsg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+            if (detail == null) {
+                errorMsg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+            }
         }
         isLoading = false
     }
@@ -1126,18 +1158,36 @@ fun UnifiedDetailScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Row(verticalAlignment = Alignment.CenterVertically) {
+                                            TextButton(
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showFullChapterName = !showFullChapterName
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.chapter_display_toggle),
+                                                    fontWeight = if (showFullChapterName) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
                                             if (sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
-                                                TextButton(onClick = { showChapterDownloadDialog = true }) {
+                                                TextButton(
+                                                    onClick = { showChapterDownloadDialog = true },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
                                                     Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(4.dp))
+                                                    Spacer(Modifier.width(3.dp))
                                                     Text(stringResource(R.string.detail_select_chapters))
                                                 }
                                             }
-                                            TextButton(onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                reverseChapters = !reverseChapters
-                                                chapterGroupIdx = 0
-                                            }) {
+                                            TextButton(
+                                                onClick = {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    reverseChapters = !reverseChapters
+                                                    chapterGroupIdx = 0
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            ) {
                                                 Icon(Icons.Rounded.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(Modifier.width(2.dp))
                                                 Text(stringResource(if (reverseChapters) R.string.detail_order_desc else R.string.detail_order_asc))
@@ -1158,7 +1208,9 @@ fun UnifiedDetailScreen(
                                         }
                                     }
                                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                                        val cols = if (maxWidth >= 420.dp) 5 else 4
+                                        val cols = remember(d.chapters, maxWidth, showFullChapterName) {
+                                            computeAdaptiveChapterColumns(d.chapters, maxWidth.value, showFullChapterName)
+                                        }
                                         val rows = remember(displayChapters, cols) { displayChapters.chunked(cols) }
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1173,6 +1225,14 @@ fun UnifiedDetailScreen(
                                                         val isLast = !ch.isPageJumpChapter && lastReadInfo?.first == ch.chapterId
                                                         val hasRead = !ch.isPageJumpChapter && readChapters.containsKey(ch.chapterId)
                                                         val dlStatus = if (ch.isPageJumpChapter) null else downloadedChapters[ch.chapterId]
+                                                        val fallbackText = stringResource(R.string.chapter_index_format, ch.index + 1)
+                                                        val chapterLabel = remember(ch.title, fallbackText, showFullChapterName) {
+                                                            formatChapterGridLabel(
+                                                                rawTitle = ch.title,
+                                                                fallback = fallbackText,
+                                                                showFullName = showFullChapterName
+                                                            )
+                                                        }
                                                         Surface(
                                                             onClick = {
                                                                 if (ch.isPageJumpChapter) {
@@ -1198,7 +1258,7 @@ fun UnifiedDetailScreen(
                                                                 horizontalArrangement = Arrangement.Center,
                                                                 modifier = Modifier
                                                                     .fillMaxWidth()
-                                                                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                                                                    .padding(horizontal = 6.dp, vertical = 9.dp)
                                                             ) {
                                                                 if (ch.isPageJumpChapter && ch.sortLabel.isNotBlank()) {
                                                                     Text(
@@ -1211,10 +1271,10 @@ fun UnifiedDetailScreen(
                                                                     )
                                                                 }
                                                                 Text(
-                                                                    text = ch.title,
+                                                                    text = chapterLabel,
                                                                     style = MaterialTheme.typography.labelMedium,
                                                                     color = if (isLast) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                                                    maxLines = 1,
+                                                                    maxLines = if (showFullChapterName) 2 else 1,
                                                                     overflow = TextOverflow.Ellipsis
                                                                 )
                                                                 if (dlStatus == UnifiedDownloadStatus.COMPLETED) {
@@ -1496,6 +1556,14 @@ fun UnifiedDetailScreen(
                                 )
                                 .padding(horizontal = 6.dp)
                         ) {
+                            val dockFavScaleAnim = remember { Animatable(1f) }
+                            LaunchedEffect(d.isFavorited) {
+                                if (d.isFavorited) {
+                                    dockFavScaleAnim.animateTo(0.84f, NClientMotion.fastEffects())
+                                    dockFavScaleAnim.animateTo(1.18f, NClientMotion.fastSpatial())
+                                    dockFavScaleAnim.animateTo(1f, NClientMotion.fastSpatial())
+                                }
+                            }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1541,7 +1609,13 @@ fun UnifiedDetailScreen(
                                             SourceId.NHENTAI -> Unit
                                         }
                                     },
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .graphicsLayer {
+                                            val s = dockFavScaleAnim.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                 ) {
                                     Icon(
                                         imageVector = if (d.isFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,

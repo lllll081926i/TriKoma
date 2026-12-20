@@ -164,7 +164,7 @@ fun SettingsScreen(
     section: SettingsSection = SettingsSection.MAIN,
     showBackButton: Boolean = false,
     onBack: () -> Unit = {},
-    @Suppress("UNUSED_PARAMETER") onOpenSubSection: (SettingsSection) -> Unit = {},
+    onOpenSubSection: (SettingsSection) -> Unit = {},
     onOpenApiKey: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -178,30 +178,14 @@ fun SettingsScreen(
     val prefs = remember(appContext) { appContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
     val mainListState = rememberLazyListState()
 
-    var activeSection by rememberSaveable(section) { mutableStateOf(section) }
+    val activeSection = section
     var tabletSelectedSection by rememberSaveable {
         mutableStateOf(if (section == SettingsSection.MAIN) SettingsSection.APPEARANCE else section)
     }
     val predictiveBackEnabled by CacheLimitManager.predictiveBackEnabled.collectAsStateWithLifecycle()
-    val predictiveOffset = remember { androidx.compose.animation.core.Animatable(0f) }
-    var predictiveEdge by remember { mutableIntStateOf(0) }
-    val density = androidx.compose.ui.platform.LocalDensity.current
-
-    PredictiveBackHandler(enabled = predictiveBackEnabled && !isTabletDualPane && activeSection != SettingsSection.MAIN) { flow ->
-        try {
-            flow.collect { event ->
-                predictiveEdge = event.swipeEdge
-                predictiveOffset.snapTo(event.progress)
-            }
-            predictiveOffset.snapTo(0f)
-            activeSection = SettingsSection.MAIN
-        } catch (_: CancellationException) {
-            predictiveOffset.animateTo(0f, NClientMotion.snappySpring())
-        }
-    }
-    BackHandler(enabled = !predictiveBackEnabled && !isTabletDualPane && activeSection != SettingsSection.MAIN) {
-        activeSection = SettingsSection.MAIN
-    }
+    val doubleBackExitEnabled by CacheLimitManager.doubleBackExitEnabled.collectAsStateWithLifecycle()
+    val siteProxyOverrides by com.trikoma.app.settings.ProxyManager.siteOverrides.collectAsStateWithLifecycle()
+    var siteProxyDialogSource by remember { mutableStateOf<SourceId?>(null) }
 
     val themeConfig by ThemeStateHolder.config.collectAsStateWithLifecycle()
     var themeMode by remember(themeConfig.mode) { mutableStateOf(themeConfig.mode) }
@@ -267,18 +251,7 @@ fun SettingsScreen(
     val settingsBackdrop = rememberLayerBackdrop()
 
     Scaffold(
-        modifier = modifier.then(
-            if (predictiveOffset.value > 0.001f) {
-                Modifier.graphicsLayer {
-                    val p = predictiveOffset.value
-                    val scale = 1f - p * 0.05f
-                    scaleX = scale
-                    scaleY = scale
-                    val shiftPx = with(density) { 28.dp.toPx() }
-                    translationX = if (predictiveEdge == androidx.activity.BackEventCompat.EDGE_RIGHT) -p * shiftPx else p * shiftPx
-                }
-            } else Modifier
-        ),
+        modifier = modifier,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
@@ -301,7 +274,7 @@ fun SettingsScreen(
                     SettingsSection.MAIN -> {
                         val onPickCat: (SettingsSection) -> Unit = { sec ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (isTabletDualPane) tabletSelectedSection = sec else activeSection = sec
+                            if (isTabletDualPane) tabletSelectedSection = sec else onOpenSubSection(sec)
                         }
                         // 1. 三站账号总览
                         item(key = "sec_account") {
@@ -459,16 +432,9 @@ fun SettingsScreen(
                                     value = cacheSizeText,
                                     onClick = {
                                         scope.launch {
-                                            runCatching { com.bumptech.glide.Glide.get(appContext).clearMemory() }
-                                            runCatching { com.trikoma.app.ui.components.CoverBitmapL1Cache.evictAll() }
+                                            com.trikoma.app.settings.AppCacheRegistry.clearMemoryCaches(appContext)
                                             withContext(Dispatchers.IO) {
-                                                runCatching { com.bumptech.glide.Glide.get(appContext).clearDiskCache() }
-                                                runCatching { Global.evictHttpCache(appContext) }
-                                                appContext.cacheDir.listFiles()?.forEach { child ->
-                                                    if (child.name != "updates" && child.name != "http_cache") {
-                                                        Global.recursiveDelete(child)
-                                                    }
-                                                }
+                                                com.trikoma.app.settings.AppCacheRegistry.clearDiskCaches(appContext)
                                             }
                                             cacheVersion++
                                             snackbarHostState.showSnackbar(appContext.getString(R.string.cache_cleared))
@@ -567,16 +533,32 @@ fun SettingsScreen(
                                     onCheckedChange = { next ->
                                         CacheLimitManager.setPredictiveBackEnabled(appContext, next)
                                     },
+                                    showDivider = true
+                                )
+                                SettingsSwitchRow(
+                                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    title = stringResource(R.string.settings_double_back_exit),
+                                    checked = doubleBackExitEnabled,
+                                    onCheckedChange = { next ->
+                                        CacheLimitManager.setDoubleBackExitEnabled(appContext, next)
+                                    },
                                     showDivider = false
                                 )
                             }
                         }
                     }
 
-                    // Level-2: 浏览与历史（具体阅读器设置已全部收敛至阅读器内设置面板）
+                    // Level-2: 浏览与历史（全局标题语言偏好对 nHentai 与 E-Hentai 统一生效）
                     SettingsSection.READER -> {
                         item(key = "sec_reader") {
                             SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Title,
+                                    title = stringResource(R.string.change_title_type),
+                                    value = stringArrayResource(R.array.title_type_array)
+                                        .getOrElse(Global.getTitleType().ordinal) { "" },
+                                    onClick = { showTitleTypeSheet = true }
+                                )
                                 PrefSwitchRow(
                                     title = stringResource(R.string.show_gallery_titles),
                                     key = stringResource(R.string.preference_key_show_titles),
@@ -734,13 +716,14 @@ fun SettingsScreen(
                     // 站点独立设置：nHentai
                     SettingsSection.SITE_NHENTAI -> {
                         item(key = "sec_site_nh") {
+                            val nhProxySummary = (siteProxyOverrides[SourceId.NHENTAI]
+                                ?: com.trikoma.app.settings.SiteProxyOverride()).summaryText()
                             SettingsCardContainer {
                                 SingleRowValueItem(
-                                    icon = Icons.Rounded.Title,
-                                    title = stringResource(R.string.change_title_type),
-                                    value = stringArrayResource(R.array.title_type_array)
-                                        .getOrElse(Global.getTitleType().ordinal) { "" },
-                                    onClick = { showTitleTypeSheet = true }
+                                    icon = Icons.Rounded.Language,
+                                    title = stringResource(R.string.settings_site_proxy),
+                                    value = nhProxySummary,
+                                    onClick = { siteProxyDialogSource = SourceId.NHENTAI }
                                 )
                                 PrefSwitchRow(
                                     title = stringResource(R.string.remove_ignored_galleries),
@@ -800,7 +783,15 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                            val ehProxySummary = (siteProxyOverrides[SourceId.EHENTAI]
+                                ?: com.trikoma.app.settings.SiteProxyOverride()).summaryText()
                             SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Language,
+                                    title = stringResource(R.string.settings_site_proxy),
+                                    value = ehProxySummary,
+                                    onClick = { siteProxyDialogSource = SourceId.EHENTAI }
+                                )
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.settings_eh_ex_mode),
                                     checked = ehSession.useExHentai,
@@ -862,7 +853,15 @@ fun SettingsScreen(
                             val currentLatency = remember(apiHost, probeResults) {
                                 probeResults.firstOrNull { it.host.equals(apiHost, ignoreCase = true) && it.reachable }?.latencyMs
                             }
+                            val jmProxySummary = (siteProxyOverrides[SourceId.JMCOMIC]
+                                ?: com.trikoma.app.settings.SiteProxyOverride()).summaryText()
                             SettingsCardContainer {
+                                SingleRowValueItem(
+                                    icon = Icons.Rounded.Language,
+                                    title = stringResource(R.string.settings_site_proxy),
+                                    value = jmProxySummary,
+                                    onClick = { siteProxyDialogSource = SourceId.JMCOMIC }
+                                )
                                 SingleRowValueItem(
                                     icon = Icons.Rounded.Wifi,
                                     title = stringResource(R.string.settings_jm_image_line),
@@ -946,26 +945,12 @@ fun SettingsScreen(
                         .layerBackdrop(settingsBackdrop),
                     contentAlignment = Alignment.TopCenter
                 ) {
-                    AnimatedContent(
-                        targetState = activeSection,
-                        transitionSpec = {
-                            if (targetState != SettingsSection.MAIN) {
-                                (slideInHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeIn()) togetherWith
-                                    fadeOut(NClientMotion.exitTween())
-                            } else {
-                                (fadeIn(NClientMotion.enterTween()) + scaleIn(initialScale = 0.96f)) togetherWith
-                                    (slideOutHorizontally(NClientMotion.snappySpring()) { it / 6 } + fadeOut())
-                            }
-                        },
-                        label = "settingsLevelTransition"
-                    ) { currentSection ->
-                        renderSectionList(
-                            currentSection,
-                            Modifier
-                                .fillMaxSize()
-                                .widthIn(max = 760.dp)
-                        )
-                    }
+                    renderSectionList(
+                        activeSection,
+                        Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 760.dp)
+                    )
                 }
 
                 // 顶层悬浮液态玻璃顶栏（玻璃返回球 + 液态玻璃标题胶囊，实时折射下方滚过的卡片）
@@ -981,13 +966,7 @@ fun SettingsScreen(
                     ) {
                         if (activeSection != SettingsSection.MAIN || showBackButton) {
                             LiquidGlassIconButton(
-                                onClick = {
-                                    if (activeSection != SettingsSection.MAIN) {
-                                        activeSection = SettingsSection.MAIN
-                                    } else {
-                                        onBack()
-                                    }
-                                }
+                                onClick = onBack
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.ArrowBack,
@@ -1291,6 +1270,16 @@ fun SettingsScreen(
                 }
             },
             onDismiss = { showDownloadManualPathDialog = false }
+        )
+    }
+
+    siteProxyDialogSource?.let { targetSource ->
+        com.trikoma.app.ui.multisource.SiteProxyOverrideDialog(
+            sourceId = targetSource,
+            onDismiss = { siteProxyDialogSource = null },
+            onSaved = {
+                scope.launch { snackbarHostState.showSnackbar(appContext.getString(R.string.settings_proxy_saved)) }
+            }
         )
     }
 }

@@ -458,6 +458,8 @@ object EhApiClient {
     fun getLastResolvedNl(gid: String, pageOneBased: Int): String =
         resolvedPageCache.get("$gid:$pageOneBased")?.reloadNl.orEmpty()
 
+    fun hasShowKey(gid: String): Boolean = !showKeyCache.get(gid).isNullOrBlank()
+
     /**
      * 2~3 步高速解图引擎：
      * 1. 若是 MPV 链接走 imagedispatch；
@@ -555,7 +557,54 @@ object EhApiClient {
             }
         }
         val res = if (showKeyCache.get(gid).isNullOrBlank() && reloadNl.isBlank()) {
+            // 锁内双重检查：首个请求拉完 HTML 并写入 showKey 后，后续排队页直接拿到 showKey 退出锁并走快速 showpage JSON 路径，彻底杜绝串行排队雪崩
+            var fastShowKey: String? = null
+            var lockedResult: EhResolvedImage? = null
             mutex.withLock {
+                resolvedPageCache.get(cacheId)?.takeIf { it.imageUrl.isNotBlank() }?.let {
+                    lockedResult = it
+                    return@withLock
+                }
+                val nowKey = showKeyCache.get(gid)
+                if (!nowKey.isNullOrBlank() && resolvedImgKey.isNotBlank()) {
+                    fastShowKey = nowKey
+                    return@withLock
+                }
+                val html = getHtml(context, htmlUrl)
+                lockedResult = EhParsers.parseImagePageHtml(html).also {
+                    if (it.showKey.isNotBlank()) showKeyCache.put(gid, it.showKey)
+                }
+            }
+            val locked = lockedResult
+            val showKey = fastShowKey
+            if (locked != null) {
+                locked
+            } else if (!showKey.isNullOrBlank() && resolvedImgKey.isNotBlank()) {
+                try {
+                    val payload = buildJsonObject {
+                        put("method", "showpage")
+                        put("gid", gid.toLongOrNull() ?: 0L)
+                        put("page", pageOneBased)
+                        put("imgkey", resolvedImgKey)
+                        put("showkey", showKey)
+                    }.toString()
+                    val fastRes = EhParsers.parseShowPageJson(postApiJson(context, isEx, payload))
+                    if (fastRes.imageUrl.isNotBlank()) {
+                        fastRes
+                    } else {
+                        val html = getHtml(context, htmlUrl)
+                        EhParsers.parseImagePageHtml(html).also {
+                            if (it.showKey.isNotBlank()) showKeyCache.put(gid, it.showKey)
+                        }
+                    }
+                } catch (_: EhKeyMismatchException) {
+                    showKeyCache.remove(gid)
+                    val html = getHtml(context, htmlUrl)
+                    EhParsers.parseImagePageHtml(html).also {
+                        if (it.showKey.isNotBlank()) showKeyCache.put(gid, it.showKey)
+                    }
+                }
+            } else {
                 val html = getHtml(context, htmlUrl)
                 EhParsers.parseImagePageHtml(html).also {
                     if (it.showKey.isNotBlank()) showKeyCache.put(gid, it.showKey)

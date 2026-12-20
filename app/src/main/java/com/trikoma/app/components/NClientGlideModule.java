@@ -66,17 +66,17 @@ public final class NClientGlideModule extends AppGlideModule {
 
         long diskLimit = CacheLimitManager.getGlideDiskCacheLimitBytes(context);
 
-        // 提升网络与磁盘并发线程数（默认磁盘仅单线程），彻底消除快速上下滑动时的磁盘解码排队卡顿
+        // 合理控制网络与磁盘并发线程数，避免 8 路并发解码/解扰争抢 CPU 引发首屏集体阻塞
         builder
             .setSourceExecutor(
                 GlideExecutor.newSourceBuilder()
-                    .setThreadCount(isLowRam ? 4 : 8)
+                    .setThreadCount(isLowRam ? 3 : 4)
                     .setName("glide-net")
                     .build()
             )
             .setDiskCacheExecutor(
                 GlideExecutor.newDiskCacheBuilder()
-                    .setThreadCount(isLowRam ? 2 : 4)
+                    .setThreadCount(isLowRam ? 2 : 3)
                     .setName("glide-disk")
                     .build()
             )
