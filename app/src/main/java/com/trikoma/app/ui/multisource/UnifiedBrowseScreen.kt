@@ -258,8 +258,8 @@ fun UnifiedBrowseScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var subBarVisible by remember(sourceId) { mutableStateOf(true) }
 
-    val gridState = rememberLazyGridState()
-    val promoteListState = rememberLazyListState()
+    val gridState = androidx.compose.runtime.key(sourceId) { rememberLazyGridState() }
+    val promoteListState = androidx.compose.runtime.key(sourceId) { rememberLazyListState() }
     val isPromoteTab = sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0
     val showScrollToTop by remember(isPromoteTab) {
         derivedStateOf {
@@ -487,7 +487,13 @@ fun UnifiedBrowseScreen(
     }
 
     // 按 Tab 独立缓存：切到已加载的 Tab 零重载秒切，仅在首次进入、筛选签名变化或缓存超过 TTL 时请求网络
+    var lastObservedSig by remember(sourceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(currentSignature) {
+        val sigChanged = lastObservedSig != null && lastObservedSig != currentSignature
+        lastObservedSig = currentSignature
+        if (sigChanged) {
+            if (isPromoteTab) promoteListState.scrollToItem(0) else gridState.scrollToItem(0)
+        }
         if (sourceId == SourceId.JMCOMIC && cacheState.jmCategories.isEmpty()) {
             launch { JmApiClient.fetchCategories(context).onSuccess { cacheState.jmCategories = it } }
         }

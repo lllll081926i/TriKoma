@@ -375,8 +375,9 @@ fun FavoritesScreen(
     }
 
     var displayedGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
+    val cloudSnapshot = cloudGalleries.toList()
     LaunchedEffect(
-        cloudGalleries.size,
+        cloudSnapshot,
         folderSnapshotGalleries,
         galleryFolderMap,
         stateOverrides,
@@ -385,7 +386,7 @@ fun FavoritesScreen(
         selectedFolderId,
         searchQuery
     ) {
-        val cloudCopy = cloudGalleries.toList()
+        val cloudCopy = cloudSnapshot
         val folderCopy = folderSnapshotGalleries
         val mapCopy = galleryFolderMap
         val overridesCopy = stateOverrides

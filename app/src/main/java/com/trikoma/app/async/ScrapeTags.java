@@ -33,7 +33,7 @@ import okhttp3.ResponseBody;
 public class ScrapeTags extends Worker {
     private static final String UNIQUE_WORK_NAME = "nclient_scrape_tags";
     private static final long DAYS_UNTIL_SCRAPE = 7L;
-    private static final String DATA_FOLDER = "https://raw.githubusercontent.com/maxwai/NClientV3/main/data/";
+    private static final String DATA_FOLDER = "https://raw.githubusercontent.com/lllll081926i/TriKoma/main/data/";
     private static final String TAGS = DATA_FOLDER + "tags.json";
     private static final String VERSION = DATA_FOLDER + "tagsVersion";
 

@@ -215,7 +215,9 @@ fun UnifiedFavoritesScreen(
         mutableStateOf(favoritesViewModel.getCachedSlots(sourceId))
     }
 
+    val effectiveUseEx = sourceId == SourceId.EHENTAI && ehSession.useExHentai
     val bucketSignature = remember(
+        sourceId,
         mode,
         selectedSlotId,
         sortKey,
@@ -223,7 +225,7 @@ fun UnifiedFavoritesScreen(
         ehSearchName,
         ehSearchTags,
         ehSearchNote,
-        ehSession.useExHentai
+        effectiveUseEx
     ) {
         favoritesViewModel.buildUnifiedSignature(
             mode = mode,
@@ -233,7 +235,7 @@ fun UnifiedFavoritesScreen(
             ehSearchName = ehSearchName,
             ehSearchTags = ehSearchTags,
             ehSearchNote = ehSearchNote,
-            useEx = ehSession.useExHentai
+            useEx = effectiveUseEx
         )
     }
     val activeBucket = remember(sourceId, bucketSignature) {
@@ -281,7 +283,7 @@ fun UnifiedFavoritesScreen(
         subBarVisible = true
     }
 
-    val gridState = rememberLazyGridState()
+    val gridState = androidx.compose.runtime.key(sourceId) { rememberLazyGridState() }
     TrackScrollDirection(gridState) { scrollingUp ->
         subBarVisible = scrollingUp
         onScrollDirectionChanged(scrollingUp)
@@ -418,19 +420,39 @@ fun UnifiedFavoritesScreen(
         }
     }
 
-    LaunchedEffect(sourceId, bucketSignature, isLoggedIn) {
+    val accountIdentity = remember(sourceId, ehSession.memberId, jmProfile.uid) {
+        when (sourceId) {
+            SourceId.EHENTAI -> ehSession.memberId
+            SourceId.JMCOMIC -> jmProfile.uid
+            SourceId.NHENTAI -> ""
+        }
+    }
+    var lastAppliedBucketSig by remember(sourceId) { mutableStateOf<String?>(null) }
+    var lastAccountIdentity by remember(sourceId) { mutableStateOf(accountIdentity) }
+    LaunchedEffect(sourceId, bucketSignature, isLoggedIn, accountIdentity) {
         selectionMode = false
         selectedGids.clear()
-        val cachedSlots = favoritesViewModel.getCachedSlots(sourceId)
-        if (cachedSlots.isNotEmpty() && slots.isEmpty()) {
-            slots = cachedSlots
+        val accountChanged = lastAccountIdentity != accountIdentity
+        if (accountChanged) {
+            lastAccountIdentity = accountIdentity
+            slots = emptyList()
+            favoritesViewModel.invalidateSource(sourceId)
         }
+        val sigChanged = lastAppliedBucketSig != null && lastAppliedBucketSig != bucketSignature
+        lastAppliedBucketSig = bucketSignature
         if (!isLoggedIn) {
+            slots = emptyList()
+            favoritesViewModel.invalidateSource(sourceId)
             load(reset = true)
             return@LaunchedEffect
         }
-        // 命中 ViewModel 内新鲜分桶缓存时秒开零重载（返回详情或切 Tab 零闪烁）
+        val cachedSlots = favoritesViewModel.getCachedSlots(sourceId)
+        if (cachedSlots.isNotEmpty()) {
+            slots = cachedSlots
+        }
+        // 命中 ViewModel 内新鲜分桶缓存时秒开零重载；若用户切换了筛选/收藏夹则滚回顶部
         if (favoritesViewModel.isBucketFresh(activeBucket)) {
+            if (sigChanged) gridState.scrollToItem(0)
             isLoading = false
             isRefreshing = false
             errorMsg = null

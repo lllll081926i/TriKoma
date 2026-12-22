@@ -86,8 +86,11 @@ internal suspend fun verifyAndSaveNhApiKey(context: Context, rawKey: String): Bo
             Global.getClient(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext false
                 AuthStore.saveApiKey(context, trimmed, true)
-                User.createUser(context, null)
-                runCatching { LoadTags(context).start() }
+                User.createUser(context) { user ->
+                    if (user != null) {
+                        runCatching { LoadTags(context).start() }
+                    }
+                }
                 true
             }
         } catch (e: Exception) {

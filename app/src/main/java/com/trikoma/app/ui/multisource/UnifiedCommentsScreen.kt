@@ -138,6 +138,7 @@ fun UnifiedCommentsScreen(
     galleryId: String,
     token: String,
     title: String,
+    ehForceEx: Boolean? = null,
     onBack: () -> Unit,
     onOpenAccountHub: (() -> Unit)? = null
 ) {
@@ -162,7 +163,7 @@ fun UnifiedCommentsScreen(
     var submitting by remember { mutableStateOf(false) }
     var ehApiUid by remember { mutableStateOf(0L) }
     var ehApiKey by remember { mutableStateOf("") }
-    var ehIsEx by remember { mutableStateOf(EhCookieStore.isExMode(context)) }
+    var ehIsEx by remember(ehForceEx) { mutableStateOf(ehForceEx ?: EhCookieStore.isExMode(context)) }
 
     val authVersion by AuthStateStore.authVersion.collectAsStateWithLifecycle()
     val ehSession by EhCookieStore.session.collectAsStateWithLifecycle()
@@ -213,7 +214,7 @@ fun UnifiedCommentsScreen(
                 }
                 SourceId.EHENTAI -> {
                     if (ehApiKey.isBlank()) {
-                        EhApiClient.fetchGalleryDetail(context, galleryId, token).onSuccess { d ->
+                        EhApiClient.fetchGalleryDetail(context, galleryId, token, forceEx = ehForceEx ?: ehIsEx).onSuccess { d ->
                             ehApiUid = d.ehApiUid
                             ehApiKey = d.ehApiKey
                             ehIsEx = d.ehIsEx

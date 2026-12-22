@@ -565,6 +565,73 @@ fun JmSignInDialog(
 }
 
 /**
+ * 安全压缩/下采样本地图片用于 E-Hentai 以图搜图，避免高像素大图整图读入内存引发 OOM，同时保留准确 MIME 与扩展名。
+ */
+private fun prepareImageForEhLookup(context: Context, uri: android.net.Uri): Triple<ByteArray, String, String>? = runCatching {
+    val cr = context.contentResolver
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+    val rawW = bounds.outWidth
+    val rawH = bounds.outHeight
+    val maxSide = 1280
+    if (rawW > 0 && rawH > 0) {
+        var sample = 1
+        while ((rawW / sample) > maxSide * 2 || (rawH / sample) > maxSide * 2) {
+            sample *= 2
+        }
+        val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+        val decoded = cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: return@runCatching null
+        try {
+            val scale = minOf(1f, maxSide.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1))
+            val target = if (scale < 0.99f) {
+                android.graphics.Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else decoded
+            try {
+                val out = java.io.ByteArrayOutputStream()
+                target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) null else Triple(bytes, "search.jpg", "image/jpeg")
+            } finally {
+                if (target !== decoded) target.recycle()
+            }
+        } finally {
+            decoded.recycle()
+        }
+    } else {
+        // 无法读取尺寸时限流最多读取 4MB，按实际 MIME 上传
+        val mime = cr.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+        val ext = when {
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("gif") -> "gif"
+            else -> "jpg"
+        }
+        val out = java.io.ByteArrayOutputStream()
+        cr.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (total < 4 * 1024 * 1024) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                total += n
+            }
+        }
+        val bytes = out.toByteArray()
+        if (bytes.isEmpty()) null else Triple(bytes, "search.$ext", mime)
+    }
+}.getOrNull()
+
+/**
  * E-Hentai / ExHentai 以图搜图弹窗（选择本地图片 → upld.e-hentai.org/image_lookup.php）。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -584,15 +651,16 @@ fun EhImageSearchDialog(
         scope.launch {
             searching = true
             errorMsg = null
-            val bytes = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            val prepared = withContext(Dispatchers.IO) {
+                prepareImageForEhLookup(context, uri)
             }
-            if (bytes == null || bytes.isEmpty()) {
+            if (prepared == null) {
                 errorMsg = context.getString(R.string.failed)
                 searching = false
                 return@launch
             }
-            EhApiClient.searchByImage(context, bytes).onSuccess { page ->
+            val (bytes, fileName, mimeType) = prepared
+            EhApiClient.searchByImage(context, bytes, fileName = fileName, mimeType = mimeType).onSuccess { page ->
                 results = page.items
                 if (page.items.isEmpty()) errorMsg = context.getString(R.string.no_similar_found)
             }.onFailure { err ->

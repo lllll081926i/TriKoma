@@ -125,9 +125,9 @@ fun UnifiedHistoryScreen(
                 out.addAll(MultiSourceStore.getHistory(filter))
             }
             if (filter == null || filter == SourceId.NHENTAI) {
-                val nhList = runCatching { Queries.HistoryTable.getHistory() }.getOrDefault(emptyList())
-                val now = System.currentTimeMillis()
-                nhList.forEachIndexed { idx, sg ->
+                val nhList = runCatching { Queries.HistoryTable.getHistoryWithTimestamps() }.getOrDefault(emptyList())
+                nhList.forEach { entry ->
+                    val sg = entry.gallery
                     out.add(
                         UnifiedHistoryRecord(
                             key = GalleryKey(SourceId.NHENTAI, sg.id.toString()),
@@ -136,7 +136,7 @@ fun UnifiedHistoryScreen(
                             subtitle = "#${sg.id}",
                             pageCount = 0,
                             lastChapterId = "",
-                            time = now - idx * 1000L
+                            time = entry.time
                         )
                     )
                 }

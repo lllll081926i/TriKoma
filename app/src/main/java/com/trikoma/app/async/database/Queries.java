@@ -57,6 +57,14 @@ public class Queries {
         db = database;
     }
 
+    @Nullable
+    private static SQLiteDatabase activeDb() {
+        SQLiteDatabase current = db;
+        if (current != null && current.isOpen()) return current;
+        current = com.trikoma.app.settings.Database.ensureOpen();
+        return (current != null && current.isOpen()) ? current : null;
+    }
+
     public static int getColumnFromName(Cursor cursor, String name) {
         return cursor.getColumnIndex(name);
     }
@@ -373,7 +381,10 @@ public class Queries {
             return getFilterCursor(query, type, online, sortByName, -1);
         }
 
+        @Nullable
         public static Cursor getFilterCursor(@NonNull String query, TagType type, boolean online, boolean sortByName, int limit) {
+            SQLiteDatabase database = activeDb();
+            if (database == null) return null;
             //create query
             StringBuilder sql = new StringBuilder("SELECT * FROM ").append(TABLE_NAME);
             sql.append(" WHERE ");
@@ -399,7 +410,7 @@ public class Queries {
             list.add("" + TagV2.getMinCount());               //minium tags (always provided)
             if (!query.isEmpty()) list.add('%' + query + '%');    //query
             if (type != null) list.add("" + type.getId());      //type of the tag
-            return db.rawQuery(sql.toString(), list.toArray(new String[0]));
+            return database.rawQuery(sql.toString(), list.toArray(new String[0]));
         }
 
         /**
@@ -408,8 +419,10 @@ public class Queries {
          * @param type The type to fetch
          */
         public static List<Tag> getAllTagOfType(TagType type) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || type == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + TYPE + " = ? AND " + COUNT + " >= ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + type.getId(), "" + TagV2.getMinCount()}));
+            return getTagsFromCursor(database.rawQuery(query, new String[]{"" + type.getId(), "" + TagV2.getMinCount()}));
         }
 
         /**
@@ -418,8 +431,10 @@ public class Queries {
          * @param type The type to fetch
          */
         public static List<Tag> getTrueAllType(TagType type) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || type == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + TYPE + " = ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + type.getId()}));
+            return getTagsFromCursor(database.rawQuery(query, new String[]{"" + type.getId()}));
         }
 
         /**
@@ -427,41 +442,45 @@ public class Queries {
          * Uses literal `status != 0` when querying ACCEPTED/AVOIDED so SQLite partial index `idx_tags_status` hits 100%.
          */
         public static List<Tag> getAllStatus(TagStatus status) {
-            if (db == null || !db.isOpen()) return new ArrayList<>();
+            SQLiteDatabase database = activeDb();
+            if (database == null || status == null) return new ArrayList<>();
             int ord = status.ordinal();
             String query = (ord != 0)
                 ? "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + STATUS + " = " + ord
                 : "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " = 0";
-            return getTagsFromCursor(db.rawQuery(query, null));
+            return getTagsFromCursor(database.rawQuery(query, null));
         }
 
         /**
          * Returns a List of all tags which are AVOIDED or ACCEPTED (hits partial index `idx_tags_status`).
          */
         public static List<Tag> getAllFiltered() {
-            if (db == null || !db.isOpen()) return new ArrayList<>();
+            SQLiteDatabase database = activeDb();
+            if (database == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0";
-            return getTagsFromCursor(db.rawQuery(query, null));
+            return getTagsFromCursor(database.rawQuery(query, null));
         }
 
         /**
          * Returns a List of all tags which are AVOIDED or ACCEPTED of a specific type (hits partial index `idx_tags_status`).
          */
         public static List<Tag> getAllFilteredByType(TagType type) {
-            if (db == null || !db.isOpen()) return new ArrayList<>();
+            SQLiteDatabase database = activeDb();
+            if (database == null || type == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + TYPE + " = ?";
-            return getTagsFromCursor(db.rawQuery(query, new String[]{"" + type.getId()}));
+            return getTagsFromCursor(database.rawQuery(query, new String[]{"" + type.getId()}));
         }
 
         /**
          * Counts preferred/avoided tags via partial index without allocating Tag objects.
          */
         public static int countPreferred(boolean includeAvoided) {
-            if (db == null || !db.isOpen()) return 0;
+            SQLiteDatabase database = activeDb();
+            if (database == null) return 0;
             String query = includeAvoided
                 ? "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0"
                 : "SELECT COUNT(*) FROM " + TABLE_NAME + " WHERE " + STATUS + " != 0 AND " + STATUS + " = " + TagStatus.ACCEPTED.ordinal();
-            try (Cursor c = db.rawQuery(query, null)) {
+            try (Cursor c = database.rawQuery(query, null)) {
                 return c.moveToFirst() ? c.getInt(0) : 0;
             }
         }
@@ -470,8 +489,10 @@ public class Queries {
          * Returns a List of all tags which have been blacklisted from the site
          */
         public static List<Tag> getAllOnlineBlacklisted() {
+            SQLiteDatabase database = activeDb();
+            if (database == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + ONLINE + " = 1";
-            List<Tag> t = getTagsFromCursor(db.rawQuery(query, null));
+            List<Tag> t = getTagsFromCursor(database.rawQuery(query, null));
             for (Tag t1 : t) t1.setStatus(TagStatus.AVOIDED);
             return t;
         }
@@ -480,8 +501,10 @@ public class Queries {
          * Returns true if the tag has been blacklisted form the main site
          */
         public static boolean isBlackListed(Tag tag) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || tag == null) return false;
             String query = "SELECT " + IDTAG + " FROM " + TABLE_NAME + " WHERE " + IDTAG + "=? AND " + ONLINE + "=1";
-            try (Cursor c = db.rawQuery(query, new String[]{"" + tag.getId()})) {
+            try (Cursor c = database.rawQuery(query, new String[]{"" + tag.getId()})) {
                 return c.moveToFirst();
             }
         }
@@ -491,8 +514,10 @@ public class Queries {
          */
         @Nullable
         public static Tag getTagById(int id) {
+            SQLiteDatabase database = activeDb();
+            if (database == null) return null;
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + IDTAG + " = ?";
-            try (Cursor c = db.rawQuery(query, new String[]{"" + id})) {
+            try (Cursor c = database.rawQuery(query, new String[]{"" + id})) {
                 Tag t = null;
                 if (c.moveToFirst()) t = cursorToTag(c);
                 return t;
@@ -500,32 +525,36 @@ public class Queries {
         }
 
         public static void updateStatus(int id, TagStatus status) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || status == null) return;
             ContentValues values = new ContentValues(1);
             values.put(STATUS, status.ordinal());
-            db.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + id}, SQLiteDatabase.CONFLICT_IGNORE);
+            database.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + id}, SQLiteDatabase.CONFLICT_IGNORE);
         }
 
         /**
          * Update status and count of a specific tag in a single transaction.
          */
         public static int updateTag(Tag tag) {
-            if (db == null || !db.isOpen() || tag == null) return 0;
-            db.beginTransactionNonExclusive();
+            SQLiteDatabase database = activeDb();
+            if (database == null || tag == null) return 0;
+            database.beginTransactionNonExclusive();
             try {
                 insert(tag);
                 ContentValues values = new ContentValues(2);
                 values.put(STATUS, tag.getStatus().ordinal());
                 values.put(COUNT, tag.getCount());
-                int updated = db.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + tag.getId()}, SQLiteDatabase.CONFLICT_IGNORE);
-                db.setTransactionSuccessful();
+                int updated = database.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + tag.getId()}, SQLiteDatabase.CONFLICT_IGNORE);
+                database.setTransactionSuccessful();
                 return updated;
             } finally {
-                db.endTransaction();
+                database.endTransaction();
             }
         }
 
         public static void insert(Tag tag, boolean replace) {
-
+            SQLiteDatabase database = activeDb();
+            if (database == null || tag == null || tag.getType() == null) return;
             ContentValues values = new ContentValues(5);
             values.put(IDTAG, tag.getId());
             values.put(NAME, tag.getName());
@@ -533,7 +562,7 @@ public class Queries {
             values.put(COUNT, tag.getCount());
             values.put(STATUS, tag.getStatus().ordinal());
 
-            db.insertWithOnConflict(TABLE_NAME, null, values, replace ? SQLiteDatabase.CONFLICT_REPLACE : SQLiteDatabase.CONFLICT_IGNORE);
+            database.insertWithOnConflict(TABLE_NAME, null, values, replace ? SQLiteDatabase.CONFLICT_REPLACE : SQLiteDatabase.CONFLICT_IGNORE);
         }
 
         public static void insert(Tag tag) {
@@ -632,6 +661,7 @@ public class Queries {
         }
 
         public static void updateBlacklistedTag(Tag tag, boolean online) {
+            if (db == null || !db.isOpen() || tag == null) return;
             ContentValues values = new ContentValues(1);
             values.put(ONLINE, online ? 1 : 0);
             db.updateWithOnConflict(TABLE_NAME, values, IDTAG + "=?", new String[]{"" + tag.getId()}, SQLiteDatabase.CONFLICT_IGNORE);
@@ -687,8 +717,10 @@ public class Queries {
          * Get the first <code>count</code> tags of <code>type</code>, ordered by tag count
          */
         public static List<Tag> getTopTags(TagType type, int count) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || type == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + TYPE + "=? ORDER BY " + COUNT + " DESC LIMIT ?;";
-            Cursor cursor = db.rawQuery(query, new String[]{"" + type.getId(), "" + count});
+            Cursor cursor = database.rawQuery(query, new String[]{"" + type.getId(), "" + count});
             return TagTable.getTagsFromCursor(cursor);
         }
 
@@ -699,9 +731,11 @@ public class Queries {
          */
         @Nullable
         public static TagStatus getStatus(Tag tag) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || tag == null) return null;
             String query = "SELECT " + STATUS + " FROM " + TABLE_NAME +
                 " WHERE " + IDTAG + " =?";
-            try (Cursor c = db.rawQuery(query, new String[]{"" + tag.getId()})) {
+            try (Cursor c = database.rawQuery(query, new String[]{"" + tag.getId()})) {
                 TagStatus status = null;
                 if (c.moveToFirst()) {
                     status = TagStatus.values()[c.getInt(0)];
@@ -711,9 +745,12 @@ public class Queries {
             }
         }
 
+        @Nullable
         public static Tag getTagFromTagName(String name) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || name == null) return null;
             Tag tag = null;
-            try (Cursor cursor = db.query(TABLE_NAME, null, NAME + "=?", new String[]{name}, null, null, null)) {
+            try (Cursor cursor = database.query(TABLE_NAME, null, NAME + "=?", new String[]{name}, null, null, null)) {
                 if (cursor.moveToFirst()) tag = cursorToTag(cursor);
                 return tag;
             }
@@ -725,9 +762,10 @@ public class Queries {
          */
         public static TagList getTagsFromListOfInt(String tagString) {
             TagList tags = new TagList();
-            if (tagString == null || tagString.trim().isEmpty()) return tags;
+            SQLiteDatabase database = activeDb();
+            if (database == null || tagString == null || tagString.trim().isEmpty()) return tags;
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + IDTAG + " IN (" + tagString + ")";
-            try (Cursor cursor = db.rawQuery(query, null)) {
+            try (Cursor cursor = database.rawQuery(query, null)) {
                 if (cursor.moveToFirst()) {
                     int nameIdx = cursor.getColumnIndex(NAME);
                     int countIdx = cursor.getColumnIndex(COUNT);
@@ -753,9 +791,11 @@ public class Queries {
          * Return a list of tags which contain name and are of a certain type
          */
         public static List<Tag> search(String name, TagType type) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || name == null || type == null) return new ArrayList<>();
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + NAME + " LIKE ? AND " + TYPE + "=?";
             LogUtility.d(query);
-            Cursor c = db.rawQuery(query, new String[]{'%' + name + '%', "" + type.getId()});
+            Cursor c = database.rawQuery(query, new String[]{'%' + name + '%', "" + type.getId()});
             return getTagsFromCursor(c);
         }
 
@@ -764,11 +804,14 @@ public class Queries {
          *
          * @return The Tag if found, null otehrwise
          */
+        @Nullable
         public static Tag searchTag(String name, TagType type) {
+            SQLiteDatabase database = activeDb();
+            if (database == null || name == null || type == null) return null;
             Tag tag = null;
             String query = "SELECT * FROM " + TABLE_NAME + " WHERE " + NAME + " = ? AND " + TYPE + "=?";
             LogUtility.d(query);
-            try (Cursor c = db.rawQuery(query, new String[]{name, "" + type.getId()})) {
+            try (Cursor c = database.rawQuery(query, new String[]{name, "" + type.getId()})) {
                 if (c.moveToFirst()) tag = cursorToTag(c);
                 return tag;
             }
@@ -922,8 +965,19 @@ public class Queries {
             "`time` INT NOT NULL" +
             ");";
 
+        public static final class HistoryEntry {
+            @NonNull
+            public final SimpleGallery gallery;
+            public final long time;
+
+            public HistoryEntry(@NonNull SimpleGallery gallery, long time) {
+                this.gallery = gallery;
+                this.time = time;
+            }
+        }
+
         public static void addGallery(SimpleGallery gallery) {
-            if (gallery.getId() <= 0) return;
+            if (db == null || !db.isOpen() || gallery == null || gallery.getId() <= 0) return;
             ContentValues values = new ContentValues(5);
             values.put(ID, gallery.getId());
             values.put(MEDIAID, gallery.getMediaId());
@@ -936,6 +990,7 @@ public class Queries {
 
         public static List<SimpleGallery> getHistory() {
             ArrayList<SimpleGallery> galleries = new ArrayList<>();
+            if (db == null || !db.isOpen()) return galleries;
             try (Cursor c = db.query(TABLE_NAME, null, null, null, null, null, TIME + " DESC", "" + Global.getMaxHistory())) {
                 if (c.moveToFirst()) {
                     do {
@@ -945,6 +1000,24 @@ public class Queries {
                 galleries.trimToSize();
             }
             return galleries;
+        }
+
+        @NonNull
+        public static List<HistoryEntry> getHistoryWithTimestamps() {
+            ArrayList<HistoryEntry> entries = new ArrayList<>();
+            if (db == null || !db.isOpen()) return entries;
+            try (Cursor c = db.query(TABLE_NAME, null, null, null, null, null, TIME + " DESC", "" + Global.getMaxHistory())) {
+                int timeIdx = c.getColumnIndex(TIME);
+                if (c.moveToFirst()) {
+                    do {
+                        SimpleGallery sg = new SimpleGallery(c);
+                        long ts = timeIdx >= 0 ? c.getLong(timeIdx) : 0L;
+                        entries.add(new HistoryEntry(sg, ts));
+                    } while (c.moveToNext());
+                }
+                entries.trimToSize();
+            }
+            return entries;
         }
 
         public static void emptyHistory() {
@@ -1246,7 +1319,7 @@ public class Queries {
         static final String PAGE = "page";
 
         public static void insert(int id, int page) {
-            if (id < 0) return;
+            if (id < 0 || db == null || !db.isOpen()) return;
             ContentValues values = new ContentValues(2);
             values.put(ID_GALLERY, id);
             values.put(PAGE, page);
@@ -1255,7 +1328,7 @@ public class Queries {
         }
 
         public static int pageFromId(int id) {
-            if (id < 0) return -1;
+            if (id < 0 || db == null || !db.isOpen()) return -1;
             int val = -1;
             try (Cursor c = db.query(TABLE_NAME, new String[]{PAGE}, ID_GALLERY + "= ?", new String[]{"" + id}, null, null, null)) {
                 if (c.moveToFirst())
@@ -1291,6 +1364,7 @@ public class Queries {
         }
 
         public static void remove(int id) {
+            if (db == null || !db.isOpen()) return;
             db.delete(TABLE_NAME, ID_GALLERY + "= ?", new String[]{"" + id});
         }
 
@@ -1338,11 +1412,15 @@ public class Queries {
         }
 
         public static void remove(int id) {
+            if (db == null || !db.isOpen()) return;
             db.delete(TABLE_NAME, GALLERY + "=?", new String[]{"" + id});
         }
 
         @NonNull
         public static Status getStatus(int id) {
+            if (db == null || !db.isOpen()) {
+                return StatusManager.getByName(StatusManager.DEFAULT_STATUS);
+            }
             try (Cursor cursor = db.query(TABLE_NAME, new String[]{NAME}, GALLERY + "=?", new String[]{"" + id}, null, null, null)) {
                 Status status;
                 if (cursor.moveToFirst())
@@ -1358,6 +1436,7 @@ public class Queries {
         }
 
         public static void update(Status oldStatus, Status newStatus) {
+            if (db == null || !db.isOpen() || oldStatus == null || newStatus == null) return;
             ContentValues values = new ContentValues(1);
             values.put(NAME, newStatus.name);
             values.put(TIME, new Date().getTime());
@@ -1393,6 +1472,7 @@ public class Queries {
         }
 
         public static int getCountPerStatus(String name) {
+            if (db == null || !db.isOpen() || name == null) return 0;
             String query = String.format("SELECT COUNT(*) FROM %s WHERE %s = ?",
                 StatusMangaTable.TABLE_NAME,
                 StatusMangaTable.NAME);
@@ -1450,6 +1530,7 @@ public class Queries {
         }
 
         public static void removeStatus(String name) {
+            if (db == null || !db.isOpen() || name == null) return;
             db.delete(TABLE_NAME, NAME + "=?", new String[]{name});
         }
     }
@@ -1468,6 +1549,7 @@ public class Queries {
         static final String COLOR = "color";
 
         public static void insert(Status status) {
+            if (db == null || !db.isOpen() || status == null) return;
             ContentValues values = new ContentValues(2);
             values.put(NAME, status.name);
             values.put(COLOR, status.color);
@@ -1487,6 +1569,7 @@ public class Queries {
         }
 
         public static void initStatuses() {
+            if (db == null || !db.isOpen()) return;
             try (Cursor cursor = db.rawQuery("SELECT * FROM " + TABLE_NAME, null)) {
                 if (cursor.moveToFirst()) {
                     int nameIdx = cursor.getColumnIndex(NAME);

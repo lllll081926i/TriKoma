@@ -1332,15 +1332,17 @@ fun GalleryDetailScreen(
                             }
                             scope.launch {
                                 val saved = withContext(Dispatchers.IO) {
+                                    val screenDir = Global.SCREENFOLDER
+                                        ?: File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, "TriKoma/Screen").apply { mkdirs() }
                                     if (fileModel is File && fileModel.exists()) {
-                                        Utility.copyFile(fileModel, File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.$ext"))
+                                        Utility.copyFile(fileModel, File(screenDir, "${gallery.id}-$oneBased.$ext"))
                                     } else {
                                         val rm = Glide.with(appCtx)
                                         val future = rm.downloadOnly().load(fileModel).submit()
                                         try {
                                             val cachedFile = future.get()
                                             if (cachedFile != null && cachedFile.exists()) {
-                                                Utility.copyFile(cachedFile, File(Global.SCREENFOLDER, "${gallery.id}-$oneBased.$ext"))
+                                                Utility.copyFile(cachedFile, File(screenDir, "${gallery.id}-$oneBased.$ext"))
                                             } else false
                                         } catch (e: Exception) {
                                             LogUtility.e("Error saving page", e)

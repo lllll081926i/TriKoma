@@ -187,7 +187,7 @@ fun ZoomReaderScreen(
     gallery: GenericGallery,
     directory: GalleryFolder?,
     initialPageZeroBased: Int,
-    externalPageDeltaTrigger: Pair<Int, Long>,
+    readerPageDeltaFlow: kotlinx.coroutines.flow.SharedFlow<Pair<Int, Long>>,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -432,11 +432,12 @@ fun ZoomReaderScreen(
         selectDirectionMode(next)
     }
 
-    // 硬件按键（音量键/方向键/PageDown）始终执行逻辑翻页，不被 RTL 反向翻转
-    LaunchedEffect(externalPageDeltaTrigger) {
-        val (delta, timestamp) = externalPageDeltaTrigger
-        if (timestamp > 0L && delta != 0) {
-            stepLogicalPage(delta > 0)
+    // 硬件按键（音量键/方向键/PageDown）直接消费 SharedFlow，零外层状态重组
+    LaunchedEffect(readerPageDeltaFlow) {
+        readerPageDeltaFlow.collect { (delta, timestamp) ->
+            if (timestamp > 0L && delta != 0) {
+                stepLogicalPage(delta > 0)
+            }
         }
     }
 
@@ -444,8 +445,10 @@ fun ZoomReaderScreen(
     // - 条漫仅将后 1 页预加载进 L1 内存（与 WebtoonStripPage 严格同参数 + dontAnimate），其余更远页仅 downloadOnly() 预热磁盘零堆占用！
     // - 水平单页全部 downloadOnly() 预热磁盘，由 Telephoto 子采样解码，避免挤爆 20MB L1 内存缓存。
     // - 追踪活跃预加载 Target，滑离窗口或退出阅读器立即 clear() 取消在途请求。
-    val screenWidthPx = remember(appContext) {
-        appContext.resources.displayMetrics.widthPixels.coerceIn(720, 1280)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val screenWidthPx = remember(configuration.screenWidthDp, density.density) {
+        with(density) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(720, 1280)
     }
     val maxStripHeightPx = remember(screenWidthPx) {
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
@@ -633,7 +636,9 @@ fun ZoomReaderScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             scope.launch {
                                 val ok = withCurrentImageFile { src, ext ->
-                                    val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.$ext")
+                                    val dir = Global.SCREENFOLDER
+                                        ?: File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "TriKoma/Screen").apply { mkdirs() }
+                                    val out = File(dir, "${gallery.id}-${currentPageIndex + 1}.$ext")
                                     Utility.copyFile(src, out)
                                 }
                                 statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
@@ -1228,7 +1233,7 @@ private fun WebtoonStripPage(
         var builder = rm.load(model)
             .override(screenWidthPx, maxStripHeightPx)
             .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-            .priority(Priority.HIGH)
+            .priority(Priority.IMMEDIATE)
 
         if (angle != 0) {
             builder = builder.transform(Rotate(angle))

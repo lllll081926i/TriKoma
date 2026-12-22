@@ -407,6 +407,22 @@ public class GalleryDownloaderV2 {
         return false;
     }
 
+    public synchronized void updateRangeAndReset(@Nullable Gallery newGallery, int newStart, int newEnd) {
+        if (newGallery != null) {
+            this.gallery = newGallery;
+            this.title = Gallery.getPathTitle(newGallery.getTitle(), this.context.getString(R.string.download_gallery));
+            this.thumbnail = newGallery.getCover();
+        }
+        if (newStart >= 0 && newEnd >= newStart) {
+            this.start = newStart;
+            this.end = newEnd;
+        }
+        this.initialized = false;
+        this.urls.clear();
+        this.remainingCount.set(0);
+        this.status = Status.NOT_STARTED;
+    }
+
     public synchronized void initDownload() {
         if (initialized || gallery == null) return;
         initialized = true;

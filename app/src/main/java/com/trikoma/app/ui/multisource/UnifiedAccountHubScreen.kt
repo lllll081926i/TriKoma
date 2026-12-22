@@ -124,7 +124,6 @@ import com.trikoma.app.settings.Login
 import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.eh.EhApiClient
 import com.trikoma.app.sources.eh.EhCookieStore
-import com.trikoma.app.sources.eh.EhNativeLoginResult
 import com.trikoma.app.sources.eh.EhQuotaInfo
 import com.trikoma.app.sources.jm.JmApiClient
 import com.trikoma.app.sources.jm.JmNetwork
@@ -976,7 +975,10 @@ fun UnifiedAccountHubScreen(
                         EhCookieStore.logout(context)
                         ehQuota = null
                     }
-                    SourceId.JMCOMIC -> JmNetwork.clearSession(context)
+                    SourceId.JMCOMIC -> {
+                        JmNetwork.clearSession(context)
+                        jmPassword = ""
+                    }
                 }
                 scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.logout)) }
             },
@@ -994,9 +996,15 @@ fun UnifiedAccountHubScreen(
     if (showEhWebLogin) {
         EhWebLoginDialog(
             onDismiss = { showEhWebLogin = false },
-            onLoggedIn = { cookies, ua ->
+            onLoggedIn = { cookies, ua, cfEh, cfEx ->
                 showEhWebLogin = false
-                EhCookieStore.updateCookies(context, cookies, userAgent = ua)
+                EhCookieStore.replaceSessionCookies(
+                    context = context,
+                    cookies = cookies,
+                    userAgent = ua,
+                    cfClearanceEh = cfEh,
+                    cfClearanceEx = cfEx
+                )
                 scope.launch {
                     snackbarHostState.showSnackbar(context.getString(R.string.signed_in_status))
                     EhApiClient.fetchUserProfile(context)
@@ -1054,7 +1062,7 @@ fun UnifiedAccountHubScreen(
                             cookieError = context.getString(R.string.eh_cookie_invalid)
                             return@Button
                         }
-                        EhCookieStore.updateCookies(context, parsed)
+                        EhCookieStore.replaceSessionCookies(context, parsed)
                         showEhCookieDialog = false
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(R.string.signed_in_status))
@@ -1167,7 +1175,7 @@ private fun SourceAccountCard(
 @Composable
 fun EhWebLoginDialog(
     onDismiss: () -> Unit,
-    onLoggedIn: (cookies: Map<String, String>, userAgent: String) -> Unit
+    onLoggedIn: (cookies: Map<String, String>, userAgent: String, cfClearanceEh: String?, cfClearanceEx: String?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1182,18 +1190,26 @@ fun EhWebLoginDialog(
         if (alreadyFinished) return true
         val cm = CookieManager.getInstance()
         runCatching { cm.flush() }
-        val combined = listOfNotNull(
-            cm.getCookie("https://forums.e-hentai.org"),
-            cm.getCookie("https://e-hentai.org"),
-            cm.getCookie("https://exhentai.org"),
-            url?.let { cm.getCookie(it) }
-        ).joinToString("; ")
-        val parsed = EhCookieStore.parseImportedCookies(combined)
-        val memberId = parsed["ipb_member_id"].orEmpty()
-        val passHash = parsed["ipb_pass_hash"].orEmpty()
+        val forumsMap = EhCookieStore.parseImportedCookies(cm.getCookie("https://forums.e-hentai.org").orEmpty())
+        val ehMap = EhCookieStore.parseImportedCookies(cm.getCookie("https://e-hentai.org").orEmpty())
+        val exMap = EhCookieStore.parseImportedCookies(cm.getCookie("https://exhentai.org").orEmpty())
+        val curMap = EhCookieStore.parseImportedCookies(url?.let { cm.getCookie(it) }.orEmpty())
+
+        // 分域保存 cf_clearance，防止 forums / e-hentai / exhentai 互相覆盖
+        val cfEh = ehMap["cf_clearance"] ?: forumsMap["cf_clearance"]
+        val cfEx = exMap["cf_clearance"]
+        val merged = LinkedHashMap<String, String>()
+        merged.putAll(forumsMap)
+        merged.putAll(ehMap)
+        merged.putAll(exMap)
+        merged.putAll(curMap)
+        merged.remove("cf_clearance")
+
+        val memberId = merged["ipb_member_id"].orEmpty()
+        val passHash = merged["ipb_pass_hash"].orEmpty()
         if (memberId.isNotBlank() && memberId != "0" && passHash.isNotBlank()) {
             alreadyFinished = true
-            onLoggedIn(parsed, capturedUa)
+            onLoggedIn(merged, capturedUa, cfEh, cfEx)
             return true
         }
         if (notifyOnMiss) {
@@ -1303,7 +1319,14 @@ fun EhWebLoginDialog(
                                 }
                             }
                         }
-                        loadUrl("https://forums.e-hentai.org/index.php?act=Login")
+                        // 先彻底清理 WebView 旧 Cookie，回调完成后再加载登录页，防止首次请求携带残留凭据
+                        val targetUrl = "https://forums.e-hentai.org/index.php?act=Login"
+                        cm.removeAllCookies {
+                            runCatching { cm.flush() }
+                            if (webViewRef === this) {
+                                loadUrl(targetUrl)
+                            }
+                        }
                     }
                 },
                 onRelease = { wv ->

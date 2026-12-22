@@ -94,6 +94,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -199,7 +200,8 @@ fun UnifiedReaderScreen(
     initialPageZeroBased: Int,
     initialDetail: UnifiedGalleryDetail? = null,
     localFolderPath: String? = null,
-    externalPageDeltaTrigger: Pair<Int, Long> = 0 to 0L,
+    ehForceEx: Boolean? = null,
+    readerPageDeltaFlow: kotlinx.coroutines.flow.SharedFlow<Pair<Int, Long>>? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -212,7 +214,7 @@ fun UnifiedReaderScreen(
     val appThemeIsLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
 
     var detail by remember(sourceId, galleryId) { mutableStateOf(initialDetail) }
-    var activeChapterId by remember(sourceId, galleryId, initialChapterId) { mutableStateOf(initialChapterId) }
+    var activeChapterId by rememberSaveable(sourceId.dbKey, galleryId, initialChapterId) { mutableStateOf(initialChapterId) }
     var chapters by remember(sourceId, galleryId) { mutableStateOf(initialDetail?.chapters.orEmpty()) }
     var pages by remember(sourceId, galleryId, activeChapterId) { mutableStateOf<List<UnifiedPageRequest>>(emptyList()) }
     var isLoading by remember(sourceId, galleryId, activeChapterId) { mutableStateOf(true) }
@@ -237,17 +239,20 @@ fun UnifiedReaderScreen(
     var preloadCount by remember { mutableIntStateOf(Global.getOffscreenLimit().coerceIn(1, 7)) }
     var readerPrefVersion by remember { mutableIntStateOf(0) }
     val pageAngles = remember(activeChapterId) { mutableStateMapOf<Int, Int>() }
-    var currentPage by rememberSaveable(activeChapterId) { mutableIntStateOf(initialPageZeroBased.coerceAtLeast(0)) }
+    var currentPage by rememberSaveable(sourceId.dbKey, galleryId) { mutableIntStateOf(initialPageZeroBased.coerceAtLeast(0)) }
 
     val pageReloadNonces = remember(activeChapterId) { mutableStateMapOf<Int, Int>() }
     val pageCustomNl = remember(activeChapterId) { mutableStateMapOf<Int, String>() }
     val pageRatios = remember(activeChapterId) { mutableStateMapOf<Int, Float>() }
+    val prefetchedJmChapters = remember(galleryId) { ConcurrentHashMap<String, List<UnifiedPageRequest>>() }
 
     // 条漫模式全局双指缩放状态（与 ZoomReaderScreen 同一套物理手势）
     val webtoonZoom = rememberWebtoonZoomState()
 
-    val screenWidthPx = remember(appContext) {
-        appContext.resources.displayMetrics.widthPixels.coerceIn(720, 1440)
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenWidthPx = remember(configuration.screenWidthDp, density.density) {
+        with(density) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(720, 1440)
     }
     val maxStripHeightPx = remember(screenWidthPx) {
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
@@ -310,13 +315,17 @@ fun UnifiedReaderScreen(
         errorMsg = null
         webtoonZoom.reset()
 
-        val key = GalleryKey(sourceId, galleryId, token, activeChapterId)
+        val lookupChapterId = if (sourceId == SourceId.EHENTAI) "" else activeChapterId
+        val key = GalleryKey(sourceId, galleryId, token, lookupChapterId)
         val offlineFiles = withContext(Dispatchers.IO) {
             val explicit = localFolderPath?.takeIf { it.isNotBlank() }
                 ?.let { MultiSourceDownloader.listDownloadedPages(it) }
                 .orEmpty()
             if (explicit.isNotEmpty()) return@withContext explicit
             val dbRec = MultiSourceStore.findDownload(key)
+                ?: if (sourceId == SourceId.EHENTAI) {
+                    MultiSourceStore.getDownloadsForGallery(sourceId, galleryId).firstOrNull()
+                } else null
             if (dbRec != null) MultiSourceDownloader.listDownloadedPages(dbRec.dirPath) else emptyList()
         }
 
@@ -339,11 +348,13 @@ fun UnifiedReaderScreen(
                         chapters.firstOrNull()?.chapterId ?: galleryId
                     }
                     activeChapterId = targetChapter
-                    pages = JmApiClient.fetchChapterPages(context, targetChapter).getOrThrow()
+                    val prefetched = prefetchedJmChapters.remove(targetChapter)
+                    pages = prefetched ?: JmApiClient.fetchChapterPages(context, targetChapter).getOrThrow()
                     isLoading = false
                 }
                 SourceId.EHENTAI -> {
-                    val d = detail ?: EhApiClient.fetchGalleryDetail(context, galleryId, token).getOrThrow().also { detail = it }
+                    val d = detail ?: EhApiClient.fetchGalleryDetail(context, galleryId, token, forceEx = ehForceEx)
+                        .getOrThrow().also { detail = it }
                     if (chapters.isEmpty() && d.chapters.isNotEmpty()) chapters = d.chapters
                     EhApiClient.cacheThumbnailsFromDetail(d)
 
@@ -389,22 +400,27 @@ fun UnifiedReaderScreen(
         }
     }
 
-    // 800ms 防抖持久化阅读进度 + 退出时立即落库最终页码（与 ZoomReaderScreen 一致）
+    // 800ms 防抖持久化阅读进度 + 退出阅读器时立即落库最终页码（切章时由 openChapter 显式先存旧章再归零，避免互相写坏）
     LaunchedEffect(currentPage, activeChapterId, pages.size) {
         if (pages.isNotEmpty()) {
             delay(800)
-            val key = GalleryKey(sourceId, galleryId, token, activeChapterId)
+            val saveChapterId = if (sourceId == SourceId.EHENTAI) "" else activeChapterId
+            val key = GalleryKey(sourceId, galleryId, token, saveChapterId)
             val pageToSave = currentPage
             withContext(Dispatchers.IO) {
                 MultiSourceStore.saveResumePage(key, pageToSave)
             }
         }
     }
-    DisposableEffect(sourceId, galleryId, activeChapterId) {
+    val latestChapterId by rememberUpdatedState(activeChapterId)
+    val latestPage by rememberUpdatedState(currentPage)
+    val latestHasPages by rememberUpdatedState(pages.isNotEmpty())
+    DisposableEffect(sourceId, galleryId) {
         onDispose {
-            if (pages.isNotEmpty()) {
-                val key = GalleryKey(sourceId, galleryId, token, activeChapterId)
-                val pageToSave = currentPage
+            if (latestHasPages) {
+                val saveChapterId = if (sourceId == SourceId.EHENTAI) "" else latestChapterId
+                val key = GalleryKey(sourceId, galleryId, token, saveChapterId)
+                val pageToSave = latestPage
                 UnifiedReaderIoScope.launch {
                     MultiSourceStore.saveResumePage(key, pageToSave)
                 }
@@ -611,10 +627,11 @@ fun UnifiedReaderScreen(
         applyReadMode(next)
     }
 
-    // 音量键翻页
-    LaunchedEffect(externalPageDeltaTrigger) {
-        val delta = externalPageDeltaTrigger.first
-        if (delta != 0) stepPage(delta)
+    // 音量键翻页：直接消费 SharedFlow，避免外层 NavEntry 维护 state 引起整页重组
+    LaunchedEffect(readerPageDeltaFlow) {
+        readerPageDeltaFlow?.collect { (delta, _) ->
+            if (delta != 0) stepPage(delta)
+        }
     }
 
     val isPageJumpChapters = remember(chapters) { chapters.any { it.isPageJumpChapter } }
@@ -636,8 +653,71 @@ fun UnifiedReaderScreen(
                 if (isVerticalStrip) listState.scrollToItem(idx) else pagerState.scrollToPage(idx)
             }
         } else {
-            activeChapterId = ch.chapterId
+            if (ch.chapterId == activeChapterId) return
+            // 先保存旧章节的真实页码，再切换章节并重置新章节起始页为 0
+            if (pages.isNotEmpty()) {
+                val oldChapterId = if (sourceId == SourceId.EHENTAI) "" else activeChapterId
+                val oldKey = GalleryKey(sourceId, galleryId, token, oldChapterId)
+                val oldPage = currentPage
+                UnifiedReaderIoScope.launch {
+                    MultiSourceStore.saveResumePage(oldKey, oldPage)
+                }
+            }
             currentPage = 0
+            activeChapterId = ch.chapterId
+        }
+    }
+
+    // JM 多章节条漫：接近章尾静默预取下一章，滑到底部自动续接下一章并弹出轻提示
+    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, currentPage, pages.size, nextChapter?.chapterId) {
+        if (sourceId != SourceId.JMCOMIC || !isVerticalStrip || isLoading || pages.isEmpty()) return@LaunchedEffect
+        val next = nextChapter?.takeUnless { it.isPageJumpChapter } ?: return@LaunchedEffect
+        if (currentPage < (pages.size - 3).coerceAtLeast(0)) return@LaunchedEffect
+        if (prefetchedJmChapters.containsKey(next.chapterId)) return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            val nextKey = GalleryKey(sourceId, galleryId, token, next.chapterId)
+            val offline = MultiSourceStore.findDownload(nextKey)
+                ?.let { MultiSourceDownloader.listDownloadedPages(it.dirPath) }
+                .orEmpty()
+            val nextPages: List<UnifiedPageRequest>? = if (offline.isNotEmpty()) {
+                offline.mapIndexed { idx, file -> UnifiedPageRequest.LocalFile(idx, file.absolutePath) }
+            } else {
+                JmApiClient.fetchChapterPages(appContext, next.chapterId).getOrNull()
+            }
+            if (!nextPages.isNullOrEmpty()) {
+                prefetchedJmChapters[next.chapterId] = nextPages
+                val firstPage = nextPages.first()
+                if (firstPage !is UnifiedPageRequest.LocalFile && Global.getDownloadPolicy() != Global.DataUsageType.NONE) {
+                    runCatching {
+                        Glide.with(appContext).downloadOnly()
+                            .load(resolveGlideModel(firstPage, "", 0))
+                            .priority(Priority.LOW)
+                            .preload()
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, pages.size, nextChapter?.chapterId) {
+        if (sourceId != SourceId.JMCOMIC || !isVerticalStrip || pages.isEmpty()) return@LaunchedEffect
+        val next = nextChapter?.takeUnless { it.isPageJumpChapter } ?: return@LaunchedEffect
+        var triggered = false
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val footerVisible = layout.visibleItemsInfo.any { it.key == "next_chapter_footer" }
+            footerVisible && !listState.canScrollForward && !listState.isScrollInProgress
+        }.collect { atBottom ->
+            if (atBottom && !triggered && !isLoading) {
+                delay(280)
+                val stillAtBottom = !listState.canScrollForward &&
+                    listState.layoutInfo.visibleItemsInfo.any { it.key == "next_chapter_footer" }
+                if (stillAtBottom && !triggered) {
+                    triggered = true
+                    statusBannerText = context.getString(R.string.reader_next_chapter_fmt, next.title)
+                    openChapter(next)
+                }
+            }
         }
     }
 

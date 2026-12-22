@@ -258,35 +258,49 @@ class MainActivity : GeneralActivity() {
         val segments = uri.pathSegments
 
         // 1. E-Hentai / ExHentai App Links (/g/{gid}/{token}/)
-        if (host.endsWith("e-hentai.org") || host.endsWith("exhentai.org")) {
+        if (host == "e-hentai.org" || host.endsWith(".e-hentai.org") ||
+            host == "exhentai.org" || host.endsWith(".exhentai.org")
+        ) {
             if (segments.size >= 3 && segments[0].equals("g", ignoreCase = true)) {
                 val gid = segments[1]
                 val token = segments[2]
                 if (gid.all(Char::isDigit) && token.isNotBlank()) {
+                    val isExLink = host == "exhentai.org" || host.endsWith(".exhentai.org")
                     return NClientRoute.UnifiedDetailRoute(
                         sourceId = SourceId.EHENTAI.dbKey,
                         galleryId = gid,
-                        token = token
+                        token = token,
+                        ehForceEx = isExLink
                     )
                 }
             }
             return null
         }
 
-        // 2. JMComic App Links (/album/{id} or /photo/{id})
-        if (host.contains("18comic") || host.contains("jmcomic") || host.contains("jm-") || host.contains("cdn")) {
-            if (segments.size >= 2 && (segments[0].equals("album", ignoreCase = true) || segments[0].equals("photo", ignoreCase = true))) {
+        // 2. JMComic App Links (/album/{id} or /photo/{id}) — 仅匹配已知 JM 域名
+        val isJmHost = host == "18comic.vip" || host.endsWith(".18comic.vip") ||
+            host == "18comic.org" || host.endsWith(".18comic.org") ||
+            host == "jmcomic.me" || host.endsWith(".jmcomic.me") ||
+            host == JmNetwork.activeApiHost.lowercase()
+        if (isJmHost) {
+            val isAlbum = segments.size >= 2 && segments[0].equals("album", ignoreCase = true)
+            val isPhoto = segments.size >= 2 && segments[0].equals("photo", ignoreCase = true)
+            if (isAlbum || isPhoto) {
                 val aid = segments[1].filter(Char::isDigit)
                 if (aid.isNotBlank()) {
                     return NClientRoute.UnifiedDetailRoute(
                         sourceId = SourceId.JMCOMIC.dbKey,
-                        galleryId = aid
+                        galleryId = aid,
+                        jmIsPhotoLink = isPhoto
                     )
                 }
             }
+            return null
         }
 
-        // 3. nHentai App Links
+        // 3. nHentai App Links — 显式校验 host 避免劫持第三方链接
+        val isNhHost = host == "nhentai.net" || host.endsWith(".nhentai.net")
+        if (!isNhHost) return null
         return when {
             segments.size >= 2 && segments[0].equals("g", ignoreCase = true) -> {
                 val gid = segments[1].toIntOrNull() ?: return null
@@ -359,6 +373,10 @@ class MainActivity : GeneralActivity() {
             browseViewModel.initializeFromIntentIfNeeded(intent = null, transferKey = null, forceReinit = false)
         }
 
+        val readerDeltaFlow = _readerPageDeltaFlow.asSharedFlow()
+        val searchShortcutFlow = _openSearchShortcutFlow.asSharedFlow()
+        val routeFlow = _pendingRouteFlow.asSharedFlow()
+
         setContent {
             NClientTheme {
                 NClientAdaptiveApp(
@@ -366,9 +384,9 @@ class MainActivity : GeneralActivity() {
                     unifiedBrowseViewModel = unifiedBrowseViewModel,
                     unifiedFavoritesViewModel = unifiedFavoritesViewModel,
                     startRoute = NClientRoute.BrowseRoute(null),
-                    readerPageDeltaFlow = _readerPageDeltaFlow.asSharedFlow(),
-                    openSearchShortcutFlow = _openSearchShortcutFlow.asSharedFlow(),
-                    pendingRouteFlow = _pendingRouteFlow.asSharedFlow(),
+                    readerPageDeltaFlow = readerDeltaFlow,
+                    openSearchShortcutFlow = searchShortcutFlow,
+                    pendingRouteFlow = routeFlow,
                     onReaderActiveChanged = { active -> isInReader = active }
                 )
             }
@@ -455,6 +473,7 @@ class MainActivity : GeneralActivity() {
     }
 
     private fun checkForUpdatesIfNeeded() {
+        if (!Global.shouldCheckForUpdates(this)) return
         AppUpdateManager.checkForUpdates(this, silent = true)
     }
 }
@@ -1024,10 +1043,6 @@ private fun NClientAdaptiveApp(
             }
 
             is NClientRoute.ReaderRoute -> NavEntry(key = key) {
-                var readerDelta by remember { mutableStateOf(0 to 0L) }
-                LaunchedEffect(readerPageDeltaFlow) {
-                    readerPageDeltaFlow.collect { delta -> readerDelta = delta }
-                }
                 var resolvedGallery by remember(key.transferKey, key.galleryId, key.localFolderPath) {
                     mutableStateOf(NavTransferCache.getGallery(key.transferKey))
                 }
@@ -1077,7 +1092,7 @@ private fun NClientAdaptiveApp(
                         gallery = readyGallery,
                         directory = resolvedFolder,
                         initialPageZeroBased = (key.initialPageOneBased - 1).coerceAtLeast(0),
-                        externalPageDeltaTrigger = readerDelta,
+                        readerPageDeltaFlow = readerPageDeltaFlow,
                         onBack = { navigator.goBack() }
                     )
                     recoveryError -> NClientTheme(forceDark = true, showPrivacyShield = false) {
@@ -1241,6 +1256,8 @@ private fun NClientAdaptiveApp(
                     galleryId = key.galleryId,
                     token = key.token,
                     initialSummary = initialSummary,
+                    ehForceEx = key.ehForceEx,
+                    jmIsPhotoLink = key.jmIsPhotoLink,
                     onBack = { navigator.goBack() },
                     onOpenReader = { detail, chapterId, pageZero ->
                         val dKey = NavTransferCache.putUnifiedDetail(detail)
@@ -1251,7 +1268,8 @@ private fun NClientAdaptiveApp(
                                 token = detail.key.token,
                                 chapterId = chapterId,
                                 initialPageZeroBased = pageZero,
-                                transferKey = dKey
+                                transferKey = dKey,
+                                ehForceEx = if (detail.key.sourceId == SourceId.EHENTAI) detail.ehIsEx else null
                             )
                         )
                     },
@@ -1290,7 +1308,8 @@ private fun NClientAdaptiveApp(
                                 sourceId = detail.key.sourceId.dbKey,
                                 galleryId = detail.key.galleryId,
                                 token = detail.key.token,
-                                title = detail.title
+                                title = detail.title,
+                                ehForceEx = if (detail.key.sourceId == SourceId.EHENTAI) detail.ehIsEx else null
                             )
                         )
                     },
@@ -1304,10 +1323,6 @@ private fun NClientAdaptiveApp(
             }
 
             is NClientRoute.UnifiedReaderRoute -> NavEntry(key = key) {
-                var readerDelta by remember { mutableStateOf(0 to 0L) }
-                LaunchedEffect(readerPageDeltaFlow) {
-                    readerPageDeltaFlow.collect { delta -> readerDelta = delta }
-                }
                 val cachedDetail = remember(key.transferKey) { NavTransferCache.getUnifiedDetail(key.transferKey) }
                 UnifiedReaderScreen(
                     sourceId = SourceId.fromKey(key.sourceId),
@@ -1317,7 +1332,8 @@ private fun NClientAdaptiveApp(
                     initialPageZeroBased = key.initialPageZeroBased,
                     initialDetail = cachedDetail,
                     localFolderPath = key.localFolderPath,
-                    externalPageDeltaTrigger = readerDelta,
+                    ehForceEx = key.ehForceEx,
+                    readerPageDeltaFlow = readerPageDeltaFlow,
                     onBack = { navigator.goBack() }
                 )
             }
@@ -1331,6 +1347,7 @@ private fun NClientAdaptiveApp(
                     galleryId = key.galleryId,
                     token = key.token,
                     title = key.title,
+                    ehForceEx = key.ehForceEx,
                     onBack = { navigator.goBack() },
                     onOpenAccountHub = {
                         navigator.navigate(NClientRoute.UnifiedAccountHubRoute(focusSource = key.sourceId))

@@ -470,6 +470,14 @@ fun SettingsScreen(
                                         }
                                     }
                                 )
+                                PrefSwitchRow(
+                                    title = stringResource(R.string.auto_check_updates),
+                                    key = stringResource(R.string.preference_key_check_update),
+                                    defaultVal = true,
+                                    refreshVersion = prefVersion,
+                                    onChanged = { prefVersion++ }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                 SingleRowValueItem(
                                     icon = Icons.Rounded.BugReport,
                                     title = stringResource(R.string.settings_feedback),

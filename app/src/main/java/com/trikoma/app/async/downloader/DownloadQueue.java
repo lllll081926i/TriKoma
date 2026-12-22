@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 public class DownloadQueue {
+    private static final Object QUEUE_LOCK = new Object();
     private static final List<GalleryDownloaderManager> downloadQueue = new CopyOnWriteArrayList<>();
     private static final CopyOnWriteArraySet<DownloadObserver> globalObservers = new CopyOnWriteArraySet<>();
 
@@ -39,22 +40,29 @@ public class DownloadQueue {
     };
 
     public static void add(GalleryDownloaderManager x) {
-        for (GalleryDownloaderManager manager : downloadQueue) {
-            if (x.downloader().getId() == manager.downloader().getId()) {
-                GalleryDownloaderV2 existing = manager.downloader();
-                if (existing.getStatus() == GalleryDownloaderV2.Status.DOWNLOADING) {
+        synchronized (QUEUE_LOCK) {
+            for (GalleryDownloaderManager manager : downloadQueue) {
+                if (x.downloader().getId() == manager.downloader().getId()) {
+                    GalleryDownloaderV2 existing = manager.downloader();
+                    if (existing.getStatus() == GalleryDownloaderV2.Status.DOWNLOADING) {
+                        return;
+                    }
+                    GalleryDownloaderV2 incoming = x.downloader();
+                    if (incoming.getStart() >= 0 && incoming.getEnd() >= incoming.getStart()) {
+                        existing.updateRangeAndReset(incoming.getGallery(), incoming.getStart(), incoming.getEnd());
+                    } else {
+                        existing.setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
+                    }
+                    givePriority(existing);
                     return;
                 }
-                existing.setStatus(GalleryDownloaderV2.Status.NOT_STARTED);
-                givePriority(existing);
-                return;
             }
+            x.downloader().addObserver(STATE_BRIDGE);
+            for (DownloadObserver observer : globalObservers) {
+                x.downloader().addObserver(observer);
+            }
+            downloadQueue.add(x);
         }
-        x.downloader().addObserver(STATE_BRIDGE);
-        for (DownloadObserver observer : globalObservers) {
-            x.downloader().addObserver(observer);
-        }
-        downloadQueue.add(x);
         DownloadQueueState.publishSnapshot(getDownloaders(), true);
         for (DownloadObserver observer : globalObservers) {
             observer.triggerUpdateProgress(x.downloader(), 0, Math.max(1, x.downloader().getEnd() - x.downloader().getStart() + 1));
@@ -109,19 +117,23 @@ public class DownloadQueue {
     }
 
     public static void remove(GalleryDownloaderV2 downloader, boolean cancel) {
-        GalleryDownloaderManager manager = findManagerFromDownloader(downloader);
-        if (manager == null) return;
-        if (cancel)
-            downloader.setStatus(GalleryDownloaderV2.Status.CANCELED);
-        downloadQueue.remove(manager);
+        synchronized (QUEUE_LOCK) {
+            GalleryDownloaderManager manager = findManagerFromDownloader(downloader);
+            if (manager == null) return;
+            if (cancel)
+                downloader.setStatus(GalleryDownloaderV2.Status.CANCELED);
+            downloadQueue.remove(manager);
+        }
         DownloadQueueState.publishSnapshot(getDownloaders(), true);
     }
 
     public static void givePriority(GalleryDownloaderV2 downloader) {
-        GalleryDownloaderManager manager = findManagerFromDownloader(downloader);
-        if (manager == null) return;
-        downloadQueue.remove(manager);
-        downloadQueue.add(0, manager);
+        synchronized (QUEUE_LOCK) {
+            GalleryDownloaderManager manager = findManagerFromDownloader(downloader);
+            if (manager == null) return;
+            downloadQueue.remove(manager);
+            downloadQueue.add(0, manager);
+        }
         DownloadQueueState.publishSnapshot(getDownloaders(), true);
     }
 

@@ -2,23 +2,19 @@
 
 ## Supported Versions
 
-Only the latest version is supported. The `pre28` versions are also not supported.
+Only the latest release on the `main` branch (`post28` flavor) is supported. Legacy `pre28` builds are not supported for security patches.
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please open a private security report in the [Security tab](https://github.com/maxwai/NClientV3/security) of the repo or send an email to [security.penny394@passmail.net](mailto:security.penny394@passmail.net) Please do not create a public issue for the vulnerability.
+If you discover a security vulnerability in TriKoma, please submit a private security report via the [GitHub Security Advisories tab](https://github.com/lllll081926i/TriKoma/security/advisories/new) of this repository. Please do not disclose unpatched vulnerabilities in public issues.
 
-Your email should include the following information:
+Please include:
 
-- A description of the vulnerability
-- Steps to reproduce the vulnerability
-- Possible impact of the vulnerability
-- Any suggested mitigation or remediation steps
-
-We will respond to your email as soon as possible and work with you to address any security issues.
-
-If there isn't a response within 5 working days (considering public holidays in Germany), please send a follow-up post or email, depending on how you reported the vulnerability.
+- A clear description of the vulnerability and affected component
+- Steps to reproduce or proof-of-concept
+- Potential security impact
+- Suggested mitigation or fix (if available)
 
 ## Language
 
-All reports must be done in English
+Reports may be submitted in English or Chinese.

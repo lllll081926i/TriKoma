@@ -106,10 +106,13 @@ class MultiSourceDownloadWorker(
 
     private fun buildForegroundInfo(notificationId: Int, title: String, done: Int, total: Int): ForegroundInfo {
         val contentText = if (total > 0) "$done / $total" else applicationContext.getString(R.string.dl_status_downloading)
+        // 隐私保护：通知栏与锁屏不暴露具体漫画标题，统一使用中性文案 + VISIBILITY_SECRET
+        val safeTitle = applicationContext.getString(R.string.download_notification_title)
         val notification: Notification = NotificationCompat.Builder(applicationContext, Global.CHANNEL_ID1)
             .setSmallIcon(R.drawable.ic_file)
-            .setContentTitle(title)
+            .setContentTitle(safeTitle)
             .setContentText(contentText)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .setProgress(total.coerceAtLeast(1), done.coerceIn(0, total.coerceAtLeast(1)), total <= 0)
@@ -178,12 +181,20 @@ object MultiSourceDownloader {
     ) {
         val appCtx = context.applicationContext
         appContextRef = appCtx
-        val chapterId = chapter?.chapterId ?: if (detail.key.sourceId == SourceId.JMCOMIC) {
-            detail.chapters.firstOrNull()?.chapterId ?: detail.key.galleryId
+        // EH 等整本源及评论解析出的虚拟页码章节一律归一化为空 chapterId，保证下载目录、完成状态与离线查找一致
+        val realChapter = chapter?.takeUnless { it.isPageJumpChapter }
+        val chapterId = if (detail.key.sourceId == SourceId.JMCOMIC) {
+            realChapter?.chapterId
+                ?: detail.chapters.firstOrNull { !it.isPageJumpChapter }?.chapterId
+                ?: detail.key.galleryId
         } else {
             ""
         }
-        val chapterTitle = chapter?.title.orEmpty()
+        val chapterTitle = if (detail.key.sourceId == SourceId.JMCOMIC) {
+            realChapter?.title.orEmpty()
+        } else {
+            ""
+        }
         val taskKey = detail.key.copy(chapterId = chapterId)
         val dir = resolveChapterDir(appCtx, taskKey)
 
@@ -233,7 +244,7 @@ object MultiSourceDownloader {
 
         WorkManager.getInstance(appCtx).enqueueUniqueWork(
             MultiSourceDownloadWorker.uniqueWorkName(key),
-            ExistingWorkPolicy.KEEP,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             req
         )
     }
@@ -318,6 +329,42 @@ object MultiSourceDownloader {
         }
     }
 
+    /**
+     * 线程安全的单调递增节流进度发布器：
+     * 防止并发下载时后完成的较小计数覆盖较大进度导致进度倒退，并将 SQLite 写入节流至每 500ms 或每 5 页一次。
+     */
+    private class MonotonicProgressReporter(
+        private val key: GalleryKey,
+        private val total: Int,
+        private val onProgress: suspend (Int, Int) -> Unit
+    ) {
+        private val lock = Any()
+        private var done = 0
+        private var lastDbDone = 0
+        private var lastDbWriteMs = 0L
+
+        suspend fun onPageCompleted() {
+            var shouldPersist = false
+            val current: Int
+            synchronized(lock) {
+                done++
+                current = done
+                val now = System.currentTimeMillis()
+                if (current >= total || (current - lastDbDone) >= 5 || (now - lastDbWriteMs) >= 500L) {
+                    lastDbDone = current
+                    lastDbWriteMs = now
+                    shouldPersist = true
+                }
+            }
+            if (shouldPersist) {
+                MultiSourceStore.updateDownloadProgress(key, current, total, UnifiedDownloadStatus.DOWNLOADING)
+            }
+            onProgress(current, total)
+        }
+
+        fun currentDone(): Int = synchronized(lock) { done }
+    }
+
     private suspend fun runJmDownload(
         context: Context,
         key: GalleryKey,
@@ -331,7 +378,7 @@ object MultiSourceDownloader {
             MultiSourceStore.updateDownloadProgress(key, 0, 0, UnifiedDownloadStatus.FAILED)
             return
         }
-        val doneCounter = AtomicInteger(0)
+        val reporter = MonotonicProgressReporter(key, total, onProgress)
         MultiSourceStore.updateDownloadProgress(key, 0, total, UnifiedDownloadStatus.DOWNLOADING)
         onProgress(0, total)
 
@@ -348,9 +395,7 @@ object MultiSourceDownloader {
                         val ext = if (isGif) "gif" else "webp"
                         val outFile = File(dir, String.format("%04d.%s", page.pageIndex + 1, ext))
                         if (outFile.exists() && outFile.length() > 0) {
-                            val c = doneCounter.incrementAndGet()
-                            MultiSourceStore.updateDownloadProgress(key, c, total, UnifiedDownloadStatus.DOWNLOADING)
-                            onProgress(c, total)
+                            reporter.onPageCompleted()
                             return@withPermit
                         }
                         var ok = false
@@ -382,9 +427,7 @@ object MultiSourceDownloader {
                             }.getOrDefault(false)
                         }
                         if (ok) {
-                            val c = doneCounter.incrementAndGet()
-                            MultiSourceStore.updateDownloadProgress(key, c, total, UnifiedDownloadStatus.DOWNLOADING)
-                            onProgress(c, total)
+                            reporter.onPageCompleted()
                         }
                         }
                     }
@@ -392,10 +435,57 @@ object MultiSourceDownloader {
             }.awaitAll()
         }
 
-        val finalCount = doneCounter.get()
+        val finalCount = reporter.currentDone()
         val finalStatus = if (finalCount >= total) UnifiedDownloadStatus.COMPLETED else UnifiedDownloadStatus.FAILED
         MultiSourceStore.updateDownloadProgress(key, finalCount, total, finalStatus)
         onProgress(finalCount, total)
+    }
+
+    internal fun detectImageExtension(header: ByteArray, readLen: Int, contentType: String?, url: String): String {
+        if (readLen >= 4) {
+            // PNG: 89 50 4E 47
+            if (header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() && header[3] == 0x47.toByte()
+            ) return "png"
+            // GIF: 47 49 46 38
+            if (header[0] == 0x47.toByte() && header[1] == 0x49.toByte() &&
+                header[2] == 0x46.toByte() && header[3] == 0x38.toByte()
+            ) return "gif"
+            // WEBP: RIFF....WEBP
+            if (readLen >= 12 &&
+                header[0] == 0x52.toByte() && header[1] == 0x49.toByte() &&
+                header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
+                header[8] == 0x57.toByte() && header[9] == 0x45.toByte() &&
+                header[10] == 0x42.toByte() && header[11] == 0x50.toByte()
+            ) return "webp"
+            // JPEG: FF D8 FF
+            if (header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()) {
+                return "jpg"
+            }
+        }
+        val ct = contentType?.lowercase().orEmpty()
+        when {
+            ct.contains("image/gif") -> return "gif"
+            ct.contains("image/png") -> return "png"
+            ct.contains("image/webp") -> return "webp"
+            ct.contains("image/jpeg") || ct.contains("image/jpg") -> return "jpg"
+        }
+        val cleanUrl = url.substringBefore('?').lowercase()
+        return when {
+            cleanUrl.endsWith(".gif") -> "gif"
+            cleanUrl.endsWith(".png") -> "png"
+            cleanUrl.endsWith(".webp") -> "webp"
+            else -> "jpg"
+        }
+    }
+
+    private fun findExistingEhPageFile(dir: File, pageOneBased: Int): File? {
+        val stem = String.format("%04d", pageOneBased)
+        for (ext in arrayOf("jpg", "png", "webp", "gif", "jpeg")) {
+            val f = File(dir, "$stem.$ext")
+            if (f.exists() && f.length() > 0L) return f
+        }
+        return null
     }
 
     private suspend fun runEhDownload(
@@ -411,7 +501,7 @@ object MultiSourceDownloader {
             MultiSourceStore.updateDownloadProgress(key, 0, 0, UnifiedDownloadStatus.FAILED)
             return
         }
-        val doneCounter = AtomicInteger(0)
+        val reporter = MonotonicProgressReporter(key, total, onProgress)
         MultiSourceStore.updateDownloadProgress(key, 0, total, UnifiedDownloadStatus.DOWNLOADING)
         onProgress(0, total)
 
@@ -420,11 +510,9 @@ object MultiSourceDownloader {
         val imageClient = EhNetwork.getImageClient(context)
 
         suspend fun downloadOneEhPage(thumb: UnifiedThumbItem) {
-            val outFile = File(dir, String.format("%04d.jpg", thumb.pageIndex + 1))
-            if (outFile.exists() && outFile.length() > 0) {
-                val c = doneCounter.incrementAndGet()
-                MultiSourceStore.updateDownloadProgress(key, c, total, UnifiedDownloadStatus.DOWNLOADING)
-                onProgress(c, total)
+            val pageOneBased = thumb.pageIndex + 1
+            if (findExistingEhPageFile(dir, pageOneBased) != null) {
+                reporter.onPageCompleted()
                 return
             }
             var lastNl = ""
@@ -434,7 +522,7 @@ object MultiSourceDownloader {
                     context = context,
                     gid = detail.key.galleryId,
                     token = detail.key.token,
-                    pageOneBased = thumb.pageIndex + 1,
+                    pageOneBased = pageOneBased,
                     pageHref = thumb.pageHref,
                     imgKey = "",
                     isEx = detail.ehIsEx,
@@ -447,12 +535,30 @@ object MultiSourceDownloader {
                     imageClient.newCall(Request.Builder().url(resolved.imageUrl).get().build()).execute().use { resp ->
                         if (resp.code == 429) throw EhRateLimit429Exception()
                         if (!resp.isSuccessful) return@use false
-                        val tmp = File(dir, "${outFile.name}.tmp")
+                        val tmp = File(dir, String.format("%04d.tmp", pageOneBased))
                         try {
-                            FileOutputStream(tmp).use { out ->
-                                resp.body.byteStream().copyTo(out)
+                            val header = ByteArray(16)
+                            var headerLen = 0
+                            resp.body.byteStream().use { input ->
+                                FileOutputStream(tmp).use { out ->
+                                    val buf = ByteArray(16 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        if (headerLen < header.size) {
+                                            val copyLen = minOf(n, header.size - headerLen)
+                                            System.arraycopy(buf, 0, header, headerLen, copyLen)
+                                            headerLen += copyLen
+                                        }
+                                        out.write(buf, 0, n)
+                                    }
+                                }
                             }
-                            tmp.length() > 0 && tmp.renameTo(outFile)
+                            if (tmp.length() <= 0L) return@use false
+                            val ext = detectImageExtension(header, headerLen, resp.header("Content-Type"), resolved.imageUrl)
+                            val outFile = File(dir, String.format("%04d.%s", pageOneBased, ext))
+                            if (outFile.exists()) outFile.delete()
+                            tmp.renameTo(outFile)
                         } finally {
                             if (tmp.exists()) tmp.delete()
                         }
@@ -466,12 +572,10 @@ object MultiSourceDownloader {
                     break
                 }
                 lastNl = resolved.reloadNl
-                EhApiClient.invalidateResolvedPage(detail.key.galleryId, thumb.pageIndex + 1)
+                EhApiClient.invalidateResolvedPage(detail.key.galleryId, pageOneBased)
             }
             if (saved) {
-                val c = doneCounter.incrementAndGet()
-                MultiSourceStore.updateDownloadProgress(key, c, total, UnifiedDownloadStatus.DOWNLOADING)
-                onProgress(c, total)
+                reporter.onPageCompleted()
             }
         }
 
@@ -491,7 +595,7 @@ object MultiSourceDownloader {
             }
         }
 
-        val finalCount = doneCounter.get()
+        val finalCount = reporter.currentDone()
         val finalStatus = if (finalCount >= total) UnifiedDownloadStatus.COMPLETED else UnifiedDownloadStatus.FAILED
         MultiSourceStore.updateDownloadProgress(key, finalCount, total, finalStatus)
         onProgress(finalCount, total)

@@ -67,7 +67,11 @@ class UnifiedFavoritesViewModel : ViewModel() {
         }
     }
     private val slotsBySource = HashMap<SourceId, MutableList<UnifiedFavoriteSlot>>()
-    private val nhBuckets = HashMap<String, NhCloudFavBucketState>()
+    private val nhBuckets = object : LinkedHashMap<String, NhCloudFavBucketState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NhCloudFavBucketState>?): Boolean {
+            return size > MAX_BUCKETS
+        }
+    }
     private val prewarmingKeys = ConcurrentHashMap.newKeySet<String>()
 
     init {
@@ -103,6 +107,7 @@ class UnifiedFavoritesViewModel : ViewModel() {
     }
 
     fun invalidateSource(sourceId: SourceId) {
+        synchronized(slotsBySource) { slotsBySource.remove(sourceId) }
         if (sourceId == SourceId.NHENTAI) {
             synchronized(nhBuckets) { nhBuckets.clear() }
         } else {

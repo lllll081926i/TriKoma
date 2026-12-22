@@ -42,7 +42,7 @@ val hasReleaseSigning = resolvedStoreFile != null && resolvedStorePassword != nu
 
 val majorVersion = 1
 val minorVersion = 2
-val patchVersion = 3
+val patchVersion = 4
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
@@ -218,7 +218,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
 
-    implementation("androidx.compose.material3:material3:1.5.0-alpha25")
+    implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("io.github.kyant0:backdrop:2.0.1")
     implementation("androidx.compose.foundation:foundation")
@@ -233,13 +233,13 @@ dependencies {
     implementation("androidx.navigation3:navigation3-runtime:1.2.2")
     implementation("androidx.navigation3:navigation3-ui:1.2.2")
 
-    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1")
     implementation("me.saket.telephoto:zoomable-image-glide:0.19.0")
     implementation("androidx.window:window:1.5.1")
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     implementation("androidx.appcompat:appcompat:1.8.0")
@@ -258,7 +258,7 @@ dependencies {
     annotationProcessor("com.github.bumptech.glide:compiler:5.0.10")
     // For Http Connection & HTML Parsing (E-Hentai)
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
-    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("org.jsoup:jsoup:1.24.1")
 
     testImplementation("junit:junit:4.13.2")
 }

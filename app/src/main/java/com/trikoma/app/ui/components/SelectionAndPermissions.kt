@@ -60,13 +60,15 @@ fun rememberStoragePermissionRequester(
             dismissText = stringResource(R.string.cancel),
             onConfirm = {
                 showRationale = false
-                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+                if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
                     launcher.launch(
                         arrayOf(
                             Manifest.permission.WRITE_EXTERNAL_STORAGE,
                             Manifest.permission.READ_EXTERNAL_STORAGE
                         )
                     )
+                } else {
+                    onGranted()
                 }
             },
             onDismiss = { showRationale = false }
@@ -93,7 +95,8 @@ fun rememberStoragePermissionRequester(
 
     return {
         when {
-            Global.hasStoragePermission(context) -> onGranted()
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R ||
+                Global.hasStoragePermission(context) -> onGranted()
             activity != null && ActivityCompat.shouldShowRequestPermissionRationale(
                 activity,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE

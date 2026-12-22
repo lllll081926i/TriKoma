@@ -102,7 +102,9 @@ sealed interface NClientRoute : NavKey {
         val token: String = "",
         val isLocal: Boolean = false,
         val localFolderPath: String? = null,
-        val transferKey: String? = null
+        val transferKey: String? = null,
+        val ehForceEx: Boolean? = null,
+        val jmIsPhotoLink: Boolean = false
     ) : NClientRoute
 
     @Serializable
@@ -114,7 +116,8 @@ sealed interface NClientRoute : NavKey {
         val initialPageZeroBased: Int = 0,
         val isLocal: Boolean = false,
         val localFolderPath: String? = null,
-        val transferKey: String? = null
+        val transferKey: String? = null,
+        val ehForceEx: Boolean? = null
     ) : NClientRoute
 
     @Serializable
@@ -122,7 +125,8 @@ sealed interface NClientRoute : NavKey {
         val sourceId: String,
         val galleryId: String,
         val token: String = "",
-        val title: String = ""
+        val title: String = "",
+        val ehForceEx: Boolean? = null
     ) : NClientRoute
 }
 

@@ -26,7 +26,7 @@ object MultiSourceStore {
     private val historyWriteCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val resumeWriteCount = java.util.concurrent.atomic.AtomicInteger(0)
 
-    private fun dbOrNull(): SQLiteDatabase? = Database.getDatabase()
+    private fun dbOrNull(): SQLiteDatabase? = Database.ensureOpen()
 
     /**
      * 后台一次性裁剪历史与阅读断点表（避免高频单次写入引发全表扫描写盘）。

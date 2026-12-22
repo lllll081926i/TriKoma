@@ -49,7 +49,10 @@ import kotlin.concurrent.withLock
  */
 object JmDecodePipeline {
     private const val CACHE_DIR_NAME = "jm_descrambled"
+    private const val MAX_PENDING_DISK_SAVES = 3
     private val keyLocks = Array(64) { Any() }
+    private val pendingDiskSaves = java.util.concurrent.atomic.AtomicInteger(0)
+    private val queuedDiskKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val diskWriter = Executors.newSingleThreadExecutor { r ->
         Thread(r, "jm-descramble-disk").apply { priority = Thread.MIN_PRIORITY + 1 }
     }
@@ -155,7 +158,7 @@ object JmDecodePipeline {
     fun writeBitmapSync(targetFile: File, bitmap: Bitmap) {
         val parent = targetFile.parentFile ?: return
         if (!parent.exists()) parent.mkdirs()
-        val tmp = File(parent, "${targetFile.name}.${Thread.currentThread().id}.tmp")
+        val tmp = File(parent, "${targetFile.name}.${System.nanoTime()}.tmp")
         try {
             val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Bitmap.CompressFormat.WEBP_LOSSY
@@ -176,20 +179,37 @@ object JmDecodePipeline {
 
     fun enqueueAsyncDiskSave(targetFile: File, sourceBitmap: Bitmap) {
         if (targetFile.exists() && targetFile.length() > 0L) return
+        val key = targetFile.name
+        // 限制队列积压上限，避免快速翻页/预载时在单线程压缩队列堆积多份整页 Bitmap 副本造成内存尖峰
+        if (pendingDiskSaves.get() >= MAX_PENDING_DISK_SAVES) return
+        if (!queuedDiskKeys.add(key)) return
         val cfg = sourceBitmap.config ?: Bitmap.Config.RGB_565
         val copy = try {
             sourceBitmap.copy(cfg, false)
         } catch (_: Throwable) {
             null
-        } ?: return
-        diskWriter.execute {
-            try {
-                if (!targetFile.exists() || targetFile.length() == 0L) {
-                    writeBitmapSync(targetFile, copy)
+        }
+        if (copy == null) {
+            queuedDiskKeys.remove(key)
+            return
+        }
+        pendingDiskSaves.incrementAndGet()
+        try {
+            diskWriter.execute {
+                try {
+                    if (!targetFile.exists() || targetFile.length() == 0L) {
+                        writeBitmapSync(targetFile, copy)
+                    }
+                } finally {
+                    pendingDiskSaves.decrementAndGet()
+                    queuedDiskKeys.remove(key)
+                    if (!copy.isRecycled) copy.recycle()
                 }
-            } finally {
-                if (!copy.isRecycled) copy.recycle()
             }
+        } catch (_: Throwable) {
+            pendingDiskSaves.decrementAndGet()
+            queuedDiskKeys.remove(key)
+            if (!copy.isRecycled) copy.recycle()
         }
     }
 
@@ -294,70 +314,64 @@ private class JmScrambledBitmapFetcher(
                 return
             }
             val cacheFile = JmDecodePipeline.cacheFileFor(appContext, model.cacheKey)
-            // 快速路径：已解扰磁盘缓存命中，受 CPU 信号量保护直接解码返回
-            if (cacheFile.exists() && cacheFile.length() > 0L) {
-                val cachedBmp = JmDecodePipeline.withCpuPermit(appContext, priority, cancelled) {
+            // 与 InputStream 预加载通道共用同一把 key 分段单飞锁，杜绝同页并发重复下载与双重全尺寸解扰
+            val readyBitmap = synchronized(JmDecodePipeline.lockForKey(model.cacheKey)) {
+                if (cancelled.get()) throw IOException("Cancelled")
+                // 锁内检查：若预加载刚写盘完成，直接解码返回，零网络零解扰
+                if (cacheFile.exists() && cacheFile.length() > 0L) {
+                    val cachedBmp = JmDecodePipeline.withCpuPermit(appContext, priority, cancelled) {
+                        val opts = BitmapFactory.Options().apply {
+                            inScaled = false
+                            inPreferredConfig = Bitmap.Config.RGB_565
+                        }
+                        BitmapFactory.decodeFile(cacheFile.absolutePath, opts)
+                    }
+                    if (cachedBmp != null) {
+                        return@synchronized cachedBmp
+                    }
+                    runCatching { cacheFile.delete() }
+                }
+
+                // 未命中磁盘缓存：网络下载原图字节 -> 进入优先级受控 CPU 槽位解扰
+                val req = Request.Builder().url(model.url).get().build()
+                val call = JmNetwork.getImageClient(appContext).newCall(req)
+                activeCall = call
+                val rawBytes = call.execute().use { resp ->
+                    if (!resp.isSuccessful) throw IOException("JM image HTTP ${resp.code}")
+                    resp.body.bytes()
+                }
+                if (cancelled.get()) throw IOException("Cancelled")
+                if (rawBytes.isEmpty()) throw IOException("Empty JM image")
+
+                val chapterInt = model.chapterId.toIntOrNull() ?: 0
+                val descrambledBmp = JmDecodePipeline.withCpuPermit(appContext, priority, cancelled) {
                     val opts = BitmapFactory.Options().apply {
                         inScaled = false
                         inPreferredConfig = Bitmap.Config.RGB_565
                     }
-                    BitmapFactory.decodeFile(cacheFile.absolutePath, opts)
+                    val raw = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                        ?: throw IOException("Failed to decode JM image")
+                    val descrambled = try {
+                        JmCrypto.descrambleBitmap(
+                            source = raw,
+                            chapterId = chapterInt,
+                            pageName = model.pageName,
+                            scrambleId = model.scrambleId,
+                            speed = model.speed
+                        )
+                    } catch (e: Throwable) {
+                        raw.recycle()
+                        throw e
+                    }
+                    if (descrambled !== raw) {
+                        raw.recycle()
+                    }
+                    descrambled
                 }
-                if (cachedBmp != null) {
-                    callback.onDataReady(cachedBmp)
-                    return
-                }
-                runCatching { cacheFile.delete() }
+                // 后台低优先级有界异步落盘
+                JmDecodePipeline.enqueueAsyncDiskSave(cacheFile, descrambledBmp)
+                descrambledBmp
             }
-
-            // 未命中磁盘缓存：先并发网络下载原图字节，再进入优先级受控 CPU 槽位解扰
-            val req = Request.Builder().url(model.url).get().build()
-            val call = JmNetwork.getImageClient(appContext).newCall(req)
-            activeCall = call
-            val rawBytes = call.execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    callback.onLoadFailed(IOException("JM image HTTP ${resp.code}"))
-                    return
-                }
-                resp.body.bytes()
-            }
-            if (cancelled.get()) {
-                callback.onLoadFailed(IOException("Cancelled"))
-                return
-            }
-            if (rawBytes.isEmpty()) {
-                callback.onLoadFailed(IOException("Empty JM image"))
-                return
-            }
-
-            val chapterInt = model.chapterId.toIntOrNull() ?: 0
-            val readyBitmap = JmDecodePipeline.withCpuPermit(appContext, priority, cancelled) {
-                val opts = BitmapFactory.Options().apply {
-                    inScaled = false
-                    inPreferredConfig = Bitmap.Config.RGB_565
-                }
-                val raw = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
-                    ?: throw IOException("Failed to decode JM image")
-                val descrambled = try {
-                    JmCrypto.descrambleBitmap(
-                        source = raw,
-                        chapterId = chapterInt,
-                        pageName = model.pageName,
-                        scrambleId = model.scrambleId,
-                        speed = model.speed
-                    )
-                } catch (e: Throwable) {
-                    raw.recycle()
-                    throw e
-                }
-                if (descrambled !== raw) {
-                    raw.recycle()
-                }
-                descrambled
-            }
-
-            // 后台低优先级异步落盘，彻底免除前台 JPEG 软编码与二次解码阻塞
-            JmDecodePipeline.enqueueAsyncDiskSave(cacheFile, readyBitmap)
             callback.onDataReady(readyBitmap)
         } catch (e: Exception) {
             callback.onLoadFailed(e)
@@ -419,25 +433,39 @@ private class JmScrambledFetcher(
             }
             val chapterInt = model.chapterId.toIntOrNull() ?: 0
             val needDescramble = JmCrypto.shouldDescramble(chapterInt, model.scrambleId, model.pageName, model.speed)
+            val cacheFile = JmDecodePipeline.cacheFileFor(appContext, model.cacheKey)
             if (!needDescramble) {
-                val req = Request.Builder().url(model.url).get().build()
-                val call = JmNetwork.getImageClient(appContext).newCall(req)
-                activeCall = call
-                val resp = call.execute()
-                if (!resp.isSuccessful) {
-                    resp.close()
-                    callback.onLoadFailed(IOException("JM image HTTP ${resp.code}"))
+                if (!cacheFile.exists() || cacheFile.length() == 0L) {
+                    synchronized(JmDecodePipeline.lockForKey(model.cacheKey)) {
+                        if (!cacheFile.exists() || cacheFile.length() == 0L) {
+                            val req = Request.Builder().url(model.url).get().build()
+                            val call = JmNetwork.getImageClient(appContext).newCall(req)
+                            activeCall = call
+                            call.execute().use { resp ->
+                                if (!resp.isSuccessful) throw IOException("JM image HTTP ${resp.code}")
+                                val tmp = File(cacheFile.parentFile, "${cacheFile.name}.${System.nanoTime()}.tmp")
+                                try {
+                                    FileOutputStream(tmp).use { out -> resp.body.byteStream().copyTo(out) }
+                                    if (tmp.length() <= 0L || !tmp.renameTo(cacheFile)) {
+                                        throw IOException("Empty JM image")
+                                    }
+                                } finally {
+                                    if (tmp.exists()) tmp.delete()
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!cacheFile.exists() || cacheFile.length() == 0L) {
+                    callback.onLoadFailed(IOException("JM cached image missing"))
                     return
                 }
-                val body = resp.body
-                responseBody = body
-                val s = ContentLengthInputStream.obtain(body.byteStream(), body.contentLength())
-                stream = s
-                callback.onDataReady(s)
+                val fis = FileInputStream(cacheFile)
+                stream = fis
+                callback.onDataReady(fis)
                 return
             }
 
-            val cacheFile = JmDecodePipeline.cacheFileFor(appContext, model.cacheKey)
             if (!cacheFile.exists() || cacheFile.length() == 0L) {
                 synchronized(JmDecodePipeline.lockForKey(model.cacheKey)) {
                     if (!cacheFile.exists() || cacheFile.length() == 0L) {

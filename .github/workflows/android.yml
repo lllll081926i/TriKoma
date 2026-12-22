@@ -43,5 +43,5 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Run Unit Tests & Assemble Debug APK
-        run: ./gradlew testPost28DebugUnitTest assemblePost28Debug --no-daemon
+      - name: Run Unit Tests, Lint & Build Debug/Release Verification
+        run: ./gradlew testPost28DebugUnitTest lintPost28Debug assemblePost28Debug compilePost28ReleaseKotlin --no-daemon

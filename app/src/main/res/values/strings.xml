@@ -773,4 +773,8 @@
     <string name="reader_chapter_offline_ready">Offline</string>
     <string name="reader_chapter_online">Online</string>
     <string name="chapter_display_toggle">Switch</string>
+    <string name="auto_check_updates">Auto-check for updates</string>
+    <string name="privacy_lock_no_screen_lock">No device screen lock or biometric is enrolled. Please configure a screen lock in system Security settings to unlock.</string>
+    <string name="open_security_settings">Security Settings</string>
+    <string name="download_notification_title">Downloading media</string>
 </resources>

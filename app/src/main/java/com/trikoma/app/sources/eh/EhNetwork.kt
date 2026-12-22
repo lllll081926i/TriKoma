@@ -157,12 +157,13 @@ object EhNetwork {
         val cookieAndUaInterceptor = Interceptor { chain ->
             val orig = chain.request()
             val host = orig.url.host.lowercase()
-            val isEhDomain = host.endsWith("e-hentai.org") || host.endsWith("exhentai.org")
+            val isExHost = host.endsWith("exhentai.org")
+            val isEhDomain = host.endsWith("e-hentai.org") || isExHost
             val reqBuilder = orig.newBuilder()
                 .header("User-Agent", EhCookieStore.activeUserAgent(appContext))
                 .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
             if (isEhDomain && orig.header("Cookie").isNullOrBlank()) {
-                reqBuilder.header("Cookie", EhCookieStore.buildCookieHeader(appContext))
+                reqBuilder.header("Cookie", EhCookieStore.buildCookieHeader(appContext, forExHost = isExHost))
             }
             val resp = chain.proceed(reqBuilder.build())
             if (isEhDomain) {
@@ -170,19 +171,34 @@ object EhNetwork {
                 if (setCookies.isNotEmpty()) {
                     val parsed = LinkedHashMap<String, String>()
                     for (header in setCookies) {
-                        val firstPart = header.substringBefore(';').trim()
+                        val parts = header.split(';')
+                        val firstPart = parts.firstOrNull()?.trim().orEmpty()
                         val eq = firstPart.indexOf('=')
                         if (eq > 0) {
                             val k = firstPart.substring(0, eq).trim()
                             val v = firstPart.substring(eq + 1).trim()
-                            if (k.isNotEmpty() && v.isNotEmpty() && !v.equals("deleted", ignoreCase = true)) {
-                                if (k.equals("ipb_member_id", ignoreCase = true) && v == "0") continue
+                            if (k.isEmpty()) continue
+                            val isExpired = parts.drop(1).any { attr ->
+                                val a = attr.trim().lowercase()
+                                a == "max-age=0" || a.startsWith("max-age=-")
+                            }
+                            if (isExpired || v.isEmpty() || v.equals("deleted", ignoreCase = true)) {
+                                parsed[k] = "deleted"
+                            } else if (k.equals("ipb_member_id", ignoreCase = true) && v == "0") {
+                                parsed[k] = "deleted"
+                            } else {
                                 parsed[k] = v
                             }
                         }
                     }
                     if (parsed.isNotEmpty()) {
-                        EhCookieStore.updateCookies(appContext, parsed, notify = false)
+                        EhCookieStore.updateCookies(
+                            context = appContext,
+                            cookies = parsed,
+                            forExHost = isExHost,
+                            allowDeletions = true,
+                            notify = false
+                        )
                     }
                 }
             }

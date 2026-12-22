@@ -40,4 +40,24 @@ class AppUpdateManagerTest {
             )
         )
     }
+
+    @Test
+    fun normalizeMirrorUrl_rejectsInsecureHttpAndNormalizesHttps() {
+        assertEquals("", AppUpdateManager.normalizeMirrorUrl(""))
+        assertEquals("", AppUpdateManager.normalizeMirrorUrl("http://evil.example.com/"))
+        assertEquals("", AppUpdateManager.normalizeMirrorUrl("HTTP://mirror.test"))
+        assertEquals("", AppUpdateManager.normalizeMirrorUrl("ftp://mirror.test"))
+        assertEquals("https://gh-proxy.com/", AppUpdateManager.normalizeMirrorUrl("gh-proxy.com"))
+        assertEquals("https://gh-proxy.com/", AppUpdateManager.normalizeMirrorUrl("https://gh-proxy.com"))
+        assertEquals("https://gh-proxy.com/", AppUpdateManager.normalizeMirrorUrl("  https://gh-proxy.com/  "))
+    }
+
+    @Test
+    fun shouldPerformAutoCheck_enforcesIntervalThrottle() {
+        val now = 1_700_000_000_000L
+        assertTrue(AppUpdateManager.shouldPerformAutoCheck(0L, now))
+        assertFalse(AppUpdateManager.shouldPerformAutoCheck(now - 60_000L, now))
+        assertFalse(AppUpdateManager.shouldPerformAutoCheck(now - AppUpdateManager.AUTO_CHECK_INTERVAL_MS + 1L, now))
+        assertTrue(AppUpdateManager.shouldPerformAutoCheck(now - AppUpdateManager.AUTO_CHECK_INTERVAL_MS, now))
+    }
 }

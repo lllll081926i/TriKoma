@@ -49,11 +49,10 @@ public class CrashApplication extends Application {
         final Context appCtx = getApplicationContext();
         SharedPreferences preferences = getSharedPreferences("Settings", 0);
 
-        // Fast synchronous init needed before first Compose frame (zero disk mkdir/Binder IPC on Main Thread!)
+        // Fast synchronous init needed before first Compose frame (zero SQLite open / disk mkdir / Binder IPC on Main Thread!)
         ThemeStateHolder.INSTANCE.init(this);
-        // DatabaseHelper.onOpen() invokes Database.setDatabase(db) once (no duplicate init)
-        //noinspection resource
-        new DatabaseHelper(appCtx).getWritableDatabase();
+        com.trikoma.app.settings.Database.setAppContext(appCtx);
+        Global.initStoragePathsOnly(appCtx);
         Global.reloadPreferencesOnly(this);
         com.trikoma.app.settings.ProxyManager.init(this);
         com.trikoma.app.settings.Login.initLogin(this);
@@ -67,10 +66,12 @@ public class CrashApplication extends Application {
             setDarkLightTheme(theme, this);
         }
 
-        // Defer disk mkdirs, OkHttp DiskLruCache, NotificationChannel IPC & download queue hydration off Main Thread
+        // Defer SQLite open, disk mkdirs, OkHttp DiskLruCache, NotificationChannel IPC & throttled maintenance off Main Thread
         final String lastVersion = Global.getLastVersion(this);
         STARTUP_IO.execute(() -> {
             try {
+                // DatabaseHelper.onOpen() invokes Database.setDatabase(db) once off the Main Thread
+                com.trikoma.app.settings.Database.ensureOpen();
                 Global.initStorage(appCtx);
                 Global.initFromShared(appCtx);
                 if (!BuildConfig.VERSION_NAME.equals(lastVersion)) {
@@ -78,10 +79,9 @@ public class CrashApplication extends Application {
                 }
                 Queries.GalleryTable.clearGalleries();
                 DownloadGalleryV2.loadDownloads(appCtx);
-                com.trikoma.app.sources.core.MultiSourceStore.syncNhDownloadsFromDisk(false);
                 cleanupStaleShareCache(appCtx);
                 com.trikoma.app.sources.core.MultiSourceStore.INSTANCE.pruneOldRecords();
-                com.trikoma.app.settings.CacheLimitManager.enforceCacheLimit(appCtx);
+                com.trikoma.app.settings.CacheLimitManager.enforceCacheLimitIfDue(appCtx);
             } catch (Throwable t) {
                 LogUtility.w("Background startup task failed", t);
             }

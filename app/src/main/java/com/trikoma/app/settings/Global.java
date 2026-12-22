@@ -57,9 +57,9 @@ public class Global {
     public static volatile OkHttpClient client = null;
     private static volatile OkHttpClient glideClient = null;
     private static volatile OkHttpClient refreshClient = null;
-    public static File MAINFOLDER;
-    public static File DOWNLOADFOLDER;
-    public static File SCREENFOLDER;
+    public static volatile File MAINFOLDER;
+    public static volatile File DOWNLOADFOLDER;
+    public static volatile File SCREENFOLDER;
     private static Language onlyLanguage;
     private static TitleType titleType;
     private static SortType sortType;
@@ -131,25 +131,29 @@ public class Global {
         return activity.isDestroyed();
     }
 
-    @Nullable
+    @NonNull
     public static String getDefaultFileParent(Context context) {
         File f;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R || !hasStoragePermission(context)) {
             f = context.getExternalFilesDir(null);
+            if (f == null) f = context.getFilesDir();
         } else {
             f = Environment.getExternalStorageDirectory();
+            if (f == null) f = context.getExternalFilesDir(null);
+            if (f == null) f = context.getFilesDir();
         }
-        return f == null ? null : f.getAbsolutePath();
+        return f.getAbsolutePath();
     }
 
     private static void initFilesTree(@NonNull Context context) {
         SharedPreferences prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE);
         List<File> files = getUsableFolders(context);
-        String path = prefs.getString(context.getString(R.string.preference_key_save_path), Objects.requireNonNull(getDefaultFileParent(context)));
+        String defaultParent = getDefaultFileParent(context);
+        String path = prefs.getString(context.getString(R.string.preference_key_save_path), defaultParent);
         File ROOTFOLDER = new File(path);
-        //in case the permission is removed
-        if (!files.contains(ROOTFOLDER) && !isExternalStorageManager() && !(ROOTFOLDER.exists() && ROOTFOLDER.canWrite()))
-            ROOTFOLDER = new File(Objects.requireNonNull(getDefaultFileParent(context)));
+        // in case the permission is removed or path is not writable
+        if (!hasStoragePermission(context) || (!files.contains(ROOTFOLDER) && !(ROOTFOLDER.exists() && ROOTFOLDER.canWrite())))
+            ROOTFOLDER = new File(defaultParent);
         MAINFOLDER = new File(ROOTFOLDER, MAINFOLDER_NAME);
         LogUtility.d(MAINFOLDER);
 
@@ -360,18 +364,14 @@ public class Global {
     public static void reloadHttpClient(@NonNull Context context) {
         Context appCtx = context.getApplicationContext();
         synchronized (CLIENT_LOCK) {
-            OkHttpClient previous = client;
-            if (previous != null && previous.cache() != null) {
-                try {
-                    previous.cache().close();
-                } catch (IOException ignored) {
-                }
-            }
             Dispatcher apiDispatcher = new Dispatcher();
             apiDispatcher.setMaxRequests(64);
             apiDispatcher.setMaxRequestsPerHost(12);
 
-            Cache httpCache = new Cache(new File(appCtx.getCacheDir(), "http_cache"), 16L * 1024L * 1024L);
+            // 复用已有 HttpCache 实例，避免 close() 中断仍在执行的网络请求
+            Cache httpCache = (client != null && client.cache() != null)
+                ? client.cache()
+                : new Cache(new File(appCtx.getCacheDir(), "http_cache"), 16L * 1024L * 1024L);
 
             // API v2 uses Bearer Authorization headers exclusively — no PersistentCookieJar disk I/O needed!
             OkHttpClient baseClient = ProxyManager.applyProxy(
@@ -495,13 +495,30 @@ public class Global {
         return maxId;
     }
 
+    /**
+     * 轻量同步初始化目录 File 引用（零磁盘 mkdirs/写入 I/O），供主线程启动阶段避免 MAINFOLDER/DOWNLOADFOLDER/SCREENFOLDER 竞态为 null。
+     */
+    public static void initStoragePathsOnly(@NonNull Context context) {
+        if (MAINFOLDER != null && DOWNLOADFOLDER != null && SCREENFOLDER != null) return;
+        SharedPreferences prefs = context.getSharedPreferences("Settings", Context.MODE_PRIVATE);
+        String defaultParent = getDefaultFileParent(context);
+        String path = prefs.getString(context.getString(R.string.preference_key_save_path), defaultParent);
+        File rootFolder = new File(hasStoragePermission(context) ? path : defaultParent);
+        File mainFolder = new File(rootFolder, MAINFOLDER_NAME);
+        String customDl = prefs.getString("custom_download_path", "");
+        File dlFolder = customDl.isEmpty() ? new File(mainFolder, DOWNLOADFOLDER_NAME) : new File(customDl);
+        MAINFOLDER = mainFolder;
+        DOWNLOADFOLDER = dlFolder;
+        SCREENFOLDER = new File(mainFolder, SCREENFOLDER_NAME);
+    }
+
     public static void initStorage(Context context) {
-        if (!Global.hasStoragePermission(context)) return;
+        // 无外部存储权限时仍安全回退到应用专属目录，避免 MAINFOLDER/DOWNLOADFOLDER/SCREENFOLDER 保持 null
         Global.initFilesTree(context);
         boolean[] bools = new boolean[]{
             Global.MAINFOLDER.mkdirs(),
-            Global.DOWNLOADFOLDER.mkdir(),
-            Global.SCREENFOLDER.mkdir(),
+            Global.DOWNLOADFOLDER.mkdirs(),
+            Global.SCREENFOLDER.mkdirs(),
         };
         LogUtility.d(
             "0:" + context.getFilesDir() + '\n' +
@@ -557,6 +574,7 @@ public class Global {
     private static void loadNotificationChannel(@NonNull Context context) {
         NotificationChannel channel1 = new NotificationChannel(CHANNEL_ID1, context.getString(R.string.channel1_name), NotificationManager.IMPORTANCE_LOW);
         channel1.setDescription(context.getString(R.string.channel1_description));
+        channel1.setLockscreenVisibility(android.app.Notification.VISIBILITY_SECRET);
         NotificationManager notificationManager = context.getSystemService(NotificationManager.class);
         if (notificationManager != null) {
             notificationManager.createNotificationChannel(channel1);

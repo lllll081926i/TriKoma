@@ -92,19 +92,20 @@ public class DownloadGalleryV2 extends Worker {
     public static void startWork(@Nullable Context context) {
         if (context == null) return;
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(DownloadGalleryV2.class).build();
+        // 使用 APPEND_OR_REPLACE 避免旧 Worker 刚判断 entry == null 正在退出时 KEEP 丢弃新任务
         WorkManager.getInstance(context.getApplicationContext())
-            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request);
+            .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request);
     }
 
     private void promoteToForeground(@Nullable String title) {
         try {
             Context appCtx = getApplicationContext();
-            String safeTitle = (title != null && !title.isEmpty())
-                ? String.format(Locale.US, appCtx.getString(R.string.downloading_format), title)
-                : appCtx.getString(R.string.channel1_name);
+            // 隐私保护：前台通知不暴露漫画标题，并设置锁屏不可见
+            String safeTitle = appCtx.getString(R.string.download_notification_title);
             Notification notification = new NotificationCompat.Builder(appCtx, Global.CHANNEL_ID1)
                 .setSmallIcon(R.drawable.ic_file)
                 .setContentTitle(safeTitle)
+                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .build();

@@ -103,25 +103,37 @@ object AppUpdateManager {
     const val DEFAULT_GITHUB_MIRROR = "https://gh-proxy.com/"
     private const val BACKUP_GITHUB_MIRROR = "https://gh-proxy.org/"
     private const val KEY_GITHUB_MIRROR_URL = "github_update_mirror_url"
+    private const val KEY_LAST_AUTO_CHECK_MS = "last_auto_update_check_ms"
+    internal const val AUTO_CHECK_INTERVAL_MS = 12L * 3600L * 1000L
+
+    internal fun normalizeMirrorUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        // 仅允许 HTTPS 镜像源，拒绝明文 HTTP 镜像以防 APK 更新劫持
+        if (trimmed.startsWith("http://", ignoreCase = true)) return ""
+        val withScheme = if (trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else if (trimmed.contains("://")) {
+            return ""
+        } else {
+            "https://$trimmed"
+        }
+        return if (withScheme.endsWith("/")) withScheme else "$withScheme/"
+    }
+
+    internal fun shouldPerformAutoCheck(lastCheckMs: Long, nowMs: Long): Boolean {
+        if (lastCheckMs <= 0L) return true
+        return (nowMs - lastCheckMs) >= AUTO_CHECK_INTERVAL_MS
+    }
 
     fun getMirrorUrl(context: Context): String {
         val prefs = context.applicationContext.getSharedPreferences("Settings", Context.MODE_PRIVATE)
         if (!prefs.contains(KEY_GITHUB_MIRROR_URL)) return DEFAULT_GITHUB_MIRROR
-        return prefs.getString(KEY_GITHUB_MIRROR_URL, "").orEmpty().trim()
+        return normalizeMirrorUrl(prefs.getString(KEY_GITHUB_MIRROR_URL, "").orEmpty())
     }
 
     fun setMirrorUrl(context: Context, rawUrl: String) {
-        val trimmed = rawUrl.trim()
-        val normalized = if (trimmed.isEmpty()) {
-            ""
-        } else {
-            val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-                trimmed
-            } else {
-                "https://$trimmed"
-            }
-            if (withScheme.endsWith("/")) withScheme else "$withScheme/"
-        }
+        val normalized = normalizeMirrorUrl(rawUrl)
         context.applicationContext
             .getSharedPreferences("Settings", Context.MODE_PRIVATE)
             .edit()
@@ -142,9 +154,9 @@ object AppUpdateManager {
                 .callTimeout(0, TimeUnit.SECONDS)
         } else {
             builder
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .callTimeout(25, TimeUnit.SECONDS)
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(8, TimeUnit.SECONDS)
+                .callTimeout(10, TimeUnit.SECONDS)
         }
         return ProxyManager.applyProxy(builder, context.applicationContext).build()
     }
@@ -217,6 +229,14 @@ object AppUpdateManager {
         onStatusMessage: ((String) -> Unit)? = null
     ) {
         val appContext = context.applicationContext
+        if (silent) {
+            if (!Global.shouldCheckForUpdates(appContext)) return
+            val prefs = appContext.getSharedPreferences("Settings", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val lastCheck = prefs.getLong(KEY_LAST_AUTO_CHECK_MS, 0L)
+            if (!shouldPerformAutoCheck(lastCheck, now)) return
+            prefs.edit().putLong(KEY_LAST_AUTO_CHECK_MS, now).apply()
+        }
         if (_state.value.isChecking) return
         _state.update { it.copy(isChecking = true, errorMessage = null) }
 
@@ -252,63 +272,97 @@ object AppUpdateManager {
         }
     }
 
-    private fun fetchLatestReleaseWithFallback(appContext: Context, includePrerelease: Boolean): ReleaseInfo? {
+    private suspend fun <T> raceCalls(
+        urls: List<String>,
+        client: OkHttpClient,
+        buildRequest: (String) -> Request,
+        parseResponse: (okhttp3.Response) -> T?
+    ): Pair<T?, Exception?> = kotlinx.coroutines.coroutineScope {
+        if (urls.isEmpty()) return@coroutineScope null to null
+        val winner = kotlinx.coroutines.CompletableDeferred<T?>()
+        val calls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Call>()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(urls.size)
+        val lastError = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+
+        val jobs = urls.map { url ->
+            launch(Dispatchers.IO) {
+                try {
+                    val call = client.newCall(buildRequest(url))
+                    calls.add(call)
+                    call.execute().use { resp ->
+                        val parsed = parseResponse(resp)
+                        if (parsed != null && winner.complete(parsed)) {
+                            calls.forEach { if (it !== call) it.cancel() }
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (!winner.isCompleted) {
+                        LogUtility.w("Update check candidate failed ($url): ${e.message}")
+                        lastError.set(e)
+                    }
+                } finally {
+                    if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                        winner.complete(null)
+                    }
+                }
+            }
+        }
+
+        val result = winner.await()
+        jobs.forEach { it.cancel() }
+        result to lastError.get()
+    }
+
+    private suspend fun fetchLatestReleaseWithFallback(appContext: Context, includePrerelease: Boolean): ReleaseInfo? {
         val client = buildUpdateClient(appContext, forDownload = false)
+        val mirror = getMirrorUrl(appContext)
         var lastError: Exception? = null
 
-        // 1. Primary: GitHub Releases API (direct, then mirror if configured)
-        val apiUrls = LinkedHashSet<String>().apply {
-            add(RELEASES_API_URL)
-            val mirror = getMirrorUrl(appContext)
-            if (mirror.isNotBlank()) add(mirror + RELEASES_API_URL)
-        }
-        for (url in apiUrls) {
-            try {
-                val req = Request.Builder()
+        // 1. Primary: GitHub Releases API（直连短超时，不向文件下载镜像发送 JSON API 请求以避免 404/HTML 无效请求）
+        val (apiResult, apiErr) = raceCalls(
+            urls = listOf(RELEASES_API_URL),
+            client = client,
+            buildRequest = { url ->
+                Request.Builder()
                     .url(url)
                     .cacheControl(CacheControl.FORCE_NETWORK)
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2022-11-28")
                     .header("User-Agent", "TriKoma/${BuildConfig.VERSION_NAME}")
                     .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                    val body = resp.body.string()
-                    val parsed = parseLatestRelease(body, includePrerelease)
-                    if (parsed != null) return parsed
-                }
-            } catch (e: Exception) {
-                LogUtility.w("Release API check failed ($url): ${e.message}")
-                lastError = e
+            },
+            parseResponse = { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                parseLatestRelease(resp.body.string(), includePrerelease)
             }
-        }
+        )
+        if (apiResult != null) return apiResult
+        if (apiErr != null) lastError = apiErr
 
         // 2. Fallback: GitHub /releases/latest HTTP 302 redirect (zero API rate-limit)
         val noRedirectClient = buildUpdateClient(appContext, forDownload = false, followRedirects = false)
         val redirectCandidates = LinkedHashSet<String>().apply {
             add(LATEST_RELEASE_URL)
-            val mirror = getMirrorUrl(appContext)
             if (mirror.isNotBlank()) add(mirror + LATEST_RELEASE_URL)
-        }
-        for (url in redirectCandidates) {
-            try {
-                val req = Request.Builder()
+        }.toList()
+        val (redirectResult, redirectErr) = raceCalls(
+            urls = redirectCandidates,
+            client = noRedirectClient,
+            buildRequest = { url ->
+                Request.Builder()
                     .url(url)
                     .cacheControl(CacheControl.FORCE_NETWORK)
                     .header("User-Agent", "TriKoma/${BuildConfig.VERSION_NAME}")
                     .build()
-                noRedirectClient.newCall(req).execute().use { resp ->
-                    val location = resp.header("Location").orEmpty()
-                    val tag = extractTagFromReleaseLocation(location)
-                    if (!tag.isNullOrBlank()) {
-                        return synthesizeReleaseFromTag(tag)
-                    }
-                }
-            } catch (e: Exception) {
-                LogUtility.w("Release redirect fallback failed ($url): ${e.message}")
-                lastError = e
+            },
+            parseResponse = { resp ->
+                val location = resp.header("Location").orEmpty()
+                val tag = extractTagFromReleaseLocation(location)
+                if (!tag.isNullOrBlank()) synthesizeReleaseFromTag(tag) else null
             }
-        }
+        )
+        if (redirectResult != null) return redirectResult
+        if (redirectErr != null) lastError = redirectErr
 
         if (lastError != null) throw lastError
         return null
@@ -582,15 +636,18 @@ object AppUpdateManager {
 
             val archiveDigests = extractCertSha256Set(archiveInfo)
             val installedDigests = extractCertSha256Set(installedInfo)
-            if (archiveDigests.isEmpty() || installedDigests.isEmpty()) return true
+            if (archiveDigests.isEmpty() || installedDigests.isEmpty()) {
+                LogUtility.w("APK signature digest empty: installed=${installedDigests.size} archive=${archiveDigests.size}")
+                return false
+            }
             val match = archiveDigests.any { it in installedDigests }
             if (!match) {
                 LogUtility.w("APK signature mismatch: installed=$installedDigests archive=$archiveDigests")
             }
             match
         }.getOrElse { e ->
-            LogUtility.w("Unable to pre-check APK signature", e)
-            true
+            LogUtility.w("Unable to pre-check APK signature (fail-closed)", e)
+            false
         }
     }
 

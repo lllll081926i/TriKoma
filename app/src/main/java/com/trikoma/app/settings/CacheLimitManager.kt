@@ -13,6 +13,8 @@ import java.io.File
 object CacheLimitManager {
     private const val PREF_NAME = "Settings"
     private const val KEY_CACHE_LIMIT_MB = "cache_limit_mb"
+    private const val KEY_LAST_CACHE_ENFORCE_MS = "last_cache_enforce_ms"
+    private const val CACHE_ENFORCE_INTERVAL_MS = 24L * 3600L * 1000L
     private const val KEY_PREDICTIVE_BACK = "experimental_predictive_back"
     private const val KEY_DOUBLE_BACK_EXIT = "double_back_to_exit"
 
@@ -58,8 +60,23 @@ object CacheLimitManager {
     }
 
     /**
-     * 当总缓存超过设定上限时，按最后修改时间从旧到新清理最旧缓存文件，直至回落到上限的 85%。
-     * 自动保护 `updates/` 与 `http_cache/journal` 等关键文件，避免误删。
+     * 启动时节流调用：距上次裁剪不足 24 小时直接跳过，避免每次冷启动全盘遍历缓存目录。
+     */
+    @JvmStatic
+    fun enforceCacheLimitIfDue(context: Context): Long {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val last = prefs.getLong(KEY_LAST_CACHE_ENFORCE_MS, 0L)
+        if (last > 0L && (now - last) < CACHE_ENFORCE_INTERVAL_MS) return 0L
+        prefs.edit().putLong(KEY_LAST_CACHE_ENFORCE_MS, now).apply()
+        return enforceCacheLimit(context)
+    }
+
+    /**
+     * 当总缓存（含 Glide 的 `image_cache`）超过设定上限时：
+     * 1. 优先按最后修改时间清理非 DiskLruCache 管理的散落缓存文件（如 `jm_descrambled/`、`share/`），直至回落到上限的 85%；
+     * 2. 若仅清理散落文件后总占用仍超限（例如用户调低了缓存上限而 Glide 磁盘池尚在当前会话中未重建），
+     *    则通过官方 API `Glide.get(ctx).clearDiskCache()` 安全清空，全程绝不绕过 DiskLruCache 直接删 `image_cache` 内部文件。
      */
     @JvmStatic
     fun enforceCacheLimit(context: Context): Long {
@@ -67,26 +84,32 @@ object CacheLimitManager {
         if (limitMb <= 0) return 0L
         val limitBytes = limitMb.toLong() * 1024L * 1024L
         val targetBytes = (limitBytes * 85L) / 100L
-        val cacheRoot = context.applicationContext.cacheDir ?: return 0L
+        val appCtx = context.applicationContext
+        val cacheRoot = appCtx.cacheDir ?: return 0L
 
+        val managedDirs = setOf("updates", "http_cache", "image_cache")
         val files = ArrayList<File>(256)
-        var totalSize = 0L
-        fun collect(dir: File) {
+        var unmanagedSize = 0L
+        fun collectUnmanaged(dir: File) {
             val children = dir.listFiles() ?: return
             for (f in children) {
-                if (dir == cacheRoot && f.name == "updates") continue
+                if (dir == cacheRoot && f.name in managedDirs) continue
                 if (f.isDirectory) {
-                    collect(f)
+                    collectUnmanaged(f)
                 } else if (f.isFile) {
                     val len = f.length()
-                    totalSize += len
+                    unmanagedSize += len
                     if (!f.name.equals("journal", ignoreCase = true) && !f.name.endsWith(".tmp")) {
                         files.add(f)
                     }
                 }
             }
         }
-        collect(cacheRoot)
+        collectUnmanaged(cacheRoot)
+
+        val glideCacheDir = File(cacheRoot, "image_cache")
+        val glideSize = if (glideCacheDir.exists()) Global.recursiveSize(glideCacheDir) else 0L
+        val totalSize = unmanagedSize + glideSize
         if (totalSize <= limitBytes) return 0L
 
         files.sortBy { it.lastModified() }
@@ -96,6 +119,12 @@ object CacheLimitManager {
             val len = f.length()
             if (f.delete()) {
                 freed += len
+            }
+        }
+        if (totalSize - freed > limitBytes && glideSize > 0L) {
+            runCatching {
+                com.bumptech.glide.Glide.get(appCtx).clearDiskCache()
+                freed += glideSize
             }
         }
         return freed

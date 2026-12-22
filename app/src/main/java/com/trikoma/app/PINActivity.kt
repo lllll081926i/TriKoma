@@ -74,6 +74,7 @@ import com.trikoma.app.ui.theme.NClientTheme
 
 class PINActivity : GeneralActivity() {
     private var authErrorText by mutableStateOf<String?>(null)
+    private var showSecuritySettingsAction by mutableStateOf(false)
     private var isUnlocked by mutableStateOf(false)
     private var reauthOnly: Boolean = false
 
@@ -103,6 +104,12 @@ class PINActivity : GeneralActivity() {
                 LockGateScreen(
                     isUnlocked = isUnlocked,
                     errorMessage = authErrorText,
+                    showSecuritySettings = showSecuritySettingsAction,
+                    onOpenSecuritySettings = {
+                        runCatching {
+                            startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS))
+                        }
+                    },
                     onUnlockClick = { promptBiometric() }
                 )
             }
@@ -118,13 +125,16 @@ class PINActivity : GeneralActivity() {
         if (canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
             canAuth == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
         ) {
-            onUnlockComplete()
+            showSecuritySettingsAction = true
+            authErrorText = getString(R.string.privacy_lock_no_screen_lock)
             return
         }
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+            showSecuritySettingsAction = true
             authErrorText = getString(R.string.auth_subtitle)
             return
         }
+        showSecuritySettingsAction = false
         authErrorText = null
         val executor = ContextCompat.getMainExecutor(this)
         val prompt = BiometricPrompt(
@@ -184,6 +194,8 @@ class PINActivity : GeneralActivity() {
 private fun LockGateScreen(
     isUnlocked: Boolean,
     errorMessage: String?,
+    showSecuritySettings: Boolean,
+    onOpenSecuritySettings: () -> Unit,
     onUnlockClick: () -> Unit
 ) {
     var entered by remember { mutableStateOf(false) }
@@ -337,6 +349,19 @@ private fun LockGateScreen(
                                 text = stringResource(R.string.unlock),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                             )
+                        }
+                        if (showSecuritySettings) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenSecuritySettings,
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.open_security_settings),
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
                 }

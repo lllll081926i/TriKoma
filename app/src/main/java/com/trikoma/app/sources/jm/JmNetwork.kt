@@ -90,7 +90,9 @@ object JmNetwork {
     private const val KEY_EXTRA_DOMAINS = "extra_domains"
 
     private val REMOTE_DOMAIN_DISCOVERY_URLS = listOf(
-        "https://proxy-api.prohibitorum.top/jm-mobile-api"
+        "https://proxy-api.prohibitorum.top/jm-mobile-api",
+        "https://jm365.work/jm-domains.txt",
+        "https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/domains.txt"
     )
 
     val SEED_API_DOMAINS: List<String> = listOf(
@@ -724,7 +726,72 @@ object JmNetwork {
     }
 
     /**
-     * 容灾竞速切线：当当前节点请求失败时，真并发竞速（首个通过严格解密校验的节点立即胜出并取消慢节点），
+     * 可取消的异步探活调用：协程取消时立即调用 call.cancel() 中断底层阻塞 socket，杜绝竞速胜出后继续干等 7.5s 超时。
+     */
+    private suspend fun probeSingleDomainCancellable(
+        context: Context,
+        probeClient: OkHttpClient,
+        domain: String
+    ): JmNodeProbeResult = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val startMs = SystemClock.elapsedRealtime()
+        val req = Request.Builder().url("https://$domain/setting").get().build()
+        val call = probeClient.newCall(req)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: IOException) {
+                if (!cont.isActive) return
+                val msg = when (e) {
+                    is java.net.SocketTimeoutException -> "超时"
+                    is java.net.UnknownHostException -> "DNS 失败"
+                    is javax.net.ssl.SSLException -> "TLS 失败"
+                    else -> e.message?.take(24) ?: "不可达"
+                }
+                cont.resumeWith(
+                    Result.success(
+                        JmNodeProbeResult(host = domain, reachable = false, latencyMs = Long.MAX_VALUE, error = msg)
+                    )
+                )
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                val res = try {
+                    response.use { r ->
+                        val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
+                        if (r.code != 200) {
+                            JmNodeProbeResult(domain, false, Long.MAX_VALUE, error = "HTTP ${r.code}")
+                        } else {
+                            val body = r.body.string().trim()
+                            val obj = json.parseToJsonElement(body).jsonObject
+                            val imgHost = obj["img_host"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                            val version = obj["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            val hasValidSchema = imgHost.startsWith("http") || version.isNotBlank() || obj.containsKey("logo_path")
+                            if (!hasValidSchema) {
+                                JmNodeProbeResult(domain, false, Long.MAX_VALUE, error = "响应校验失败")
+                            } else {
+                                val extraServers = ArrayList<String>()
+                                obj["base_url"]?.jsonPrimitive?.contentOrNull?.let { normalizeHost(it)?.let(extraServers::add) }
+                                obj["cn_base_url"]?.jsonPrimitive?.contentOrNull?.let { normalizeHost(it)?.let(extraServers::add) }
+                                (obj["Server"] as? JsonArray)?.forEach { el ->
+                                    normalizeHost(el.jsonPrimitive.contentOrNull.orEmpty())?.let { extraServers.add(it) }
+                                }
+                                (obj["server"] as? JsonArray)?.forEach { el ->
+                                    normalizeHost(el.jsonPrimitive.contentOrNull.orEmpty())?.let { extraServers.add(it) }
+                                }
+                                if (extraServers.isNotEmpty()) mergeExtraDomains(context, extraServers)
+                                JmNodeProbeResult(domain, true, elapsed, imgHost = imgHost)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    JmNodeProbeResult(domain, false, Long.MAX_VALUE, error = e.message?.take(24) ?: "不可达")
+                }
+                if (cont.isActive) cont.resumeWith(Result.success(res))
+            }
+        })
+    }
+
+    /**
+     * 容灾竞速切线：当当前节点请求失败时，真并发竞速（首个通过严格解密校验的节点立即胜出并立即 cancel 所有慢节点 Call），
      * 毫秒级恢复访问并同步图床。
      */
     suspend fun discoverAndProbeBestDomain(
@@ -747,19 +814,20 @@ object JmNetwork {
                     val jobs = candidates.map { domain ->
                         launch(Dispatchers.IO) {
                             val res = semaphore.withPermit {
-                                probeSingleDomainSync(context, probeClient, domain)
+                                probeSingleDomainCancellable(context, probeClient, domain)
                             }
                             if (res.reachable) {
                                 winnerChannel.trySend(res)
                             }
                         }
                     }
-                    launch {
+                    val closer = launch {
                         jobs.forEach { it.join() }
                         winnerChannel.close()
                     }
                     winner = winnerChannel.receiveCatching().getOrNull()
                     if (winner != null) {
+                        closer.cancel()
                         jobs.forEach { it.cancel() }
                     }
                 }

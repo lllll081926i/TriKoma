@@ -201,6 +201,8 @@ fun UnifiedDetailScreen(
     galleryId: String,
     token: String,
     initialSummary: UnifiedGallerySummary? = null,
+    ehForceEx: Boolean? = null,
+    jmIsPhotoLink: Boolean = false,
     onBack: () -> Unit,
     onOpenReader: (detail: UnifiedGalleryDetail, chapterId: String, pageZeroBased: Int) -> Unit,
     onOpenTagSearch: (SourceId, String) -> Unit,
@@ -216,8 +218,13 @@ fun UnifiedDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val downloadsVersion by MultiSourceStore.downloadsVersion.collectAsStateWithLifecycle()
 
-    val cachedDetail = remember(sourceId, galleryId) {
-        com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId)
+    val effectiveEhIsEx = remember(sourceId, ehForceEx) {
+        if (sourceId == SourceId.EHENTAI) (ehForceEx ?: EhCookieStore.isExMode(context)) else false
+    }
+    var resolvedGalleryId by remember(sourceId, galleryId, jmIsPhotoLink) { mutableStateOf(galleryId) }
+    val cachedDetail = remember(sourceId, galleryId, effectiveEhIsEx, jmIsPhotoLink) {
+        if (jmIsPhotoLink) null
+        else com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId, ehIsEx = effectiveEhIsEx)
     }
     var detail by remember(sourceId, galleryId) { mutableStateOf(cachedDetail) }
     var isLoading by remember(sourceId, galleryId) { mutableStateOf(cachedDetail == null) }
@@ -265,13 +272,19 @@ fun UnifiedDetailScreen(
         lastCachedFavState = curFav
     }
 
-    LaunchedEffect(sourceId, galleryId, token, reloadNonce) {
+    LaunchedEffect(sourceId, galleryId, token, ehForceEx, jmIsPhotoLink, reloadNonce) {
         errorMsg = null
-        lastReadInfo = withContext(Dispatchers.IO) { MultiSourceStore.getLastReadChapter(sourceId, galleryId) }
-        readChapters = withContext(Dispatchers.IO) { MultiSourceStore.getReadChapters(sourceId, galleryId) }
+        val effectiveGalleryId = if (sourceId == SourceId.JMCOMIC && jmIsPhotoLink) {
+            JmApiClient.resolveAlbumIdForPhoto(context, galleryId)
+        } else {
+            galleryId
+        }
+        resolvedGalleryId = effectiveGalleryId
+        lastReadInfo = withContext(Dispatchers.IO) { MultiSourceStore.getLastReadChapter(sourceId, effectiveGalleryId) }
+        readChapters = withContext(Dispatchers.IO) { MultiSourceStore.getReadChapters(sourceId, effectiveGalleryId) }
 
         val freshCached = if (reloadNonce == 0) {
-            com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId)
+            com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, effectiveGalleryId, ehIsEx = effectiveEhIsEx)
         } else null
         if (freshCached != null) {
             detail = freshCached
@@ -281,8 +294,8 @@ fun UnifiedDetailScreen(
 
         isLoading = detail == null
         val result = when (sourceId) {
-            SourceId.JMCOMIC -> JmApiClient.fetchAlbumDetail(context, galleryId)
-            SourceId.EHENTAI -> EhApiClient.fetchGalleryDetail(context, galleryId, token)
+            SourceId.JMCOMIC -> JmApiClient.fetchAlbumDetail(context, effectiveGalleryId)
+            SourceId.EHENTAI -> EhApiClient.fetchGalleryDetail(context, effectiveGalleryId, token, forceEx = ehForceEx)
             SourceId.NHENTAI -> Result.failure(IllegalStateException("Unsupported"))
         }
         result.onSuccess { d ->
@@ -307,9 +320,9 @@ fun UnifiedDetailScreen(
         isLoading = false
     }
 
-    LaunchedEffect(sourceId, galleryId, downloadsVersion) {
+    LaunchedEffect(sourceId, resolvedGalleryId, downloadsVersion) {
         val records = withContext(Dispatchers.IO) {
-            MultiSourceStore.getDownloadsForGallery(sourceId, galleryId)
+            MultiSourceStore.getDownloadsForGallery(sourceId, resolvedGalleryId)
         }
         downloadedChapters = records.associate { it.key.chapterId to it.status }
     }
@@ -835,7 +848,10 @@ fun UnifiedDetailScreen(
                                             if (sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
                                                 showChapterDownloadDialog = true
                                             } else {
-                                                MultiSourceDownloader.enqueueDownload(context, d, d.chapters.firstOrNull())
+                                                val dlChapter = if (sourceId == SourceId.JMCOMIC) {
+                                                    d.chapters.firstOrNull { !it.isPageJumpChapter }
+                                                } else null
+                                                MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
                                                 scope.launch {
                                                     snackbarHostState.showSnackbar(context.getString(R.string.detail_added_download))
                                                 }
@@ -1648,7 +1664,10 @@ fun UnifiedDetailScreen(
                                         if (sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
                                             showChapterDownloadDialog = true
                                         } else {
-                                            MultiSourceDownloader.enqueueDownload(context, d, d.chapters.firstOrNull())
+                                            val dlChapter = if (sourceId == SourceId.JMCOMIC) {
+                                                d.chapters.firstOrNull { !it.isPageJumpChapter }
+                                            } else null
+                                            MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
                                             scope.launch {
                                                 snackbarHostState.showSnackbar(context.getString(R.string.detail_added_download))
                                             }

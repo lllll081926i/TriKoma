@@ -23,6 +23,7 @@ data class EhSessionState(
     val sp: String = "",
     val hathPerks: String = "",
     val cfClearance: String = "",
+    val cfClearanceEx: String = "",
     val boundUserAgent: String = "",
     val username: String = "",
     val avatarUrl: String = "",
@@ -53,6 +54,7 @@ object EhCookieStore {
     private const val KEY_SP = "sp"
     private const val KEY_HATH_PERKS = "hath_perks"
     private const val KEY_CF_CLEARANCE = "cf_clearance"
+    private const val KEY_CF_CLEARANCE_EX = "cf_clearance_ex"
     private const val KEY_BOUND_UA = "bound_ua"
     private const val KEY_USERNAME = "username"
     private const val KEY_AVATAR = "avatar"
@@ -78,13 +80,14 @@ object EhCookieStore {
             val igneousRaw = SecurePrefsCrypto.decrypt(p.getString(KEY_IGNEOUS, ""))
             val cleanIgneous = if (igneousRaw.equals("mystery", ignoreCase = true)) "" else igneousRaw
             _session.value = EhSessionState(
-                memberId = p.getString(KEY_MEMBER_ID, "").orEmpty(),
+                memberId = SecurePrefsCrypto.decrypt(p.getString(KEY_MEMBER_ID, "")),
                 passHash = SecurePrefsCrypto.decrypt(p.getString(KEY_PASS_HASH, "")),
                 igneous = cleanIgneous,
                 sk = SecurePrefsCrypto.decrypt(p.getString(KEY_SK, "")),
-                sp = p.getString(KEY_SP, "").orEmpty(),
-                hathPerks = p.getString(KEY_HATH_PERKS, "").orEmpty(),
+                sp = SecurePrefsCrypto.decrypt(p.getString(KEY_SP, "")),
+                hathPerks = SecurePrefsCrypto.decrypt(p.getString(KEY_HATH_PERKS, "")),
                 cfClearance = SecurePrefsCrypto.decrypt(p.getString(KEY_CF_CLEARANCE, "")),
+                cfClearanceEx = SecurePrefsCrypto.decrypt(p.getString(KEY_CF_CLEARANCE_EX, "")),
                 boundUserAgent = p.getString(KEY_BOUND_UA, "").orEmpty(),
                 username = p.getString(KEY_USERNAME, "").orEmpty(),
                 avatarUrl = p.getString(KEY_AVATAR, "").orEmpty(),
@@ -114,7 +117,7 @@ object EhCookieStore {
         return _session.value.boundUserAgent.ifBlank { DEFAULT_CHROME_UA }
     }
 
-    fun buildCookieHeader(context: Context): String {
+    fun buildCookieHeader(context: Context, forExHost: Boolean = false): String {
         ensureInit(context)
         val s = _session.value
         val parts = ArrayList<String>(8)
@@ -127,14 +130,59 @@ object EhCookieStore {
         if (s.sk.isNotBlank()) parts.add("sk=${s.sk}")
         if (s.sp.isNotBlank()) parts.add("sp=${s.sp}")
         if (s.hathPerks.isNotBlank()) parts.add("hath_perks=${s.hathPerks}")
-        if (s.cfClearance.isNotBlank()) parts.add("cf_clearance=${s.cfClearance}")
+        val cf = if (forExHost) s.cfClearanceEx.ifBlank { s.cfClearance } else s.cfClearance
+        if (cf.isNotBlank()) parts.add("cf_clearance=$cf")
         return parts.joinToString("; ")
+    }
+
+    /**
+     * 完整替换登录会话 Cookie（用于 WebView 登录或手动导入 Cookie）。
+     * 每次替换均无条件清空旧账号的全部会话凭据与资料字段（含半损坏状态下的残留 igneous / sk / cf_clearance），
+     * 仅保留用户本地偏好（preferOriginalImage / boundUserAgent），再写入新会话。
+     */
+    fun replaceSessionCookies(
+        context: Context,
+        cookies: Map<String, String>,
+        userAgent: String? = null,
+        cfClearanceEh: String? = null,
+        cfClearanceEx: String? = null
+    ) {
+        ensureInit(context)
+        val previous = _session.value
+        prefs(context).edit()
+            .remove(KEY_MEMBER_ID)
+            .remove(KEY_PASS_HASH)
+            .remove(KEY_IGNEOUS)
+            .remove(KEY_SK)
+            .remove(KEY_SP)
+            .remove(KEY_HATH_PERKS)
+            .remove(KEY_CF_CLEARANCE)
+            .remove(KEY_CF_CLEARANCE_EX)
+            .remove(KEY_USERNAME)
+            .remove(KEY_AVATAR)
+            .putBoolean(KEY_USE_EX, false)
+            .apply()
+        _session.value = EhSessionState(
+            boundUserAgent = previous.boundUserAgent,
+            preferOriginalImage = previous.preferOriginalImage
+        )
+        EhApiClient.clearCaches()
+
+        val merged = LinkedHashMap<String, String>(cookies)
+        if (!cfClearanceEh.isNullOrBlank()) merged["cf_clearance"] = cfClearanceEh
+        updateCookies(context, merged, userAgent = userAgent, forExHost = false, notify = false)
+        if (!cfClearanceEx.isNullOrBlank()) {
+            updateCookies(context, mapOf("cf_clearance" to cfClearanceEx), forExHost = true, notify = false)
+        }
+        AuthStateStore.notifyChanged()
     }
 
     fun updateCookies(
         context: Context,
         cookies: Map<String, String>,
         userAgent: String? = null,
+        forExHost: Boolean = false,
+        allowDeletions: Boolean = false,
         notify: Boolean = true
     ) {
         ensureInit(context)
@@ -148,14 +196,39 @@ object EhCookieStore {
         var sp = cur.sp
         var hathPerks = cur.hathPerks
         var cfClearance = cur.cfClearance
+        var cfClearanceEx = cur.cfClearanceEx
+        var useExHentai = cur.useExHentai
         var ua = cur.boundUserAgent
 
         var changed = false
         cookies.forEach { (k, rawVal) ->
             val v = rawVal.trim()
-            if (v.isEmpty() || v.equals("deleted", ignoreCase = true)) return@forEach
+            val isDelete = v.isEmpty() || v.equals("deleted", ignoreCase = true) ||
+                (k.equals("ipb_member_id", ignoreCase = true) && v == "0")
+            if (isDelete) {
+                if (!allowDeletions) return@forEach
+                when (k.lowercase()) {
+                    "ipb_member_id" -> if (memberId.isNotEmpty()) { memberId = ""; edit.remove(KEY_MEMBER_ID); changed = true }
+                    "ipb_pass_hash" -> if (passHash.isNotEmpty()) { passHash = ""; edit.remove(KEY_PASS_HASH); changed = true }
+                    "igneous" -> if (igneous.isNotEmpty() || useExHentai) {
+                        igneous = ""
+                        useExHentai = false
+                        edit.remove(KEY_IGNEOUS).putBoolean(KEY_USE_EX, false)
+                        changed = true
+                    }
+                    "sk" -> if (sk.isNotEmpty()) { sk = ""; edit.remove(KEY_SK); changed = true }
+                    "sp" -> if (sp.isNotEmpty()) { sp = ""; edit.remove(KEY_SP); changed = true }
+                    "hath_perks" -> if (hathPerks.isNotEmpty()) { hathPerks = ""; edit.remove(KEY_HATH_PERKS); changed = true }
+                    "cf_clearance" -> if (forExHost) {
+                        if (cfClearanceEx.isNotEmpty()) { cfClearanceEx = ""; edit.remove(KEY_CF_CLEARANCE_EX); changed = true }
+                    } else {
+                        if (cfClearance.isNotEmpty()) { cfClearance = ""; edit.remove(KEY_CF_CLEARANCE); changed = true }
+                    }
+                }
+                return@forEach
+            }
             when (k.lowercase()) {
-                "ipb_member_id" -> if (v != memberId) { memberId = v; edit.putString(KEY_MEMBER_ID, v); changed = true }
+                "ipb_member_id" -> if (v != memberId) { memberId = v; edit.putString(KEY_MEMBER_ID, SecurePrefsCrypto.encrypt(v)); changed = true }
                 "ipb_pass_hash" -> if (v != passHash) { passHash = v; edit.putString(KEY_PASS_HASH, SecurePrefsCrypto.encrypt(v)); changed = true }
                 "igneous" -> {
                     if (!v.equals("mystery", ignoreCase = true) && v != igneous) {
@@ -165,9 +238,13 @@ object EhCookieStore {
                     }
                 }
                 "sk" -> if (v != sk) { sk = v; edit.putString(KEY_SK, SecurePrefsCrypto.encrypt(v)); changed = true }
-                "sp" -> if (v != sp) { sp = v; edit.putString(KEY_SP, v); changed = true }
-                "hath_perks" -> if (v != hathPerks) { hathPerks = v; edit.putString(KEY_HATH_PERKS, v); changed = true }
-                "cf_clearance" -> if (v != cfClearance) { cfClearance = v; edit.putString(KEY_CF_CLEARANCE, SecurePrefsCrypto.encrypt(v)); changed = true }
+                "sp" -> if (v != sp) { sp = v; edit.putString(KEY_SP, SecurePrefsCrypto.encrypt(v)); changed = true }
+                "hath_perks" -> if (v != hathPerks) { hathPerks = v; edit.putString(KEY_HATH_PERKS, SecurePrefsCrypto.encrypt(v)); changed = true }
+                "cf_clearance" -> if (forExHost) {
+                    if (v != cfClearanceEx) { cfClearanceEx = v; edit.putString(KEY_CF_CLEARANCE_EX, SecurePrefsCrypto.encrypt(v)); changed = true }
+                } else {
+                    if (v != cfClearance) { cfClearance = v; edit.putString(KEY_CF_CLEARANCE, SecurePrefsCrypto.encrypt(v)); changed = true }
+                }
             }
         }
         if (!userAgent.isNullOrBlank()) {
@@ -189,6 +266,8 @@ object EhCookieStore {
             sp = sp,
             hathPerks = hathPerks,
             cfClearance = cfClearance,
+            cfClearanceEx = cfClearanceEx,
+            useExHentai = useExHentai,
             boundUserAgent = ua
         )
         if (notify) AuthStateStore.notifyChanged()
@@ -224,10 +303,20 @@ object EhCookieStore {
         AuthStateStore.notifyChanged()
     }
 
+    fun clearWebViewCookies() {
+        runCatching {
+            val cm = android.webkit.CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+        }
+    }
+
     fun logout(context: Context) {
         ensureInit(context)
         prefs(context).edit().clear().apply()
         _session.value = EhSessionState()
+        EhApiClient.clearCaches()
+        clearWebViewCookies()
         AuthStateStore.notifyChanged()
     }
 

@@ -54,8 +54,8 @@
 
 - **Material 3 Expressive × Liquid Glass**: Real-time frosted top bars, full-height drawer, draggable bottom navigation island, adaptive Material You theming, and 4 synced grid densities across all sources.
 - **120Hz-Ready Performance**: High refresh rate mode selection, zero-jank scrolling pipeline, R8-shrunk ~7 MB APK, shared OkHttp pool, and layered memory/disk image caching.
-- **Unified Reader**: Shared Webtoon / LTR / RTL modes, pinch-to-zoom (Telephoto), animated GIF playback, up to 7-page preload, volume-key paging, and immersive auto-hiding glass HUD.
-- **Offline & Privacy**: Unified downloads (`All / NH / EH / JM`), chapter batch download, ZIP/PDF export, PIN + Biometric lock, background privacy screen, calculator icon disguise, and in-app updater with mirror fallback.
+- **Unified Reader**: Shared Webtoon / LTR / RTL modes, auto-next chapter in JMComic webtoon mode, pinch-to-zoom (Telephoto), animated GIF playback, up to 7-page preload, volume-key paging, and immersive auto-hiding glass HUD.
+- **Offline & Privacy**: Unified downloads (`All / NH / EH / JM`), chapter batch download, image save & share, PIN + Biometric lock, background privacy screen, calculator icon disguise, and in-app updater with HTTPS mirror fallback & APK signature pre-check.
 - **Languages**: English, 简体中文, 繁體中文 (in-app switching).
 
 ### Sources
@@ -63,7 +63,7 @@
 | Source | Auth | Highlights |
 | :--- | :--- | :--- |
 | **nHentai** | Native login (API v2 + PoW/Turnstile), API Key | Cloud favorites & folders, tag include/exclude filters, random gallery, unified comments |
-| **E-Hentai / ExHentai** | Native login, Web login / Cookie import | One-tap **E-H ↔ ExH** switch, 10-slot cloud favorites (rename/notes/batch ops/search), toplists, popular, watched, image search, torrents & quota |
+| **E-Hentai / ExHentai** | Web login / Cookie import | One-tap **E-H ↔ ExH** switch, 10-slot cloud favorites (rename/notes/batch ops/search), toplists, popular, watched, image search, torrents & quota |
 | **JMComic** | Native login | Multi-host API/CDN switching, **ID jump**, monthly check-in calendar with history, weekly/rankings/categories, adaptive chapter grid, native image descrambling, cloud library & comments |
 
 ---

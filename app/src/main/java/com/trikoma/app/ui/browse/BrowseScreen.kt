@@ -210,6 +210,15 @@ fun BrowseScreen(
 
     val gridState = rememberLazyGridState()
     val staggeredState = rememberLazyStaggeredGridState()
+    val filterResetKey = Triple(state.mode, state.sortType, state.quickSearchQuery)
+    var lastFilterResetKey by remember { mutableStateOf(filterResetKey) }
+    LaunchedEffect(filterResetKey) {
+        if (lastFilterResetKey != filterResetKey) {
+            lastFilterResetKey = filterResetKey
+            gridState.scrollToItem(0)
+            staggeredState.scrollToItem(0)
+        }
+    }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val globalDensity by remember { BrowseDensityStore.flowFor(context, com.trikoma.app.sources.core.SourceId.NHENTAI) }.collectAsState()

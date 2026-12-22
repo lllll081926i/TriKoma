@@ -28,10 +28,18 @@ enum class EhFeedType {
     FRONT, POPULAR, WATCHED, TOPLIST
 }
 
-sealed interface EhNativeLoginResult {
-    data object Success : EhNativeLoginResult
-    data object NeedsVerification : EhNativeLoginResult
-    data class Error(val message: String) : EhNativeLoginResult
+/**
+ * 固定大小条带互斥锁池：恒定内存占用，永不清空表项，确保同一 key 始终严格串行单飞。
+ */
+private class StripedMutex(stripes: Int = 64) {
+    private val mask = stripes - 1
+    private val pool = Array(stripes) { Mutex() }
+
+    init {
+        require(stripes > 0 && (stripes and mask) == 0) { "stripes must be a power of 2" }
+    }
+
+    operator fun get(key: String): Mutex = pool[key.hashCode() and mask]
 }
 
 /**
@@ -45,13 +53,13 @@ object EhApiClient {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
     private val showKeyCache = android.util.LruCache<String, String>(64)
-    private val showKeyLocks = ConcurrentHashMap<String, Mutex>()
+    private val showKeyLocks = StripedMutex(64)
     private val mpvCache = android.util.LruCache<String, Pair<String, List<String>>>(24)
-    private val favMutationLocks = ConcurrentHashMap<String, Mutex>()
+    private val favMutationLocks = StripedMutex(32)
     private val thumbPageCache = android.util.LruCache<String, List<UnifiedThumbItem>>(96)
     private val pageLinkCache = android.util.LruCache<String, Pair<String, String>>(1024)
     private val galleryThumbPerPage = ConcurrentHashMap<String, Int>()
-    private val thumbPageLocks = ConcurrentHashMap<String, Mutex>()
+    private val thumbPageLocks = StripedMutex(64)
     private val IMG_KEY_REGEX = Regex("""/s/([0-9a-f]+)/""")
 
     // 内存缓存已解析的图片地址（有界 256 项，含 nl 参数供重试切换 H@H 节点），彻底杜绝长会话无限增长
@@ -65,9 +73,6 @@ object EhApiClient {
         thumbPageCache.evictAll()
         pageLinkCache.evictAll()
         galleryThumbPerPage.clear()
-        if (showKeyLocks.size > 64) showKeyLocks.clear()
-        if (favMutationLocks.size > 64) favMutationLocks.clear()
-        if (thumbPageLocks.size > 128) thumbPageLocks.clear()
     }
 
     fun getCachedPageLink(gid: String, isEx: Boolean, pageOneBased: Int): Pair<String, String>? =
@@ -174,11 +179,9 @@ object EhApiClient {
             if (advParams.jump.isNotBlank()) b.addQueryParameter("jump", advParams.jump.trim())
             if (advParams.seek.isNotBlank()) b.addQueryParameter("seek", advParams.seek.trim())
         }
-        var html = getHtml(context, b.build().toString())
-        if (!EhParsers.isCompactMode(html)) {
-            b.addQueryParameter("inline_set", "dm_l")
-            html = getHtml(context, b.build().toString())
-        }
+        // 首请求直接附带 inline_set=dm_l，避免每次冷请求先走默认模式再强制二次请求
+        b.addQueryParameter("inline_set", "dm_l")
+        val html = getHtml(context, b.build().toString())
         EhParsers.parseGalleryList(html, isEx)
     }
 
@@ -205,11 +208,18 @@ object EhApiClient {
             if (searchNote) b.addQueryParameter("sf", "on")
         }
         if (!nextCursor.isNullOrBlank()) b.addQueryParameter("next", nextCursor)
-        if (!sortOrder.isNullOrBlank()) b.addQueryParameter("inline_set", sortOrder)
+        val requestedCompactInFirst = sortOrder.isNullOrBlank()
+        if (!sortOrder.isNullOrBlank()) {
+            b.addQueryParameter("inline_set", sortOrder)
+        } else {
+            b.addQueryParameter("inline_set", "dm_l")
+        }
 
         var html = getHtml(context, b.build().toString())
-        if (!EhParsers.isCompactMode(html)) {
-            b.addQueryParameter("inline_set", "dm_l")
+        if (!requestedCompactInFirst && !EhParsers.isCompactMode(html)) {
+            // 先切换会话显示模式为紧凑列表 (dm_l)，再按原排序参数重拉一次，确保既解析紧凑列表又不丢失排序
+            val dmUrl = b.build().newBuilder().setQueryParameter("inline_set", "dm_l").build().toString()
+            getHtml(context, dmUrl)
             html = getHtml(context, b.build().toString())
         }
         val page = EhParsers.parseGalleryList(html, isEx)
@@ -359,8 +369,7 @@ object EhApiClient {
         thumbPageCache.get(cacheKey)?.let { cached ->
             if (cached.isNotEmpty()) return@runCatching cached
         }
-        if (thumbPageLocks.size > 256) thumbPageLocks.clear()
-        val mutex = thumbPageLocks.computeIfAbsent(cacheKey) { Mutex() }
+        val mutex = thumbPageLocks[cacheKey]
         mutex.withLock {
             thumbPageCache.get(cacheKey)?.let { cached ->
                 if (cached.isNotEmpty()) return@withLock cached
@@ -545,9 +554,8 @@ object EhApiClient {
             }
         }
 
-        // HTML path (acquires per-gallery mutex when showKey is missing so concurrent pages don't stampede)
-        if (showKeyLocks.size > 128) showKeyLocks.clear()
-        val mutex = showKeyLocks.computeIfAbsent(gid) { Mutex() }
+        // HTML path (acquires per-gallery striped mutex when showKey is missing so concurrent pages don't stampede)
+        val mutex = showKeyLocks[gid]
         val htmlUrl = buildString {
             val base = effectiveHref.ifBlank { "${baseUrl(context, isEx)}/s/$resolvedImgKey/$gid-$pageOneBased" }
             append(if (base.startsWith("http")) base else "${baseUrl(context, isEx)}$base")
@@ -649,7 +657,7 @@ object EhApiClient {
         isEx: Boolean
     ): Result<Int?> = runCatching {
         if (!EhCookieStore.isLoggedIn(context)) throw EhAuthRequiredException()
-        val lock = favMutationLocks.computeIfAbsent(gid) { Mutex() }
+        val lock = favMutationLocks[gid]
         lock.withLock {
             val url = "${baseUrl(context, isEx)}/gallerypopups.php?gid=$gid&t=$token&act=addfav"
             val form = FormBody.Builder()
@@ -665,6 +673,9 @@ object EhApiClient {
                     if (loc.contains("forums.e-hentai.org") || loc.contains("bounce_login")) {
                         throw EhAuthRequiredException("登录态已失效，请重新登录")
                     }
+                    if (resp.code !in 200..399) {
+                        throw IOException("收藏操作失败 (HTTP ${resp.code})")
+                    }
                     val body = resp.body.string()
                     if (body.contains("cf-chl-") || body.contains("<title>Just a moment")) {
                         throw IOException("触发 Cloudflare 校验，请通过 WebView 重新登录刷新凭证")
@@ -672,7 +683,7 @@ object EhApiClient {
                 }
             }
 
-            // Read-back confirmation
+            // Read-back confirmation（严格校验写后读回结果，不匹配直接报错，拒绝假成功）
             val backoff = longArrayOf(0L, 450L)
             for (waitMs in backoff) {
                 if (waitMs > 0) delay(waitMs)
@@ -682,7 +693,7 @@ object EhApiClient {
                     if (matched) return@withLock check.favoriteSlot
                 }
             }
-            favSlot
+            throw IOException("收藏状态校验未生效，请检查登录状态后重试")
         }
     }
 
@@ -710,6 +721,31 @@ object EhApiClient {
         obj["rating_avg"]?.let { it.toString().toFloatOrNull() } ?: stars
     }
 
+    private fun validateCommentMutationResponse(resp: okhttp3.Response, gid: String, actionLabel: String) {
+        val loc = resp.header("Location").orEmpty()
+        if (loc.contains("forums.e-hentai.org", ignoreCase = true) || loc.contains("bounce_login", ignoreCase = true)) {
+            throw EhAuthRequiredException("登录态已失效，请重新登录")
+        }
+        if (resp.code in 300..399) {
+            // 合法评论提交后可能重定向回画廊本身；重定向到其他未知地址视为失败
+            if (!loc.contains("/g/$gid/", ignoreCase = true)) {
+                throw IOException("$actionLabel 失败：服务器重定向至异常地址")
+            }
+            return
+        }
+        if (resp.code !in 200..299) {
+            throw IOException("$actionLabel 失败 (HTTP ${resp.code})")
+        }
+        val body = resp.body.string()
+        if (body.contains("cf-chl-") || body.contains("<title>Just a moment")) {
+            throw IOException("触发 Cloudflare 校验，请通过 WebView 重新登录刷新凭证")
+        }
+        val chdError = org.jsoup.Jsoup.parse(body).selectFirst("#chd p.br")?.text()?.trim().orEmpty()
+        if (chdError.isNotBlank()) {
+            throw IOException(chdError)
+        }
+    }
+
     suspend fun postComment(
         context: Context,
         gid: String,
@@ -729,7 +765,7 @@ object EhApiClient {
         withContext(Dispatchers.IO) {
             val req = Request.Builder().url(url).post(form).build()
             EhNetwork.getNoRedirectClient(context).newCall(req).execute().use { resp ->
-                if (resp.code !in 200..399) throw IOException("发表评论失败 (HTTP ${resp.code})")
+                validateCommentMutationResponse(resp, gid, "发表评论")
             }
         }
     }
@@ -756,151 +792,6 @@ object EhApiClient {
         val raw = postApiJson(context, isEx, payload)
         val obj = json.parseToJsonElement(raw).jsonObject
         obj["comment_score"]?.toString()?.toIntOrNull() ?: 0
-    }
-
-    /**
-     * 原生账密登录 E-Hentai 论坛（预取会话 + POST forums.e-hentai.org/index.php?act=Login&CODE=01 + 全跳重定向 Cookie 捕获）：
-     * - 完整跟踪所有 302 重定向跳点提取 `ipb_member_id` / `ipb_pass_hash` / `sk`，无需跳网页即可直接原生登录；
-     * - 成功后自动补拉 `e-hentai.org/uconfig.php`、用户昵称与头像，并静默尝试解锁 ExHentai (`igneous`)；
-     * - 仅当服务端明确返回真实人机验证组件（Turnstile / reCAPTCHA / hCaptcha / Cloudflare 挑战页）时，
-     *   返回 [EhNativeLoginResult.NeedsVerification] 交由用户可见完成校验。
-     */
-    suspend fun loginWithPassword(
-        context: Context,
-        username: String,
-        password: String
-    ): EhNativeLoginResult = withContext(Dispatchers.IO) {
-        val user = username.trim()
-        if (user.isEmpty() || password.isEmpty()) {
-            return@withContext EhNativeLoginResult.Error("请输入账号与密码")
-        }
-        try {
-            val noRedirectClient = EhNetwork.getNoRedirectClient(context)
-            val sessionCookies = LinkedHashMap<String, String>()
-            sessionCookies["nw"] = "1"
-
-            fun harvestCookies(headers: List<String>) {
-                for (raw in headers) {
-                    val pair = raw.substringBefore(';').trim()
-                    val eq = pair.indexOf('=')
-                    if (eq > 0) {
-                        val k = pair.substring(0, eq).trim()
-                        val v = pair.substring(eq + 1).trim()
-                        if (k.isEmpty() || v.isEmpty() || v.equals("deleted", ignoreCase = true)) continue
-                        if (k.equals("ipb_member_id", ignoreCase = true) && v == "0") continue
-                        sessionCookies[k] = v
-                    }
-                }
-            }
-
-            fun buildTempCookieHeader(): String =
-                sessionCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-
-            // 第 1 步：预访问登录页获取新鲜 ipb_session_id 与标准会话上下文
-            val loginPageUrl = "https://forums.e-hentai.org/index.php?act=Login&CODE=00"
-            runCatching {
-                val initReq = Request.Builder()
-                    .url(loginPageUrl)
-                    .header("Cookie", buildTempCookieHeader())
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                    .get()
-                    .build()
-                noRedirectClient.newCall(initReq).execute().use { resp ->
-                    harvestCookies(resp.headers("Set-Cookie"))
-                }
-            }
-
-            // 第 2 步：提交原生账密登录表单，手动逐跳跟随重定向捕获每一跳的 Set-Cookie
-            val form = FormBody.Builder()
-                .add("UserName", user)
-                .add("PassWord", password)
-                .add("CookieDate", "365")
-                .add("b", "d")
-                .add("bt", "1-1")
-                .add("Privacy", "1")
-                .add("submit", "Log me in")
-                .add("temporary_https", "off")
-                .build()
-
-            var currentReq = Request.Builder()
-                .url("https://forums.e-hentai.org/index.php?act=Login&CODE=01")
-                .header("Referer", loginPageUrl)
-                .header("Origin", "https://forums.e-hentai.org")
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Cookie", buildTempCookieHeader())
-                .post(form)
-                .build()
-
-            var bodyHtml = ""
-            var statusCode = 0
-            for (hop in 0 until 4) {
-                var nextLocation: String? = null
-                noRedirectClient.newCall(currentReq).execute().use { resp ->
-                    statusCode = resp.code
-                    harvestCookies(resp.headers("Set-Cookie"))
-                    if (resp.code in 300..399) {
-                        nextLocation = resp.header("Location")?.trim()?.takeIf { it.isNotBlank() }
-                    } else {
-                        bodyHtml = resp.body.string()
-                    }
-                }
-                val loc = nextLocation ?: break
-                val resolvedUrl = currentReq.url.resolve(loc) ?: break
-                currentReq = Request.Builder()
-                    .url(resolvedUrl)
-                    .header("Referer", currentReq.url.toString())
-                    .header("Cookie", buildTempCookieHeader())
-                    .get()
-                    .build()
-            }
-
-            val hasValidMember = (sessionCookies["ipb_member_id"]?.toLongOrNull() ?: 0L) > 0L
-            val hasValidHash = !sessionCookies["ipb_pass_hash"].isNullOrBlank()
-            if (hasValidMember && hasValidHash) {
-                EhCookieStore.updateCookies(context, sessionCookies, notify = true)
-                // 静默预热主站 uconfig 以获取 sk，拉取昵称头像并探测里站 igneous 权限
-                runCatching { getHtml(context, "https://e-hentai.org/uconfig.php") }
-                runCatching { fetchUserProfile(context) }
-                runCatching { unlockExHentai(context, autoSwitchToEx = false) }
-                return@withContext EhNativeLoginResult.Success
-            }
-
-            if (EhCookieStore.isLoggedIn(context)) {
-                runCatching { fetchUserProfile(context) }
-                runCatching { unlockExHentai(context, autoSwitchToEx = false) }
-                return@withContext EhNativeLoginResult.Success
-            }
-
-            // 仅匹配真实人机验证控件 / Cloudflare 挑战页，避免因论坛模板文本误判而强制跳网页
-            val lower = bodyHtml.lowercase()
-            val hasRealChallenge = statusCode == 403 || statusCode == 503 ||
-                lower.contains("cf-turnstile") ||
-                lower.contains("class=\"g-recaptcha\"") ||
-                lower.contains("data-sitekey=") ||
-                lower.contains("h-captcha") ||
-                lower.contains("<title>just a moment") ||
-                lower.contains("cdn-cgi/challenge-platform")
-            if (hasRealChallenge) {
-                return@withContext EhNativeLoginResult.NeedsVerification
-            }
-
-            val errorText = Regex("""<span class="postcolor"[^>]*>(.*?)</span>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-                .find(bodyHtml)?.groupValues?.getOrNull(1)
-                ?.replace(Regex("<[^>]+>"), " ")
-                ?.replace(Regex("\\s+"), " ")
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: Regex("""<div class="errorwrap"[^>]*>.*?<p[^>]*>(.*?)</p>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-                    .find(bodyHtml)?.groupValues?.getOrNull(1)
-                    ?.replace(Regex("<[^>]+>"), " ")
-                    ?.replace(Regex("\\s+"), " ")
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() }
-
-            EhNativeLoginResult.Error(errorText ?: "账号或密码错误，请检查后重试")
-        } catch (e: Exception) {
-            EhNativeLoginResult.Error(e.message ?: "网络连接失败")
-        }
     }
 
     /**
@@ -965,13 +856,15 @@ object EhApiClient {
     suspend fun searchByImage(
         context: Context,
         imageBytes: ByteArray,
-        fileName: String = "search.jpg"
+        fileName: String = "search.jpg",
+        mimeType: String = "image/jpeg"
     ): Result<UnifiedFeedPage> = runCatching {
         val isEx = EhCookieStore.isExMode(context)
         val lookupHost = if (isEx) "https://exhentai.org/upld/image_lookup.php" else "https://upld.e-hentai.org/image_lookup.php"
+        val resolvedMime = mimeType.ifBlank { "image/jpeg" }
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("sfile", fileName, imageBytes.toRequestBody("image/jpeg".toMediaType()))
+            .addFormDataPart("sfile", fileName.ifBlank { "search.jpg" }, imageBytes.toRequestBody(resolvedMime.toMediaType()))
             .addFormDataPart("fs_similar", "on")
             .addFormDataPart("fs_covers", "on")
             .addFormDataPart("f_sfile", "File Search")
@@ -985,11 +878,8 @@ object EhApiClient {
         }
         val target = if (redirectUrl.startsWith("http")) redirectUrl else "${baseUrl(context, isEx)}$redirectUrl"
         val b = target.toHttpUrl().newBuilder()
-        var html = getHtml(context, b.build().toString())
-        if (!EhParsers.isCompactMode(html)) {
-            b.addQueryParameter("inline_set", "dm_l")
-            html = getHtml(context, b.build().toString())
-        }
+        b.setQueryParameter("inline_set", "dm_l")
+        val html = getHtml(context, b.build().toString())
         EhParsers.parseGalleryList(html, isEx)
     }
 
@@ -1046,7 +936,7 @@ object EhApiClient {
         withContext(Dispatchers.IO) {
             val req = Request.Builder().url(url).post(form).build()
             EhNetwork.getNoRedirectClient(context).newCall(req).execute().use { resp ->
-                if (resp.code !in 200..399) throw IOException("编辑失败 (HTTP ${resp.code})")
+                validateCommentMutationResponse(resp, gid, "编辑评论")
             }
         }
     }

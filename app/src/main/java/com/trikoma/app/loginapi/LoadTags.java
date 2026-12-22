@@ -57,7 +57,7 @@ public class LoadTags implements Runnable {
 
     @Override
     public void run() {
-        if (Login.getUser() == null) return;
+        if (Login.getUser() == null && !com.trikoma.app.settings.AuthStore.hasValidApiKey(context)) return;
         String url = Utility.getApiBaseUrl() + "blacklist";
         LogUtility.d(url);
         try (Response response = Global.getClient(context).newCall(new Request.Builder().url(url).build()).execute()) {

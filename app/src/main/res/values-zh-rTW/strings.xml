@@ -678,4 +678,8 @@
     <string name="reader_chapter_offline_ready">已離線</string>
     <string name="reader_chapter_online">線上</string>
     <string name="chapter_display_toggle">切換</string>
+    <string name="auto_check_updates">自動檢查更新</string>
+    <string name="privacy_lock_no_screen_lock">裝置未設定系統螢幕鎖定或生物辨識，無法解鎖。請先在系統安全性設定中設定鎖定密碼後重試。</string>
+    <string name="open_security_settings">開啟安全性設定</string>
+    <string name="download_notification_title">正在背景下載</string>
 </resources>

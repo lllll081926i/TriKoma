@@ -162,7 +162,14 @@ fun UnifiedDownloadsScreen(
         subBarVisible = scrollingUp
         onScrollDirectionChanged(scrollingUp)
     }
-    LaunchedEffect(filterSource) { subBarVisible = true }
+    var lastFilterSource by remember { mutableStateOf(filterSource) }
+    LaunchedEffect(filterSource) {
+        subBarVisible = true
+        if (lastFilterSource != filterSource) {
+            lastFilterSource = filterSource
+            listState.scrollToItem(0)
+        }
+    }
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
 
     LaunchedEffect(nhCompletionVersion) {
@@ -319,12 +326,30 @@ fun UnifiedDownloadsScreen(
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(grouped, key = { it.first().key.compositeId }, contentType = { "dl_card" }) { group ->
+                        items(
+                            grouped,
+                            key = { "${it.first().key.sourceId.dbKey}:${it.first().key.galleryId}" },
+                            contentType = { "dl_card" }
+                        ) { group ->
                             val primary = group.first()
                             val isMulti = group.size > 1
                             val displayRec = if (isMulti) {
                                 val doneCnt = group.count { it.status == UnifiedDownloadStatus.COMPLETED }
-                                primary.copy(chapterTitle = "$doneCnt / ${group.size}")
+                                val aggStatus = when {
+                                    group.any { it.status == UnifiedDownloadStatus.DOWNLOADING } -> UnifiedDownloadStatus.DOWNLOADING
+                                    group.any { it.status == UnifiedDownloadStatus.QUEUED } -> UnifiedDownloadStatus.QUEUED
+                                    doneCnt == group.size -> UnifiedDownloadStatus.COMPLETED
+                                    group.any { it.status == UnifiedDownloadStatus.FAILED } -> UnifiedDownloadStatus.FAILED
+                                    else -> UnifiedDownloadStatus.PAUSED
+                                }
+                                val aggDownloaded = group.sumOf { it.downloadedCount.coerceAtLeast(0) }
+                                val aggTotal = group.sumOf { it.pageCount.coerceAtLeast(0) }
+                                primary.copy(
+                                    chapterTitle = "$doneCnt / ${group.size}",
+                                    status = aggStatus,
+                                    downloadedCount = aggDownloaded,
+                                    pageCount = aggTotal
+                                )
                             } else primary
 
                             Box(

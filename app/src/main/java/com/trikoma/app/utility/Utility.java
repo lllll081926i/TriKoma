@@ -95,7 +95,10 @@ public class Utility {
             default: mime = "image/jpeg"; break;
         }
         try {
-            File tempFile = File.createTempFile("toSend", "." + safeExt, context.getCacheDir());
+            File shareDir = new File(context.getCacheDir(), "share");
+            //noinspection ResultOfMethodCallIgnored
+            shareDir.mkdirs();
+            File tempFile = File.createTempFile("toSend", "." + safeExt, shareDir);
             tempFile.deleteOnExit();
             if (!copyFile(sourceFile, tempFile)) return false;
 

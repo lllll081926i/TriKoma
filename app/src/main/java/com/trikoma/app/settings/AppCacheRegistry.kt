@@ -28,11 +28,13 @@ object UnifiedDetailCache {
 
     private val cache = LruCache<String, Entry>(MAX_ENTRIES)
 
-    private fun keyOf(sourceId: SourceId, galleryId: String): String = "${sourceId.dbKey}:$galleryId"
+    private fun keyOf(sourceId: SourceId, galleryId: String, ehIsEx: Boolean): String =
+        if (sourceId == SourceId.EHENTAI) "${sourceId.dbKey}:$galleryId:${if (ehIsEx) "ex" else "eh"}"
+        else "${sourceId.dbKey}:$galleryId"
 
     @Synchronized
-    fun get(sourceId: SourceId, galleryId: String): UnifiedGalleryDetail? {
-        val k = keyOf(sourceId, galleryId)
+    fun get(sourceId: SourceId, galleryId: String, ehIsEx: Boolean = false): UnifiedGalleryDetail? {
+        val k = keyOf(sourceId, galleryId, ehIsEx)
         val entry = cache.get(k) ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs > TTL_MS) {
             cache.remove(k)
@@ -43,20 +45,30 @@ object UnifiedDetailCache {
 
     @Synchronized
     fun put(detail: UnifiedGalleryDetail) {
-        val k = keyOf(detail.key.sourceId, detail.key.galleryId)
+        val k = keyOf(detail.key.sourceId, detail.key.galleryId, detail.ehIsEx)
         cache.put(k, Entry(detail, System.currentTimeMillis()))
     }
 
     @Synchronized
-    fun update(sourceId: SourceId, galleryId: String, transform: (UnifiedGalleryDetail) -> UnifiedGalleryDetail) {
-        val k = keyOf(sourceId, galleryId)
+    fun update(
+        sourceId: SourceId,
+        galleryId: String,
+        ehIsEx: Boolean = false,
+        transform: (UnifiedGalleryDetail) -> UnifiedGalleryDetail
+    ) {
+        val k = keyOf(sourceId, galleryId, ehIsEx)
         val existing = cache.get(k) ?: return
         cache.put(k, Entry(transform(existing.detail), System.currentTimeMillis()))
     }
 
     @Synchronized
     fun invalidate(sourceId: SourceId, galleryId: String) {
-        cache.remove(keyOf(sourceId, galleryId))
+        if (sourceId == SourceId.EHENTAI) {
+            cache.remove(keyOf(sourceId, galleryId, false))
+            cache.remove(keyOf(sourceId, galleryId, true))
+        } else {
+            cache.remove(keyOf(sourceId, galleryId, false))
+        }
     }
 
     @JvmStatic
@@ -93,18 +105,22 @@ object AppCacheRegistry {
     @JvmStatic
     fun clearDiskCaches(context: Context) {
         val appCtx = context.applicationContext
+        // Glide 与 OkHttp 各自的 DiskLruCache 通过官方 API 安全清空，不再手动递归删除其目录以免破坏 journal 状态
         runCatching { Glide.get(appCtx).clearDiskCache() }
         runCatching { Global.evictHttpCache(appCtx) }
         runCatching { JmDecodePipeline.clearDiskCache(appCtx) }
         runCatching {
+            // 与 NClientGlideModule 指定的磁盘缓存目录名 "image_cache" 保持一致，避免越过 DiskLruCache 强删
+            val skipDirs = setOf("updates", "http_cache", "image_cache")
             appCtx.cacheDir.listFiles()?.forEach { child ->
-                if (child.name != "updates" && child.name != "http_cache") {
+                if (child.name !in skipDirs) {
                     Global.recursiveDelete(child)
                 }
             }
         }
     }
 
+    @Suppress("DEPRECATION")
     @JvmStatic
     fun onTrimMemory(context: Context, level: Int) {
         runCatching { Glide.get(context.applicationContext).trimMemory(level) }

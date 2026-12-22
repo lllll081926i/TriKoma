@@ -117,23 +117,23 @@ public class GalleryDownloaderManager {
 
     private void endNotificationLocked() {
         notification.setProgress(0, 0, false);
-        String title = gallery != null ? gallery.getTitle() : downloaderV2.getTitle();
+        // 隐私保护：通知栏与锁屏不暴露具体漫画标题
         if (downloaderV2.getStatus() != GalleryDownloaderV2.Status.CANCELED) {
             notification.setSmallIcon(R.drawable.ic_check);
-            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.completed_format), title));
+            notification.setContentTitle(context.getString(R.string.dl_status_completed));
         } else {
             notification.setSmallIcon(R.drawable.ic_close);
-            notification.setContentTitle(String.format(Locale.US, context.getString(R.string.cancelled_format), title));
+            notification.setContentTitle(context.getString(R.string.cancel));
         }
     }
 
     private void prepareNotificationLocked() {
-        String title = gallery != null ? gallery.getTitle() : downloaderV2.getTitle();
         int total = gallery != null ? Math.max(1, gallery.getPageCount()) : 1;
         notification = new NotificationCompat.Builder(context.getApplicationContext(), Global.CHANNEL_ID1)
             .setOnlyAlertOnce(true)
             .setAutoCancel(true)
-            .setContentTitle(String.format(Locale.US, context.getString(R.string.downloading_format), title))
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentTitle(context.getString(R.string.download_notification_title))
             .setProgress(total, 0, false)
             .setSmallIcon(R.drawable.ic_file);
     }

@@ -180,6 +180,7 @@ data class JmFavoritesResult(
  */
 object JmApiClient {
     private val json get() = JmNetwork.json
+    private val photoToAlbumCache = android.util.LruCache<String, String>(64)
 
     private fun coverUrl(context: Context, albumId: String): String {
         JmNetwork.ensureInit(context)
@@ -201,6 +202,22 @@ object JmApiClient {
             .replace('\uFFFC', ' ')
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
+    }
+
+    internal fun computeHasNextPage(
+        page: Int,
+        itemsSize: Int,
+        total: Int,
+        defaultPageSize: Int = 20
+    ): Boolean {
+        if (itemsSize <= 0) return false
+        val safePage = page.coerceAtLeast(1)
+        val safePageSize = defaultPageSize.coerceAtLeast(1)
+        if (total > 0) {
+            if (safePage == 1 && itemsSize >= total) return false
+            return safePage * safePageSize < total
+        }
+        return itemsSize >= 20
     }
 
     private fun JsonElement?.str(): String = when (this) {
@@ -536,7 +553,7 @@ object JmApiClient {
         val total = obj["total"].intVal()
         UnifiedFeedPage(
             items = items,
-            hasNextPage = items.size >= 20 && (total <= 0 || page * 80 < total || items.isNotEmpty()),
+            hasNextPage = computeHasNextPage(page, items.size, total, defaultPageSize = 80),
             nextPageNumber = page + 1,
             totalHint = if (total > 0) "共 $total 本" else ""
         )
@@ -572,9 +589,10 @@ object JmApiClient {
         val obj = json.parseToJsonElement(raw).jsonObject
         val content = obj["list"] as? JsonArray ?: JsonArray(emptyList())
         val items = content.mapNotNull { (it as? JsonObject)?.let { o -> parseAlbumItem(context, o) } }
+        val total = obj["total"].intVal(obj["count"].intVal(0))
         UnifiedFeedPage(
             items = items,
-            hasNextPage = items.size >= 20,
+            hasNextPage = computeHasNextPage(page, items.size, total, defaultPageSize = 20),
             nextPageNumber = page + 1
         )
     }
@@ -609,10 +627,27 @@ object JmApiClient {
         val total = obj["total"].intVal()
         UnifiedFeedPage(
             items = items,
-            hasNextPage = items.size >= 20,
+            hasNextPage = computeHasNextPage(page, items.size, total, defaultPageSize = 20),
             nextPageNumber = page + 1,
             totalHint = if (total > 0) "共 $total 本" else ""
         )
+    }
+
+    /**
+     * 将 JM `/photo/{chapterId}` 章节 ID 反查为所属相册 ID（带内存 LRU 缓存，单话本或查询失败时回退为原 ID）。
+     */
+    suspend fun resolveAlbumIdForPhoto(context: Context, photoId: String): String {
+        val clean = photoId.filter(Char::isDigit)
+        if (clean.isBlank()) return photoId
+        photoToAlbumCache.get(clean)?.let { return it }
+        return runCatching {
+            val raw = executeWithFailover(context, "chapter", mapOf("id" to clean))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            val seriesId = obj["series_id"].str().filter(Char::isDigit)
+            val resolved = if (seriesId.isNotBlank() && seriesId != "0") seriesId else clean
+            photoToAlbumCache.put(clean, resolved)
+            resolved
+        }.getOrDefault(clean)
     }
 
     suspend fun fetchAlbumDetail(context: Context, albumId: String): Result<UnifiedGalleryDetail> = runCatching {
@@ -803,10 +838,11 @@ object JmApiClient {
             }
         }
 
+        val totalFav = obj["total"].intVal(obj["count"].intVal(0))
         JmFavoritesResult(
             items = items,
             folders = folders,
-            hasNextPage = items.size >= 20
+            hasNextPage = computeHasNextPage(page, items.size, totalFav, defaultPageSize = 20)
         )
     }
 
@@ -851,7 +887,12 @@ object JmApiClient {
         val obj = json.parseToJsonElement(raw).jsonObject
         val listArr = obj["list"] as? JsonArray ?: JsonArray(emptyList())
         val items = listArr.mapNotNull { (it as? JsonObject)?.let { o -> parseAlbumItem(context, o) } }
-        UnifiedFeedPage(items = items, hasNextPage = items.size >= 20, nextPageNumber = page + 1)
+        val total = obj["total"].intVal(obj["count"].intVal(0))
+        UnifiedFeedPage(
+            items = items,
+            hasNextPage = computeHasNextPage(page, items.size, total, defaultPageSize = 20),
+            nextPageNumber = page + 1
+        )
     }
 
     suspend fun likeAlbum(context: Context, id: String): Result<String> = runCatching {
