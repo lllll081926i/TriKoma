@@ -53,7 +53,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
+import com.trikoma.app.sources.core.EhSpriteThumbModel
+import com.trikoma.app.sources.core.JmStripImage
 import com.bumptech.glide.Glide
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
@@ -68,6 +70,8 @@ import com.bumptech.glide.request.transition.Transition
 import com.trikoma.app.R
 import com.trikoma.app.settings.Global
 import com.trikoma.app.ui.theme.NClientMotion
+import com.trikoma.app.ui.theme.ExpressiveLoadingIndicator
+import androidx.compose.ui.res.stringResource
 import java.io.File
 
 /**
@@ -89,72 +93,20 @@ object CoverAspectRatioCache {
     }
 }
 
-/**
- * 同步帧零 L1 封面位图缓存（16MB，仅缓存 <=420px 的列表/网格封面缩略图）：
- * 120Hz 快速回滑时直接命中内存位图，跳过 DisposableEffect 与二次重组，首帧直出零闪烁。
- */
-object CoverBitmapL1Cache {
-    private const val MAX_BYTES = 12 * 1024 * 1024
-    private data class Entry(val raw: android.graphics.Bitmap, val image: ImageBitmap)
-    private val cache = object : LruCache<String, Entry>(MAX_BYTES) {
-        override fun sizeOf(key: String, value: Entry): Int =
-            value.raw.allocationByteCount.coerceAtLeast(1024)
-    }
-
-    fun buildKey(model: Any?, maxSizePx: Int): String? {
-        if (model == null || maxSizePx <= 0 || maxSizePx > 420) return null
-        return "$maxSizePx|$model"
-    }
-
-    fun get(key: String?): ImageBitmap? {
-        if (key == null) return null
-        val entry = cache.get(key) ?: return null
-        return if (!entry.raw.isRecycled) entry.image else {
-            cache.remove(key)
-            null
-        }
-    }
-
-    /**
-     * 复制一份独立不可变位图存入 L1 缓存（与 Glide BitmapPool 彻底解耦，杜绝 Glide 回收池复用导致 Canvas 崩溃）。
-     */
-    fun putCopy(key: String?, source: android.graphics.Bitmap) {
-        if (key == null || source.isRecycled || source.width > 480 || source.height > 680) return
-        if (get(key) != null) return
-        val cfg = source.config ?: android.graphics.Bitmap.Config.RGB_565
-        val copy = try {
-            source.copy(cfg, false)
-        } catch (_: Throwable) {
-            null
-        } ?: return
-        cache.put(key, Entry(copy, copy.asImageBitmap()))
-    }
-
-    @JvmStatic
-    fun evictAll() {
-        cache.evictAll()
-    }
-}
-
 private sealed interface GlideLoadState {
     data object Loading : GlideLoadState
     data class BitmapSuccess(
         val bitmap: ImageBitmap,
         val fromMemoryCache: Boolean
     ) : GlideLoadState
-    data class AnimatedSuccess(
+    data class DrawableSuccess(
         val drawable: Drawable,
         val fromMemoryCache: Boolean
     ) : GlideLoadState
     data object Error : GlideLoadState
 }
 
-/**
- * Memory-safe, zero-jank Compose image component backed by Glide 5 + OkHttp3.
- * Uses unified bitmap sizing (480px default) + RGB_565 decoding so Waterfall / Grid / Detail share L1 memory cache hits
- * with ~50% lower RAM footprint, skips fade-in for memory-cache hits while smoothly crossfading network/disk loads,
- * supports tap-to-retry on failures, and clears Glide targets immediately on disposal.
- */
+/** 由 Glide 目标持有位图，离开组合时清理请求。 */
 @Composable
 fun GlideAsyncImage(
     model: Any?,
@@ -195,24 +147,12 @@ fun GlideAsyncImage(
     }
 
     val effectiveModel = model
-    val fastCacheKey = remember(effectiveModel, rotationDegrees, maxSizePx, maxHeightPx) {
-        if (rotationDegrees == 0 && maxHeightPx == null) CoverBitmapL1Cache.buildKey(effectiveModel, maxSizePx) else null
-    }
     var retryNonce by remember(effectiveModel) { mutableIntStateOf(0) }
-    val initialFastCached = remember(effectiveModel, rotationDegrees, maxSizePx, maxHeightPx, retryNonce) {
-        if (retryNonce == 0) CoverBitmapL1Cache.get(fastCacheKey) else null
-    }
     var state by remember(effectiveModel, rotationDegrees, maxSizePx, maxHeightPx, retryNonce) {
-        mutableStateOf<GlideLoadState>(
-            if (initialFastCached != null) GlideLoadState.BitmapSuccess(initialFastCached, fromMemoryCache = true)
-            else GlideLoadState.Loading
-        )
+        mutableStateOf<GlideLoadState>(GlideLoadState.Loading)
     }
 
-    DisposableEffect(appContext, effectiveModel, rotationDegrees, maxSizePx, maxHeightPx, retryNonce, initialFastCached != null) {
-        if (initialFastCached != null) {
-            return@DisposableEffect onDispose {}
-        }
+    DisposableEffect(appContext, effectiveModel, rotationDegrees, maxSizePx, maxHeightPx, retryNonce, priority) {
         val requestManager = try {
             Glide.with(appContext)
         } catch (_: Throwable) {
@@ -230,9 +170,9 @@ fun GlideAsyncImage(
             override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
                 val w = resource.intrinsicWidth
                 val h = resource.intrinsicHeight
-                if (w > 0 && h > 0) {
-                    val natural = (w.toFloat() / h.toFloat()).coerceIn(0.12f, 3.5f)
-                    CoverAspectRatioCache.put(effectiveModel, natural.coerceIn(0.55f, 1.35f))
+                if (w > 0 && h > 0 && latestOnRatioLoaded != null) {
+                    val natural = (w.toFloat() / h).coerceIn(0.05f, 20f)
+                    if (maxHeightPx == null) CoverAspectRatioCache.put(effectiveModel, natural.coerceIn(0.55f, 1.35f))
                     latestOnRatioLoaded?.invoke(natural)
                 }
                 if (resource is GifDrawable) {
@@ -240,35 +180,20 @@ fun GlideAsyncImage(
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && resource is AnimatedImageDrawable) {
                     resource.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
                 }
-                val isAnimated = resource is Animatable
-                if (isAnimated) {
-                    activeAnim = resource as Animatable
-                    state = GlideLoadState.AnimatedSuccess(
+                if (resource !is BitmapDrawable) {
+                    activeAnim = resource as? Animatable
+                    state = GlideLoadState.DrawableSuccess(
                         drawable = resource,
                         fromMemoryCache = loadedFromMemory
                     )
                 } else {
                     activeAnim = null
-                    val rawBitmap = when (resource) {
-                        is BitmapDrawable -> resource.bitmap.takeUnless { it.isRecycled }
-                        else -> {
-                            val cap = if (maxSizePx > 0) maxSizePx.coerceIn(64, 1080) else 720
-                            val rawW = resource.intrinsicWidth.coerceAtLeast(1)
-                            val rawH = resource.intrinsicHeight.coerceAtLeast(1)
-                            val scale = minOf(1f, cap.toFloat() / maxOf(rawW, rawH).toFloat())
-                            resource.toBitmap(
-                                width = (rawW * scale).toInt().coerceAtLeast(1),
-                                height = (rawH * scale).toInt().coerceAtLeast(1)
-                            )
-                        }
-                    } ?: run {
+                    if (resource.bitmap.isRecycled) {
                         state = GlideLoadState.Error
                         return
                     }
-                    CoverBitmapL1Cache.putCopy(fastCacheKey, rawBitmap)
-                    val safeImageBitmap = CoverBitmapL1Cache.get(fastCacheKey) ?: rawBitmap.asImageBitmap()
                     state = GlideLoadState.BitmapSuccess(
-                        bitmap = safeImageBitmap,
+                        bitmap = resource.bitmap.asImageBitmap(),
                         fromMemoryCache = loadedFromMemory
                     )
                 }
@@ -285,15 +210,15 @@ fun GlideAsyncImage(
             }
         }
 
-        var builder = when (effectiveModel) {
-            is Uri -> requestManager.load(effectiveModel)
-            is File -> requestManager.load(effectiveModel)
-            is Int -> requestManager.load(effectiveModel)
-            is String -> requestManager.load(effectiveModel)
-            else -> requestManager.load(effectiveModel)
+        val diskStrategy = when (effectiveModel) {
+            is JmStripImage -> DiskCacheStrategy.NONE // JM 使用独立的整页磁盘缓存
+            is EhSpriteThumbModel -> DiskCacheStrategy.RESOURCE
+            else -> DiskCacheStrategy.AUTOMATIC
         }
+        var builder = requestManager.load(effectiveModel)
             .priority(priority)
-            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+            .downsample(DownsampleStrategy.CENTER_INSIDE)
+            .diskCacheStrategy(diskStrategy)
             .listener(object : RequestListener<Drawable> {
                 override fun onLoadFailed(
                     e: GlideException?,
@@ -342,12 +267,16 @@ fun GlideAsyncImage(
         modifier = modifier.background(placeholderColor)
     ) {
         when (val loadState = state) {
-            is GlideLoadState.Loading -> Unit
+            is GlideLoadState.Loading -> if (maxHeightPx != null) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ExpressiveLoadingIndicator(size = 36.dp, color = Color.White)
+                }
+            }
             is GlideLoadState.Error -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .background(if (maxHeightPx != null) placeholderColor else MaterialTheme.colorScheme.surfaceContainerHighest)
                         .then(
                             if (allowErrorRetry) {
                                 Modifier.clickable {
@@ -364,16 +293,16 @@ fun GlideAsyncImage(
                     ) {
                         Icon(
                             imageVector = if (allowErrorRetry) Icons.Rounded.Refresh else Icons.Rounded.BrokenImage,
-                            contentDescription = contentDescription,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            contentDescription = if (allowErrorRetry) stringResource(R.string.retry) else contentDescription,
+                            tint = if (maxHeightPx != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                             modifier = Modifier.size(30.dp)
                         )
                     }
                 }
             }
             is GlideLoadState.BitmapSuccess -> {
-                if (loadState.fromMemoryCache) {
-                    // L1 内存缓存命中：零 Animatable、零 LaunchedEffect、零 graphicsLayer 离屏层，极致滚动帧率
+                if (loadState.fromMemoryCache || maxHeightPx != null) {
+                    // 条漫和内存命中直接上屏，避免整页淡入。
                     Image(
                         bitmap = loadState.bitmap,
                         contentDescription = contentDescription,
@@ -398,7 +327,7 @@ fun GlideAsyncImage(
                     )
                 }
             }
-            is GlideLoadState.AnimatedSuccess -> {
+            is GlideLoadState.DrawableSuccess -> {
                 val drawable = loadState.drawable
                 val alphaAnim = remember(drawable) {
                     ComposeAnimatable(if (loadState.fromMemoryCache) 1f else 0f)
@@ -434,11 +363,8 @@ fun GlideAsyncImage(
                         if (imageView.drawable !== drawable) {
                             imageView.setImageDrawable(drawable)
                         }
-                        imageView.post {
-                            if (imageView.isAttachedToWindow) {
-                                (imageView.drawable as? Animatable)?.start()
-                            }
-                        }
+                        imageView.contentDescription = contentDescription
+                        if (imageView.isAttachedToWindow) (drawable as? Animatable)?.start()
                     },
                     onRelease = { imageView ->
                         (imageView.drawable as? Animatable)?.stop()

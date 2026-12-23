@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -144,7 +145,7 @@ import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
 import com.trikoma.app.ui.theme.ambientGlassBackdropCanvas
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import kotlinx.coroutines.launch
 
 /**
@@ -159,6 +160,7 @@ fun UnifiedAccountHubScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val focusManager = LocalFocusManager.current
@@ -209,7 +211,7 @@ fun UnifiedAccountHubScreen(
     fun startNhLogin() {
         if (nhBusy) return
         if (nhUserInput.isBlank() || nhPassInput.isBlank()) {
-            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.login_empty_credentials)) }
+            scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.login_empty_credentials)) }
             return
         }
         focusManager.clearFocus()
@@ -234,12 +236,12 @@ fun UnifiedAccountHubScreen(
                     }
                     nhPassInput = ""
                     CloudFavoritesStore.clearSessionOverrides()
-                    snackbarHostState.showSnackbar(context.getString(R.string.login_success))
+                    snackbarHostState.showSnackbar(resources.getString(R.string.login_success))
                 }
-                NhLoginOutcome.BadCredentials -> snackbarHostState.showSnackbar(context.getString(R.string.login_failed_credentials))
-                NhLoginOutcome.RateLimited -> snackbarHostState.showSnackbar(context.getString(R.string.login_rate_limited))
-                NhLoginOutcome.NetworkError -> snackbarHostState.showSnackbar(context.getString(R.string.unable_to_connect_to_the_site))
-                is NhLoginOutcome.ServerError -> snackbarHostState.showSnackbar(outcome.message ?: context.getString(R.string.failed))
+                NhLoginOutcome.BadCredentials -> snackbarHostState.showSnackbar(resources.getString(R.string.login_failed_credentials))
+                NhLoginOutcome.RateLimited -> snackbarHostState.showSnackbar(resources.getString(R.string.login_rate_limited))
+                NhLoginOutcome.NetworkError -> snackbarHostState.showSnackbar(resources.getString(R.string.unable_to_connect_to_the_site))
+                is NhLoginOutcome.ServerError -> snackbarHostState.showSnackbar(outcome.message ?: resources.getString(R.string.failed))
             }
         }
     }
@@ -253,8 +255,8 @@ fun UnifiedAccountHubScreen(
             val res = JmApiClient.login(context, jmUsername, jmPassword)
             jmBusy = false
             snackbarHostState.showSnackbar(
-                if (res.isSuccess) context.getString(R.string.signed_in_status)
-                else res.exceptionOrNull()?.message ?: context.getString(R.string.failed)
+                if (res.isSuccess) resources.getString(R.string.signed_in_status)
+                else res.exceptionOrNull()?.message ?: resources.getString(R.string.failed)
             )
         }
     }
@@ -450,7 +452,7 @@ fun UnifiedAccountHubScreen(
                                                 val ok = EhApiClient.unlockExHentai(context).getOrDefault(false)
                                                 ehLoading = false
                                                 snackbarHostState.showSnackbar(
-                                                    context.getString(if (ok) R.string.eh_ex_unlocked else R.string.eh_ex_no_access)
+                                                    resources.getString(if (ok) R.string.eh_ex_unlocked else R.string.eh_ex_no_access)
                                                 )
                                             }
                                         }
@@ -489,7 +491,7 @@ fun UnifiedAccountHubScreen(
                                                     val ok = EhApiClient.unlockExHentai(context).getOrDefault(false)
                                                     ehLoading = false
                                                     snackbarHostState.showSnackbar(
-                                                        context.getString(if (ok) R.string.eh_ex_valid else R.string.eh_ex_no_access)
+                                                        resources.getString(if (ok) R.string.eh_ex_valid else R.string.eh_ex_no_access)
                                                     )
                                                 }
                                             }
@@ -508,7 +510,7 @@ fun UnifiedAccountHubScreen(
                                                     ehLoading = false
                                                     ehQuota = q
                                                     if (q == null) {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                                                     }
                                                 }
                                             }
@@ -753,8 +755,8 @@ fun UnifiedAccountHubScreen(
                                         val best = JmNetwork.probeAndSelectFastestDomain(context, forceRefreshRemote = true)
                                         jmBusy = false
                                         snackbarHostState.showSnackbar(
-                                            if (best != null) context.getString(R.string.settings_jm_switched_ms, best.host, best.latencyMs)
-                                            else context.getString(R.string.settings_jm_no_server)
+                                            if (best != null) resources.getString(R.string.settings_jm_switched_ms, best.host, best.latencyMs)
+                                            else resources.getString(R.string.settings_jm_no_server)
                                         )
                                     }
                                 }
@@ -804,7 +806,7 @@ fun UnifiedAccountHubScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 2.dp)
                 ) {
                     Row(
@@ -922,9 +924,9 @@ fun UnifiedAccountHubScreen(
                             savingKey = false
                             if (ok) {
                                 showNhApiKeyDialog = false
-                                snackbarHostState.showSnackbar(context.getString(R.string.signed_in_status))
+                                snackbarHostState.showSnackbar(resources.getString(R.string.signed_in_status))
                             } else {
-                                snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                             }
                         }
                     }
@@ -947,9 +949,9 @@ fun UnifiedAccountHubScreen(
             onPicked = { host, latencyMs ->
                 scope.launch {
                     val msg = if (latencyMs != null) {
-                        context.getString(R.string.settings_jm_switched_ms, host, latencyMs)
+                        resources.getString(R.string.settings_jm_switched_ms, host, latencyMs)
                     } else {
-                        context.getString(R.string.settings_jm_switched, host)
+                        resources.getString(R.string.settings_jm_switched, host)
                     }
                     snackbarHostState.showSnackbar(msg)
                 }
@@ -980,7 +982,7 @@ fun UnifiedAccountHubScreen(
                         jmPassword = ""
                     }
                 }
-                scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.logout)) }
+                scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.logout)) }
             },
             onDismiss = { confirmLogoutSource = null }
         )
@@ -1006,7 +1008,7 @@ fun UnifiedAccountHubScreen(
                     cfClearanceEx = cfEx
                 )
                 scope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.signed_in_status))
+                    snackbarHostState.showSnackbar(resources.getString(R.string.signed_in_status))
                     EhApiClient.fetchUserProfile(context)
                     EhApiClient.unlockExHentai(context, autoSwitchToEx = false)
                 }
@@ -1059,13 +1061,13 @@ fun UnifiedAccountHubScreen(
                     onClick = {
                         val parsed = EhCookieStore.parseImportedCookies(rawInput)
                         if (parsed["ipb_member_id"].isNullOrBlank() || parsed["ipb_pass_hash"].isNullOrBlank()) {
-                            cookieError = context.getString(R.string.eh_cookie_invalid)
+                            cookieError = resources.getString(R.string.eh_cookie_invalid)
                             return@Button
                         }
                         EhCookieStore.replaceSessionCookies(context, parsed)
                         showEhCookieDialog = false
                         scope.launch {
-                            snackbarHostState.showSnackbar(context.getString(R.string.signed_in_status))
+                            snackbarHostState.showSnackbar(resources.getString(R.string.signed_in_status))
                             EhApiClient.fetchUserProfile(context)
                         }
                     }
@@ -1177,7 +1179,7 @@ fun EhWebLoginDialog(
     onDismiss: () -> Unit,
     onLoggedIn: (cookies: Map<String, String>, userAgent: String, cfClearanceEh: String?, cfClearanceEx: String?) -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var capturedUa by remember { mutableStateOf("") }
@@ -1213,7 +1215,7 @@ fun EhWebLoginDialog(
             return true
         }
         if (notifyOnMiss) {
-            scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.eh_cookie_not_found)) }
+            scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.eh_cookie_not_found)) }
         }
         return false
     }

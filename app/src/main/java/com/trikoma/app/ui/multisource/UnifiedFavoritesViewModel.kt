@@ -16,6 +16,7 @@ import com.trikoma.app.api.components.GenericGallery
 import com.trikoma.app.async.database.Queries
 import com.trikoma.app.settings.AppCacheRegistry
 import com.trikoma.app.settings.AuthStore
+import com.trikoma.app.settings.AuthStateStore
 import com.trikoma.app.settings.CloudFavoritesStore
 import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.core.UnifiedFavoriteSlot
@@ -66,7 +67,7 @@ class UnifiedFavoritesViewModel : ViewModel() {
             return size > MAX_BUCKETS
         }
     }
-    private val slotsBySource = HashMap<SourceId, MutableList<UnifiedFavoriteSlot>>()
+    private val slotsBySource = HashMap<String, MutableList<UnifiedFavoriteSlot>>()
     private val nhBuckets = object : LinkedHashMap<String, NhCloudFavBucketState>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, NhCloudFavBucketState>?): Boolean {
             return size > MAX_BUCKETS
@@ -75,9 +76,9 @@ class UnifiedFavoritesViewModel : ViewModel() {
     private val prewarmingKeys = ConcurrentHashMap.newKeySet<String>()
 
     init {
-        AppCacheRegistry.registerMemoryClearHook {
+        addCloseable(AppCacheRegistry.registerMemoryClearHook {
             clearAll()
-        }
+        })
     }
 
     fun clearAll() {
@@ -86,8 +87,14 @@ class UnifiedFavoritesViewModel : ViewModel() {
         synchronized(nhBuckets) { nhBuckets.clear() }
     }
 
+    private fun accountKey(sourceId: SourceId): String = when (sourceId) {
+        SourceId.EHENTAI -> EhCookieStore.session.value.memberId
+        SourceId.JMCOMIC -> JmNetwork.userProfile.value.uid
+        SourceId.NHENTAI -> AuthStateStore.authVersion.value.toString()
+    }
+
     fun getUnifiedBucket(sourceId: SourceId, signature: String): UnifiedFavBucketState {
-        val key = "${sourceId.dbKey}|$signature"
+        val key = "${sourceId.dbKey}|${accountKey(sourceId)}|$signature"
         return synchronized(unifiedBuckets) {
             unifiedBuckets.getOrPut(key) { UnifiedFavBucketState() }
         }
@@ -97,17 +104,17 @@ class UnifiedFavoritesViewModel : ViewModel() {
         bucket.hasLoadedOnce && (System.currentTimeMillis() - bucket.loadedAtMs) <= TTL_MS
 
     fun getCachedSlots(sourceId: SourceId): List<UnifiedFavoriteSlot> =
-        synchronized(slotsBySource) { slotsBySource[sourceId]?.toList().orEmpty() }
+        synchronized(slotsBySource) { slotsBySource["${sourceId.dbKey}|${accountKey(sourceId)}"]?.toList().orEmpty() }
 
     fun updateSlots(sourceId: SourceId, slots: List<UnifiedFavoriteSlot>) {
         if (slots.isEmpty()) return
         synchronized(slotsBySource) {
-            slotsBySource[sourceId] = slots.toMutableList()
+            slotsBySource["${sourceId.dbKey}|${accountKey(sourceId)}"] = slots.toMutableList()
         }
     }
 
     fun invalidateSource(sourceId: SourceId) {
-        synchronized(slotsBySource) { slotsBySource.remove(sourceId) }
+        synchronized(slotsBySource) { slotsBySource.keys.removeAll { it.startsWith("${sourceId.dbKey}|") } }
         if (sourceId == SourceId.NHENTAI) {
             synchronized(nhBuckets) { nhBuckets.clear() }
         } else {
@@ -122,7 +129,7 @@ class UnifiedFavoritesViewModel : ViewModel() {
     }
 
     fun getNhBucket(query: String): NhCloudFavBucketState {
-        val key = query.trim()
+        val key = "${accountKey(SourceId.NHENTAI)}|${query.trim()}"
         return synchronized(nhBuckets) {
             nhBuckets.getOrPut(key) { NhCloudFavBucketState() }
         }
@@ -136,7 +143,8 @@ class UnifiedFavoritesViewModel : ViewModel() {
      */
     fun prewarmFavoritesIfLoggedIn(context: Context, sourceId: SourceId) {
         val appCtx = context.applicationContext
-        val key = "fav_${sourceId.dbKey}"
+        val identity = accountKey(sourceId)
+        val key = "fav_${sourceId.dbKey}_$identity"
         if (!prewarmingKeys.add(key)) return
 
         viewModelScope.launch(Dispatchers.IO) {
@@ -166,9 +174,10 @@ class UnifiedFavoritesViewModel : ViewModel() {
                             sortOrder = "fs_f"
                         ).onSuccess { (page, parsedSlots) ->
                             withContext(Dispatchers.Main) {
+                                if (identity != accountKey(sourceId) || bucket.hasLoadedOnce || getUnifiedBucket(sourceId, sig) !== bucket) return@withContext
                                 if (parsedSlots.isNotEmpty()) updateSlots(SourceId.EHENTAI, parsedSlots)
                                 bucket.items.clear()
-                                bucket.items.addAll(page.items)
+                                bucket.items.addAll(page.items.distinctBy { it.key.compositeId })
                                 bucket.hasNextPage = page.hasNextPage
                                 bucket.nextCursor = page.nextCursor
                                 bucket.hasLoadedOnce = true
@@ -193,9 +202,10 @@ class UnifiedFavoritesViewModel : ViewModel() {
                         if (isBucketFresh(bucket)) return@launch
                         JmApiClient.fetchFavorites(appCtx, 1, "mr", "0").onSuccess { favRes ->
                             withContext(Dispatchers.Main) {
+                                if (identity != accountKey(sourceId) || bucket.hasLoadedOnce || getUnifiedBucket(sourceId, sig) !== bucket) return@withContext
                                 if (favRes.folders.isNotEmpty()) updateSlots(SourceId.JMCOMIC, favRes.folders)
                                 bucket.items.clear()
-                                bucket.items.addAll(favRes.items)
+                                bucket.items.addAll(favRes.items.distinctBy { it.key.compositeId })
                                 bucket.hasNextPage = favRes.hasNextPage
                                 bucket.nextPage = 2
                                 bucket.hasLoadedOnce = true
@@ -214,7 +224,8 @@ class UnifiedFavoritesViewModel : ViewModel() {
                             1,
                             object : InspectorV3.DefaultInspectorResponse() {
                                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                                    val items = galleries.filterIsInstance<SimpleGallery>()
+                                    if (identity != accountKey(sourceId) || bucket.hasLoadedOnce) return
+                                    val items = galleries.filterIsInstance<SimpleGallery>().distinctBy { it.id }
                                     val statusMap = Queries.StatusMangaTable.getStatusesForIds(items.map { it.id })
                                     val colorMap = HashMap<Int, Int>(statusMap.size)
                                     statusMap.forEach { (id, st) -> colorMap[id] = st.color }
@@ -224,6 +235,7 @@ class UnifiedFavoritesViewModel : ViewModel() {
                                         CloudFavoritesStore.refreshFolderSnapshots(items)
                                     }
                                     viewModelScope.launch(Dispatchers.Main) {
+                                        if (identity != accountKey(sourceId) || bucket.hasLoadedOnce || getNhBucket("") !== bucket) return@launch
                                         bucket.galleries.clear()
                                         bucket.statusColors.clear()
                                         bucket.galleries.addAll(items)

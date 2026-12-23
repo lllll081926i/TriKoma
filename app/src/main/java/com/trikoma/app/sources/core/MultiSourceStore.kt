@@ -375,7 +375,7 @@ object MultiSourceStore {
         val root = Global.DOWNLOADFOLDER ?: return
         if (!root.exists() || !root.isDirectory) return
 
-        val subDirs = root.listFiles()?.filter { it.isDirectory }.orEmpty()
+        val subDirs = root.listFiles()?.filter { it.isDirectory } ?: return
         val sig = buildString {
             append(subDirs.size)
             append('|')

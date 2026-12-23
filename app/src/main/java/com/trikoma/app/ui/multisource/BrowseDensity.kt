@@ -98,6 +98,12 @@ enum class BrowseDensityMode(val labelRes: Int, val label: String, val columns: 
     GRID_3(R.string.density_grid_3, "三列紧凑", 3),
     GRID_4(R.string.density_grid_4, "四列极密", 4);
 
+    fun columnsFor(width: androidx.compose.ui.unit.Dp): Int = when {
+        isListStyle && width >= 1100.dp -> 3
+        width >= 720.dp -> columns + 1
+        else -> columns
+    }
+
     fun next(): BrowseDensityMode {
         val list = entries
         return list[(ordinal + 1) % list.size]
@@ -371,7 +377,7 @@ private fun UnifiedInfoListCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Rounded.Star, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(13.dp))
                             Text(
-                                text = String.format("%.1f", summary.rating),
+                                text = stringResource(R.string.rating_compact_format, summary.rating),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

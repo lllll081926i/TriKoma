@@ -703,6 +703,8 @@
     <string name="eh_fav_remove">Remove</string>
     <string name="eh_fav_saved">Saved to favorites</string>
     <string name="eh_fav_removed">Removed from favorites</string>
+    <string name="rating_compact_format" translatable="false">%.1f</string>
+    <string name="rating_detail_format" translatable="false">%.2f</string>
     <string name="eh_rating_saved">Rated %.1f★</string>
     <string name="eh_tag_add">Add Tag</string>
     <string name="eh_tag_vote_up">Upvote</string>

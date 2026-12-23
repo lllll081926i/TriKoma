@@ -53,11 +53,12 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.components.LiquidSegmentedTabBar
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,7 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -104,14 +105,14 @@ fun UnifiedHistoryScreen(
     onBack: () -> Unit,
     onOpenDetail: (GalleryKey) -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val historyVersion by MultiSourceStore.historyVersion.collectAsStateWithLifecycle()
 
-    var filter by remember(initialSource) { mutableStateOf<SourceId?>(initialSource) }
+    var filter by rememberSaveable(initialSource) { mutableStateOf<SourceId?>(initialSource) }
     var records by remember { mutableStateOf<List<UnifiedHistoryRecord>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var nhRefreshNonce by remember { mutableStateOf(0) }
@@ -158,7 +159,9 @@ fun UnifiedHistoryScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         val statusTopPad = padding.calculateTopPadding()
-        val listTopPad = statusTopPad + 98.dp
+        val density = LocalDensity.current
+        var headerHeight by remember(density, statusTopPad) { mutableStateOf(statusTopPad + 98.dp) }
+        val listTopPad = headerHeight + 4.dp
         val listBottomPad = padding.calculateBottomPadding() + MdSpacing.md
 
         Box(
@@ -239,6 +242,7 @@ fun UnifiedHistoryScreen(
                                     ) {
                                         GlideAsyncImage(
                                             model = coverModel,
+                                            maxSizePx = 256,
                                             contentDescription = rec.title,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -288,8 +292,8 @@ fun UnifiedHistoryScreen(
                                             if (rec.key.sourceId == SourceId.NHENTAI) nhRefreshNonce++
                                             if (rec.key.sourceId != SourceId.NHENTAI) {
                                                 val res = snackbarHostState.showSnackbar(
-                                                    message = context.getString(R.string.item_deleted),
-                                                    actionLabel = context.getString(R.string.action_undo),
+                                                    message = resources.getString(R.string.item_deleted),
+                                                    actionLabel = resources.getString(R.string.action_undo),
                                                     duration = androidx.compose.material3.SnackbarDuration.Short
                                                 )
                                                 if (res == androidx.compose.material3.SnackbarResult.ActionPerformed) {
@@ -324,7 +328,10 @@ fun UnifiedHistoryScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .onSizeChanged { size ->
+                            headerHeight = with(density) { size.height.toDp() }
+                        }
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, bottom = 2.dp)
                 ) {
                     Row(
@@ -365,7 +372,13 @@ fun UnifiedHistoryScreen(
                     LiquidSegmentedTabBar(
                         labels = filterLabels,
                         selectedIndex = sourceFilters.indexOf(filter).coerceAtLeast(0),
-                        onSelect = { idx -> filter = sourceFilters.getOrNull(idx) },
+                        onSelect = { idx ->
+                            val next = sourceFilters.getOrNull(idx)
+                            if (filter != next) {
+                                filter = next
+                                scope.launch { listState.scrollToItem(0) }
+                            }
+                        },
                         modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp)
                     )
                 }
@@ -399,7 +412,7 @@ fun UnifiedHistoryScreen(
                         }
                     }
                     nhRefreshNonce++
-                    snackbarHostState.showSnackbar(context.getString(R.string.action_clear_history))
+                    snackbarHostState.showSnackbar(resources.getString(R.string.action_clear_history))
                 }
             },
             onDismiss = { showClearConfirm = false }

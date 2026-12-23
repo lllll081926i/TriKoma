@@ -14,13 +14,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
@@ -117,7 +117,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -135,6 +135,7 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.ui.NavDisplay
+import androidx.navigationevent.NavigationEvent
 import com.trikoma.app.api.InspectorV3
 import com.trikoma.app.api.SimpleGallery
 import com.trikoma.app.api.components.Gallery
@@ -206,6 +207,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private const val ROUTE_METADATA = "trikoma.route"
+
+internal fun backSlideDirection(edge: Int): Int = when (edge) {
+    NavigationEvent.EDGE_LEFT -> 1
+    NavigationEvent.EDGE_RIGHT -> -1
+    else -> 0
+}
 
 private val ISLAND_ROUTES: List<NClientRoute> = listOf(
     NClientRoute.BrowseRoute(null),
@@ -491,7 +500,7 @@ private fun NClientAdaptiveApp(
     onReaderActiveChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val scope = rememberCoroutineScope()
     val adaptiveInfo = androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2()
     val directive = remember(adaptiveInfo) {
@@ -511,8 +520,8 @@ private fun NClientAdaptiveApp(
 
     val currentRoute = navState.currentStack.lastOrNull() ?: navState.topLevelRoute
     val activeSource by SourceManager.activeSource.collectAsStateWithLifecycle()
-    val isTabletOrMedium = configuration.screenWidthDp >= 600
-    val isDesktopOrLargeTablet = configuration.screenWidthDp >= 1024
+    val isTabletOrMedium = windowWidth >= 600.dp
+    val isDesktopOrLargeTablet = windowWidth >= 1024.dp
     val useNavigationRail = isTabletOrMedium && !isDesktopOrLargeTablet &&
         currentRoute !is NClientRoute.ReaderRoute &&
         currentRoute !is NClientRoute.UnifiedReaderRoute
@@ -577,11 +586,6 @@ private fun NClientAdaptiveApp(
             keyboardController?.hide()
             focusManager.clearFocus(force = true)
         }
-    }
-
-    // 抽屉展开时，按系统返回键优先关闭抽屉，而不是直接退出 App 或弹出当前页面
-    BackHandler(enabled = !isDesktopOrLargeTablet && (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open)) {
-        scope.launch { drawerState.close() }
     }
 
     // 根部“再按一次退出”改为可选开关（默认关闭以释放 Android 14+ 系统原生 Back-to-Home 预测性返回缩放动画）
@@ -734,7 +738,7 @@ private fun NClientAdaptiveApp(
         when (key) {
             is NClientRoute.BrowseRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.listPane()
+                metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
                 if (key.transferKey == null && key.query == null && activeSource != SourceId.NHENTAI) {
                     UnifiedBrowseScreen(
@@ -854,7 +858,7 @@ private fun NClientAdaptiveApp(
 
             is NClientRoute.FavoritesRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.listPane()
+                metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
                 if (activeSource != SourceId.NHENTAI) {
                     UnifiedFavoritesScreen(
@@ -901,7 +905,7 @@ private fun NClientAdaptiveApp(
 
             is NClientRoute.DownloadsRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.listPane()
+                metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
                 UnifiedDownloadsScreen(
                     sourceId = activeSource,
@@ -990,7 +994,7 @@ private fun NClientAdaptiveApp(
 
             is NClientRoute.GalleryDetailRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.detailPane()
+                metadata = ListDetailSceneStrategy.detailPane() + (ROUTE_METADATA to key)
             ) {
                 val vm: GalleryDetailViewModel = viewModel(
                     key = "gal_${key.galleryId}_${key.isLocal}_${key.transferKey}"
@@ -1212,7 +1216,7 @@ private fun NClientAdaptiveApp(
 
             is NClientRoute.UnifiedSearchBrowseRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.listPane()
+                metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
                 val sid = SourceId.fromKey(key.sourceId)
                 UnifiedBrowseScreen(
@@ -1247,7 +1251,7 @@ private fun NClientAdaptiveApp(
 
             is NClientRoute.UnifiedDetailRoute -> NavEntry(
                 key = key,
-                metadata = ListDetailSceneStrategy.detailPane()
+                metadata = ListDetailSceneStrategy.detailPane() + (ROUTE_METADATA to key)
             ) {
                 val sid = SourceId.fromKey(key.sourceId)
                 val initialSummary = remember(key.transferKey) { NavTransferCache.getUnifiedSummary(key.transferKey) }
@@ -1506,86 +1510,44 @@ private fun NClientAdaptiveApp(
                                 LocalDismissOverlaysTick provides dismissOverlaysTick
                             ) {
                                 NavDisplay(
-                                entries = entries,
-                                onBack = { navigator.goBack() },
-                                sceneStrategies = listOf(sceneStrategy),
-                                transitionSpec = {
-                                    val fromTabIdx = ISLAND_ROUTES.indexOf(initialState.key)
-                                    val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
-                                    if (fromTabIdx >= 0 && toTabIdx >= 0) {
-                                        val goingRight = toTabIdx >= fromTabIdx
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) it else -it } +
+                                    entries = entries,
+                                    onBack = { navigator.goBack() },
+                                    sceneStrategies = listOf(sceneStrategy),
+                                    transitionSpec = {
+                                        val from = ISLAND_ROUTES.indexOf(initialState.entries.lastOrNull()?.metadata?.get(ROUTE_METADATA) as? NClientRoute)
+                                        val to = ISLAND_ROUTES.indexOf(targetState.entries.lastOrNull()?.metadata?.get(ROUTE_METADATA) as? NClientRoute)
+                                        val direction = if (from >= 0 && to >= 0 && to < from) -1 else 1
+                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { direction * it } +
                                             fadeIn(NClientMotion.fastEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) -it / 3 else it / 3 } +
+                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { -direction * it / 4 } +
                                                 fadeOut(NClientMotion.fastEffects()))
-                                    } else {
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { it } +
-                                            fadeIn(NClientMotion.fastEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { -it / 4 } +
-                                                fadeOut(NClientMotion.fastEffects()))
-                                    }
-                                },
-                                popTransitionSpec = {
-                                    val fromTabIdx = ISLAND_ROUTES.indexOf(initialState.key)
-                                    val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
-                                    val isSharedCoverDetail = !isDualPane && (
-                                        initialState.key is NClientRoute.GalleryDetailRoute ||
-                                            initialState.key is NClientRoute.UnifiedDetailRoute
-                                    )
-                                    if (fromTabIdx >= 0 && toTabIdx >= 0) {
-                                        val goingRight = toTabIdx >= fromTabIdx
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) it else -it } +
-                                            fadeIn(NClientMotion.fastEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { if (goingRight) -it / 3 else it / 3 } +
-                                                fadeOut(NClientMotion.fastEffects()))
-                                    } else if (isSharedCoverDetail) {
-                                        // 详情页返回列表时优先让共享元素封面平滑飞回网格，避免整页横滑拉扯封面
+                                    },
+                                    popTransitionSpec = {
+                                        // 无边缘信息时不强加方向，避免手势结束时反向滑动。
                                         fadeIn(NClientMotion.defaultEffects()) togetherWith fadeOut(NClientMotion.fastEffects())
-                                    } else {
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -it / 4 } +
-                                            fadeIn(NClientMotion.defaultEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { it } +
-                                                fadeOut(NClientMotion.fastEffects()))
+                                    },
+                                    predictivePopTransitionSpec = { edge ->
+                                        val route = initialState.entries.lastOrNull()?.metadata?.get(ROUTE_METADATA)
+                                        val sharedCover = !isDualPane && (route is NClientRoute.GalleryDetailRoute ||
+                                            route is NClientRoute.UnifiedDetailRoute)
+                                        val direction = backSlideDirection(edge)
+                                        val enter = fadeIn(tween(240, easing = LinearEasing))
+                                        val exit = fadeOut(tween(240, easing = LinearEasing))
+                                        if (sharedCover || direction == 0) {
+                                            enter togetherWith exit
+                                        } else {
+                                            // 手势按物理边缘线性推进，底页保持原位，避免弹簧过冲。
+                                            val slide = slideOutHorizontally(tween(240, easing = LinearEasing)) {
+                                                direction * it
+                                            }
+                                            if (predictiveBackEnabled) {
+                                                EnterTransition.None togetherWith (slide +
+                                                    scaleOut(tween(240, easing = LinearEasing), targetScale = 0.94f))
+                                            } else {
+                                                EnterTransition.None togetherWith slide
+                                            }
+                                        }
                                     }
-                                },
-                                predictivePopTransitionSpec = { swipeEdge ->
-                                    val isRightEdge = swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT
-                                    val fromTabIdx = ISLAND_ROUTES.indexOf(initialState.key)
-                                    val toTabIdx = ISLAND_ROUTES.indexOf(targetState.key)
-                                    val isSharedCoverDetail = !isDualPane && (
-                                        initialState.key is NClientRoute.GalleryDetailRoute ||
-                                            initialState.key is NClientRoute.UnifiedDetailRoute
-                                    )
-                                    if (fromTabIdx >= 0 && toTabIdx >= 0) {
-                                        // 频道间预测性回退同样严格遵循手指滑动边缘方向，杜绝右边缘左滑反向顶手
-                                        val exitDir = if (isRightEdge) -1 else 1
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 4 } +
-                                            fadeIn(NClientMotion.fastEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it / 2 } +
-                                                scaleOut(targetScale = 0.94f, animationSpec = NClientMotion.defaultSpatial()) +
-                                                fadeOut(NClientMotion.fastEffects()))
-                                    } else if (isSharedCoverDetail && predictiveBackEnabled) {
-                                        // 共享元素与 Predictive Back 协同避坑：不叠加整页 90% 缩小，仅轻微跟手淡出，让封面无抖动精准归位
-                                        fadeIn(NClientMotion.defaultEffects()) togetherWith
-                                            fadeOut(NClientMotion.fastEffects())
-                                    } else if (predictiveBackEnabled) {
-                                        // MD3 预测性返回：当前页随手势向滑出边轻移并微缩至 0.90f 淡出，底页从 0.94f 视差浮出
-                                        val exitDir = if (isRightEdge) -1 else 1
-                                        (fadeIn(NClientMotion.defaultEffects()) +
-                                            slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 8 } +
-                                            scaleIn(initialScale = 0.94f, animationSpec = NClientMotion.defaultSpatial())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it / 3 } +
-                                                scaleOut(targetScale = 0.90f, animationSpec = NClientMotion.defaultSpatial()) +
-                                                fadeOut(NClientMotion.fastEffects()))
-                                    } else {
-                                        // 关闭预测性缩放时同样遵守 swipeEdge 方向，彻底杜绝反向顶手
-                                        val exitDir = if (isRightEdge) -1 else 1
-                                        (slideInHorizontally(NClientMotion.defaultSpatial()) { -exitDir * it / 4 } +
-                                            fadeIn(NClientMotion.defaultEffects())) togetherWith
-                                            (slideOutHorizontally(NClientMotion.defaultSpatial()) { exitDir * it } +
-                                                fadeOut(NClientMotion.fastEffects()))
-                                    }
-                                }
                                 )
                             }
                         }
@@ -1721,6 +1683,10 @@ private fun NClientAdaptiveApp(
                             .conditionalLayerBackdrop(drawerBackdrop, drawerGlassActive)
                     ) {
                         mainContent()
+                    }
+                    // 在页面之后注册，防止返回键穿过抽屉弹出当前页。
+                    BackHandler(enabled = drawerBlocking) {
+                        scope.launch { drawerState.close() }
                     }
                     // 全屏互斥事件拦截层：抽屉展开或动画期间彻底拦截背后全部页面点击，点击遮罩即收起抽屉
                     if (drawerBlocking) {

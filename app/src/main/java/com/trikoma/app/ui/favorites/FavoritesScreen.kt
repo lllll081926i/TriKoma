@@ -46,6 +46,9 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AssistChip
@@ -62,8 +65,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.SheetValue
@@ -89,8 +92,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -116,7 +120,6 @@ import com.trikoma.app.ui.components.GalleryCard
 import com.trikoma.app.ui.components.GallerySkeletonGrid
 import com.trikoma.app.ui.components.RichListGalleryCard
 import com.trikoma.app.ui.components.ScrollToTopFab
-import com.trikoma.app.ui.multisource.BrowseDensityMode
 import com.trikoma.app.ui.multisource.BrowseDensityStore
 import com.trikoma.app.ui.multisource.DensityCycleIconButton
 import com.trikoma.app.ui.reader.ReaderStatusBanner
@@ -137,7 +140,7 @@ import com.trikoma.app.ui.theme.LocalDismissOverlaysTick
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
 import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -170,13 +173,14 @@ fun FavoritesScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val resources = LocalResources.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val gridState = rememberLazyGridState()
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val keyboard = LocalSoftwareKeyboardController.current
     var subBarVisible by remember { mutableStateOf(true) }
     TrackScrollDirection(gridState) { scrollingUp ->
         subBarVisible = scrollingUp
@@ -204,8 +208,14 @@ fun FavoritesScreen(
     var pickerTarget by remember { mutableStateOf<SimpleGallery?>(null) }
 
     // 仅在“全部/未归类”视图下变更搜索词才请求云端接口，本地收藏夹内搜索完全走本地内存过滤
-    val effectiveCloudSearch = if (selectedFolderId <= 0L) searchQuery else ""
-    val nhFavBucket = remember(favoritesViewModel, effectiveCloudSearch) {
+    val authVersion by AuthStateStore.authVersion.collectAsState()
+    val effectiveCloudSearch = if (selectedFolderId <= 0L) searchQuery.trim() else ""
+    BackHandler(enabled = showSearchBar) {
+        showSearchBar = false
+        subBarVisible = true
+        keyboard?.hide()
+    }
+    val nhFavBucket = remember(favoritesViewModel, effectiveCloudSearch, authVersion) {
         favoritesViewModel?.getNhBucket(effectiveCloudSearch)
     }
 
@@ -221,6 +231,7 @@ fun FavoritesScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            requestGeneration++
             activeInspector?.cancel()
             activeInspector = null
         }
@@ -230,7 +241,7 @@ fun FavoritesScreen(
     val statusColors = remember(nhFavBucket) { nhFavBucket?.statusColors ?: mutableStateMapOf<Int, Int>() }
     var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
     var galleryFolderMap by remember { mutableStateOf<Map<Int, Set<Long>>>(emptyMap()) }
-    var folderSnapshotGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
+    var folderSnapshotGalleries by remember(selectedFolderId, authVersion) { mutableStateOf<List<SimpleGallery>>(emptyList()) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -242,13 +253,12 @@ fun FavoritesScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val authVersion by AuthStateStore.authVersion.collectAsState()
     val hasValidKey = remember(reloadNonce, resumeNonce, syncVersion, authVersion) {
         AuthStore.hasValidApiKey(context)
     }
 
     // 同步自定义收藏夹列表、归属映射以及当前选中的文件夹内容（独立监听 folderSyncVersion，不触发云端翻页重置！）
-    LaunchedEffect(folderSyncVersion, syncVersion, resumeNonce, selectedFolderId) {
+    LaunchedEffect(folderSyncVersion, syncVersion, resumeNonce, selectedFolderId, authVersion) {
         val loadedFolders = CloudFavoritesStore.getAllFolders()
         val loadedMap = CloudFavoritesStore.getAllGalleryFolderMap()
         folders = loadedFolders
@@ -273,7 +283,7 @@ fun FavoritesScreen(
         if (!AuthStore.hasValidApiKey(context)) {
             cloudGalleries.clear()
             statusColors.clear()
-            cloudError = context.getString(R.string.login_required_online_fav)
+            cloudError = resources.getString(R.string.login_required_online_fav)
             isLoading = false
             isLoadingMore = false
             return
@@ -285,26 +295,24 @@ fun FavoritesScreen(
             isLoadingMore = true
         }
         cloudError = null
-        activeInspector?.cancel()
         val gen = ++requestGeneration
+        activeInspector?.cancel()
         var createdInspector: InspectorV3? = null
         val inspector = InspectorV3.favoriteInspector(
             context,
-            searchQuery.ifBlank { null },
+            effectiveCloudSearch.ifBlank { null },
             page,
             object : InspectorV3.DefaultInspectorResponse() {
                 override fun onSuccess(galleries: MutableList<GenericGallery>) {
-                    val items = galleries.filterIsInstance<SimpleGallery>()
+                    val items = galleries.filterIsInstance<SimpleGallery>().distinctBy { it.id }
                     val statusMap = Queries.StatusMangaTable.getStatusesForIds(items.map { it.id })
                     val colorMap = HashMap<Int, Int>(statusMap.size)
                     statusMap.forEach { (id, st) -> colorMap[id] = st.color }
-                    CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
                     val realPageCount = (createdInspector?.pageCount ?: 1).coerceAtLeast(1)
-                    scope.launch(Dispatchers.IO) {
-                        CloudFavoritesStore.refreshFolderSnapshots(items)
-                    }
                     scope.launch(Dispatchers.Main) {
                         if (gen != requestGeneration) return@launch
+                        CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
+                        launch(Dispatchers.IO) { CloudFavoritesStore.refreshFolderSnapshots(items) }
                         if (reset) {
                             cloudGalleries.clear()
                             statusColors.clear()
@@ -330,12 +338,15 @@ fun FavoritesScreen(
                 override fun onFailure(e: Exception) {
                     scope.launch(Dispatchers.Main) {
                         if (gen != requestGeneration) return@launch
-                        val errMsg = context.getString(R.string.unable_to_connect_to_the_site)
+                        val errMsg = resources.getString(R.string.unable_to_connect_to_the_site)
                         cloudError = errMsg
                         isLoading = false
                         isLoadingMore = false
                         if (cloudGalleries.isNotEmpty()) {
-                            snackbarHostState.showSnackbar(errMsg)
+                            val result = snackbarHostState.showSnackbar(errMsg, actionLabel = resources.getString(R.string.retry))
+                            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed && gen == requestGeneration) {
+                                loadCloudPage(page, reset)
+                            }
                         }
                     }
                 }
@@ -348,7 +359,12 @@ fun FavoritesScreen(
 
     var lastObservedSyncVersion by remember { mutableIntStateOf(syncVersion) }
     var lastObservedReloadNonce by remember { mutableIntStateOf(reloadNonce) }
-    LaunchedEffect(effectiveCloudSearch, reloadNonce, syncVersion, hasValidKey) {
+    LaunchedEffect(effectiveCloudSearch, authVersion, reloadNonce, syncVersion, hasValidKey) {
+        requestGeneration++
+        activeInspector?.cancel()
+        activeInspector = null
+        isLoadingMore = false
+        cloudError = null
         if (!hasValidKey) {
             cloudGalleries.clear()
             statusColors.clear()
@@ -368,15 +384,17 @@ fun FavoritesScreen(
             cloudError = null
             return@LaunchedEffect
         }
+        isLoading = true
         if (effectiveCloudSearch.isNotBlank()) {
             kotlinx.coroutines.delay(240)
         }
         loadCloudPage(1, reset = true)
     }
 
-    var displayedGalleries by remember { mutableStateOf<List<SimpleGallery>>(emptyList()) }
+    var displayedGalleries by remember(authVersion, selectedFolderId, effectiveCloudSearch) { mutableStateOf<List<SimpleGallery>>(emptyList()) }
     val cloudSnapshot = cloudGalleries.toList()
     LaunchedEffect(
+        authVersion,
         cloudSnapshot,
         folderSnapshotGalleries,
         galleryFolderMap,
@@ -415,29 +433,19 @@ fun FavoritesScreen(
         }
     }
 
-    // 解决“未归类”筛选在第 1 页全部已归类时停留在空态、永不加载第 2 页的死锁
-    LaunchedEffect(selectedFolderId, displayedGalleries.size, cloudPage, cloudPageCount, isLoading, isLoadingMore, hasValidKey) {
-        if (hasValidKey && selectedFolderId == FILTER_UNCATEGORIZED &&
-            displayedGalleries.isEmpty() && !isLoading && !isLoadingMore && cloudPage < cloudPageCount
-        ) {
-            loadCloudPage(cloudPage + 1, reset = false)
-        }
-    }
-
-    val shouldLoadMore by remember(selectedFolderId) {
+    // 失败后等待用户重试，避免滚动位置不变时连续请求同一页。
+    val nearEnd by remember(gridState) {
         derivedStateOf {
-            if (selectedFolderId > 0L) return@derivedStateOf false
             val info = gridState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            hasValidKey && !isLoading && !isLoadingMore && cloudPage < cloudPageCount &&
-                info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 6
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last >= 0 && last >= info.totalItemsCount - 6
         }
     }
-
-    LaunchedEffect(shouldLoadMore, displayedGalleries.size, isLoading, isLoadingMore) {
-        if (shouldLoadMore) {
-            loadCloudPage(cloudPage + 1, reset = false)
-        }
+    val needsNextPage = hasValidKey && selectedFolderId <= 0L && cloudError == null &&
+        !isLoading && !isLoadingMore && cloudPage < cloudPageCount &&
+        (nearEnd || (selectedFolderId == FILTER_UNCATEGORIZED && displayedGalleries.isEmpty()))
+    LaunchedEffect(needsNextPage, nhFavBucket, cloudPage) {
+        if (needsNextPage && cloudError == null && !isLoading) loadCloudPage(cloudPage + 1, reset = false)
     }
 
     val showScrollToTop by remember {
@@ -452,18 +460,14 @@ fun FavoritesScreen(
             layoutToastText = null
         }
     }
-    val colCount = if (globalDensity.isListStyle) {
-        if (configuration.screenWidthDp >= 720) 2 else 1
-    } else {
-        if (configuration.screenWidthDp >= 720) globalDensity.columns + 1 else globalDensity.columns
-    }
+    val colCount = globalDensity.columnsFor(windowWidth)
 
     val activeFolderName = remember(selectedFolderId, folders) {
         when (selectedFolderId) {
-            FILTER_ALL -> context.getString(R.string.fav_folder_all)
-            FILTER_UNCATEGORIZED -> context.getString(R.string.fav_folder_uncategorized)
+            FILTER_ALL -> resources.getString(R.string.fav_folder_all)
+            FILTER_UNCATEGORIZED -> resources.getString(R.string.fav_folder_uncategorized)
             else -> folders.firstOrNull { it.id == selectedFolderId }?.name
-                ?: context.getString(R.string.fav_folder_all)
+                ?: resources.getString(R.string.fav_folder_all)
         }
     }
 
@@ -513,8 +517,17 @@ fun FavoritesScreen(
             } else if (displayedGalleries.isNotEmpty()) {
                 openGalleryItem(displayedGalleries.random())
             } else {
-                snackbarHostState.showSnackbar(context.getString(R.string.no_entry_found))
+                snackbarHostState.showSnackbar(resources.getString(R.string.no_entry_found))
             }
+        }
+    }
+
+    var previousFilter by remember { mutableStateOf(selectedFolderId to searchQuery) }
+    LaunchedEffect(selectedFolderId, searchQuery) {
+        val filter = selectedFolderId to searchQuery
+        if (filter != previousFilter) {
+            previousFilter = filter
+            gridState.scrollToItem(0)
         }
     }
 
@@ -539,7 +552,9 @@ fun FavoritesScreen(
         }
     ) { innerPadding ->
         val statusTopPad = innerPadding.calculateTopPadding()
-        val listTopPad = statusTopPad + if (hasValidKey) 94.dp else 52.dp
+        val density = LocalDensity.current
+        var headerHeight by remember(density, statusTopPad, hasValidKey) { mutableStateOf(statusTopPad + if (hasValidKey) 94.dp else 52.dp) }
+        val listTopPad = headerHeight + 4.dp
         val gridBottomPad by animateDpAsState(
             targetValue = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.xl,
             animationSpec = NClientMotion.snappySpring(),
@@ -637,6 +652,7 @@ fun FavoritesScreen(
                                             clipShape = MaterialTheme.shapes.medium
                                         ),
                                         onClick = { openGalleryItem(sg) },
+                                        onLongClick = { pickerTarget = sg },
                                         modifier = Modifier.animateItem(
                                             fadeInSpec = NClientMotion.quickTween(),
                                             fadeOutSpec = NClientMotion.exitTween(),
@@ -691,7 +707,10 @@ fun FavoritesScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .onSizeChanged { size ->
+                            if (subBarVisible || showSearchBar || !hasValidKey) headerHeight = with(density) { size.height.toDp() }
+                        }
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, bottom = 2.dp)
                 ) {
                     Row(
@@ -705,7 +724,7 @@ fun FavoritesScreen(
                             LiquidGlassIconButton(onClick = onBack) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(R.string.prev),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -743,39 +762,57 @@ fun FavoritesScreen(
                             }
                         }
 
-                        LiquidGlassIconButton(
-                            onClick = { showSearchBar = !showSearchBar },
-                            highlighted = showSearchBar
-                        ) {
-                            Icon(
-                                Icons.Rounded.Search,
-                                contentDescription = stringResource(R.string.search),
-                                tint = if (showSearchBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        LiquidGlassIconButton(onClick = { showSortSheet = true }) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.Sort,
-                                contentDescription = stringResource(R.string.sort_select_type),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        LiquidGlassIconButton(onClick = { showManageFoldersSheet = true }) {
-                            Icon(
-                                Icons.Rounded.CreateNewFolder,
-                                contentDescription = stringResource(R.string.fav_folder_manage_title),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
-                            )
+                        if (hasValidKey) {
+                            LiquidGlassIconButton(
+                                onClick = { subBarVisible = true; showSearchBar = !showSearchBar },
+                                highlighted = showSearchBar || searchQuery.isNotBlank()
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Search,
+                                    contentDescription = stringResource(R.string.search),
+                                    tint = if (showSearchBar || searchQuery.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Box {
+                                var showMore by remember { mutableStateOf(false) }
+                                LiquidGlassIconButton(onClick = { showMore = true }) {
+                                    Icon(
+                                        Icons.Rounded.MoreVert,
+                                        contentDescription = stringResource(R.string.more_actions),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showMore,
+                                    onDismissRequest = { showMore = false },
+                                    shape = RoundedCornerShape(18.dp)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_select_type)) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Sort, null) },
+                                        onClick = {
+                                            showMore = false
+                                            showSortSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.fav_folder_manage_title)) },
+                                        leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null) },
+                                        onClick = {
+                                            showMore = false
+                                            showManageFoldersSheet = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                         DensityCycleIconButton(
                             densityMode = globalDensity,
                             glass = true,
                             onCycle = { next ->
                                 BrowseDensityStore.setMode(context, com.trikoma.app.sources.core.SourceId.NHENTAI, next)
-                                layoutToastText = context.getString(next.labelRes)
+                                layoutToastText = resources.getString(next.labelRes)
                             }
                         )
                     }
@@ -867,7 +904,7 @@ fun FavoritesScreen(
                     }
 
                     AnimatedVisibility(
-                        visible = showSearchBar,
+                        visible = hasValidKey && showSearchBar,
                         enter = expandVertically(NClientMotion.expressiveSpring()) + fadeIn(),
                         exit = shrinkVertically(NClientMotion.snappySpring()) + fadeOut()
                     ) {
@@ -875,7 +912,7 @@ fun FavoritesScreen(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             placeholder = stringResource(R.string.search),
-                            onSearch = {},
+                            onSearch = { keyboard?.hide() },
                             onClear = { searchQuery = "" },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -982,7 +1019,7 @@ fun FavoritesScreen(
                 scope.launch {
                     val createdId = CloudFavoritesStore.createFolder(newName, color)
                     if (createdId <= 0) {
-                        snackbarHostState.showSnackbar(context.getString(R.string.duplicated_name))
+                        snackbarHostState.showSnackbar(resources.getString(R.string.duplicated_name))
                     } else {
                         selectedFolderId = createdId
                     }

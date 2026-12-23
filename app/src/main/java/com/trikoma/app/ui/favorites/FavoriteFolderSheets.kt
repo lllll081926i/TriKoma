@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -161,6 +162,7 @@ fun FavoriteFolderPickerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
@@ -207,7 +209,7 @@ fun FavoriteFolderPickerSheet(
                     }
                     else -> {
                         isUpdating = false
-                        onMessage(context.getString(R.string.failed))
+                        onMessage(resources.getString(R.string.failed))
                         return@launch
                     }
                 }
@@ -362,14 +364,14 @@ fun FavoriteFolderPickerSheet(
                                 is CloudFavoriteResult.Success -> {
                                     cloudFavState = false
                                     onCloudFavorited?.invoke(false)
-                                    onMessage(context.getString(R.string.removed_from_cloud_favorites))
+                                    onMessage(resources.getString(R.string.removed_from_cloud_favorites))
                                     onDismiss()
                                 }
                                 CloudFavoriteResult.NotLoggedIn -> {
                                     onDismiss()
                                     onRequireLogin()
                                 }
-                                else -> onMessage(context.getString(R.string.failed))
+                                else -> onMessage(resources.getString(R.string.failed))
                             }
                             isUpdating = false
                         }
@@ -416,7 +418,7 @@ fun FavoriteFolderPickerSheet(
                                     return@launch
                                 }
                                 else -> {
-                                    onMessage(context.getString(R.string.failed))
+                                    onMessage(resources.getString(R.string.failed))
                                 }
                             }
                         }
@@ -425,7 +427,7 @@ fun FavoriteFolderPickerSheet(
                         }
                         reload()
                     } else {
-                        onMessage(context.getString(R.string.duplicated_name))
+                        onMessage(resources.getString(R.string.duplicated_name))
                     }
                     showCreateDialog = false
                 }
@@ -441,7 +443,7 @@ fun FavoriteFolderManageSheet(
     onMessage: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var folders by remember { mutableStateOf<List<Queries.FavoriteFolderTable.FolderRecord>>(emptyList()) }
     var editingFolder by remember { mutableStateOf<Queries.FavoriteFolderTable.FolderRecord?>(null) }
@@ -572,7 +574,7 @@ fun FavoriteFolderManageSheet(
                 scope.launch {
                     val created = CloudFavoritesStore.createFolder(newName, color)
                     if (created <= 0) {
-                        onMessage(context.getString(R.string.duplicated_name))
+                        onMessage(resources.getString(R.string.duplicated_name))
                     } else {
                         reload()
                     }
@@ -589,7 +591,7 @@ fun FavoriteFolderManageSheet(
             onConfirm = { newName, color ->
                 scope.launch {
                     val ok = CloudFavoritesStore.renameFolder(target.id, newName, color)
-                    if (!ok) onMessage(context.getString(R.string.duplicated_name))
+                    if (!ok) onMessage(resources.getString(R.string.duplicated_name))
                     else reload()
                     editingFolder = null
                 }

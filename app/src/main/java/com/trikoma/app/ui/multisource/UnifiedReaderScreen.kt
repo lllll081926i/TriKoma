@@ -1,7 +1,6 @@
 package com.trikoma.app.ui.multisource
 
 import android.app.Activity
-import android.content.ComponentCallbacks2
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -111,7 +110,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -143,6 +144,9 @@ import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.core.UnifiedChapter
 import com.trikoma.app.sources.core.UnifiedGalleryDetail
 import com.trikoma.app.sources.core.UnifiedPageRequest
+import com.trikoma.app.sources.core.JmStripImage
+import com.trikoma.app.sources.core.stripImageModel
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.trikoma.app.sources.eh.EhApiClient
 import com.trikoma.app.sources.eh.EhCookieStore
 import com.trikoma.app.sources.jm.JmApiClient
@@ -171,6 +175,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -205,6 +210,7 @@ fun UnifiedReaderScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val appContext = remember(context) { context.applicationContext }
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
@@ -249,16 +255,13 @@ fun UnifiedReaderScreen(
     // 条漫模式全局双指缩放状态（与 ZoomReaderScreen 同一套物理手势）
     val webtoonZoom = rememberWebtoonZoomState()
 
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val density = LocalDensity.current
-    val screenWidthPx = remember(configuration.screenWidthDp, density.density) {
-        with(density) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(720, 1440)
-    }
+    val screenWidthPx = LocalWindowInfo.current.containerSize.width.coerceIn(720, 1440)
     val maxStripHeightPx = remember(screenWidthPx) {
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
     }
-    val activePreloadTargets = remember(galleryId, activeChapterId) { ConcurrentHashMap<Int, Target<*>>() }
-    val diskPreloadedPages = remember(galleryId, activeChapterId) { ConcurrentHashMap.newKeySet<Int>() }
+    val isVerticalStrip = readMode == ReaderDirectionMode.VERTICAL
+    val activePreloadTargets = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx) { ConcurrentHashMap<Int, Target<*>>() }
+    val diskPreloadedPages = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx) { ConcurrentHashMap.newKeySet<Int>() }
     val edgeTapEnabled = remember(readerPrefVersion) { Global.isButtonChangePage() }
     val stripDampingConnection = rememberStripScrollDampingConnection(scrollSpeed)
 
@@ -347,7 +350,10 @@ fun UnifiedReaderScreen(
                     val targetChapter = activeChapterId.ifBlank {
                         chapters.firstOrNull()?.chapterId ?: galleryId
                     }
-                    activeChapterId = targetChapter
+                    if (targetChapter != activeChapterId) {
+                        activeChapterId = targetChapter
+                        return@LaunchedEffect
+                    }
                     val prefetched = prefetchedJmChapters.remove(targetChapter)
                     pages = prefetched ?: JmApiClient.fetchChapterPages(context, targetChapter).getOrThrow()
                     isLoading = false
@@ -395,7 +401,8 @@ fun UnifiedReaderScreen(
                 }
             }
         } catch (e: Exception) {
-            errorMsg = e.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+            ensureActive()
+            errorMsg = e.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
             isLoading = false
         }
     }
@@ -428,7 +435,6 @@ fun UnifiedReaderScreen(
         }
     }
 
-    val isVerticalStrip = readMode == ReaderDirectionMode.VERTICAL
     val isRtl = readMode == ReaderDirectionMode.RTL
 
     val pagerState = rememberPagerState(
@@ -463,8 +469,8 @@ fun UnifiedReaderScreen(
         }
     }
 
-    // 内存友好防抖预加载（与 ZoomReaderScreen 完全一致：120ms 防抖、追踪并取消滑出窗口请求、Priority.LOW、退出 trimMemory）
-    LaunchedEffect(currentPage, pages.size, preloadCount, activeChapterId) {
+    // 滚动停止后预加载，优先解码下一页。
+    LaunchedEffect(currentPage, pages, preloadCount, activeChapterId, isVerticalStrip, screenWidthPx, maxStripHeightPx) {
         if (pages.isEmpty() || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
         delay(160)
         // EH showKey 预载门控：首图拿到 showKey 之前暂缓后台批量预加载，杜绝并发撞锁雪崩
@@ -484,23 +490,33 @@ fun UnifiedReaderScreen(
             val windowMax = (current + lookahead).coerceAtMost(pages.lastIndex)
             val staleKeys = activePreloadTargets.keys.filter { it < windowMin || it > windowMax }
             for (k in staleKeys) {
+                diskPreloadedPages.remove(k)
                 activePreloadTargets.remove(k)?.let { t ->
                     try { rm.clear(t) } catch (_: Throwable) {}
                 }
             }
             for (ahead in 1..lookahead) {
+                ensureActive()
                 val targetIdx = current + ahead
                 val target = pages.getOrNull(targetIdx) ?: continue
                 if (target is UnifiedPageRequest.LocalFile) continue
-                if (!diskPreloadedPages.add(targetIdx)) continue
+                val decodeNext = isVerticalStrip && ahead == 1
+                val previous = activePreloadTargets[targetIdx]
+                if (previous != null) {
+                    if (!decodeNext || previous.request?.isRunning == true) continue
+                    if (!diskPreloadedPages.remove(targetIdx)) continue
+                }
+                if (!decodeNext) diskPreloadedPages.add(targetIdx)
                 try {
                     val reqModel = resolveGlideModel(target, pageCustomNl[targetIdx].orEmpty(), pageReloadNonces[targetIdx] ?: 0)
                     // 所有后台预加载均采用 Priority.LOW，绝不与当前可见页（Priority.IMMEDIATE）争抢网络与解扰 CPU
-                    val t = if (isVerticalStrip && ahead == 1) {
+                    val t = if (decodeNext) {
+                        val stripModel = stripImageModel(reqModel)
                         rm.asDrawable()
-                            .load(reqModel)
+                            .load(stripModel)
+                            .downsample(DownsampleStrategy.CENTER_INSIDE)
                             .override(screenWidthPx, maxStripHeightPx)
-                            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                            .diskCacheStrategy(if (stripModel is JmStripImage) DiskCacheStrategy.NONE else DiskCacheStrategy.AUTOMATIC)
                             .priority(Priority.LOW)
                             .preload()
                     } else {
@@ -518,7 +534,7 @@ fun UnifiedReaderScreen(
         }
     }
 
-    DisposableEffect(galleryId, activeChapterId) {
+    DisposableEffect(activePreloadTargets) {
         onDispose {
             try {
                 val rm = Glide.with(appContext)
@@ -526,7 +542,6 @@ fun UnifiedReaderScreen(
                     try { rm.clear(t) } catch (_: Throwable) {}
                 }
                 activePreloadTargets.clear()
-                Glide.get(appContext).trimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             } catch (_: Throwable) {
             }
         }
@@ -614,7 +629,7 @@ fun UnifiedReaderScreen(
             ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
             ReaderDirectionMode.VERTICAL -> R.string.reader_mode_vertical
         }
-        statusBannerText = "${context.getString(R.string.change_scroll_type)}: ${context.getString(modeRes)}"
+        statusBannerText = "${resources.getString(R.string.change_scroll_type)}: ${resources.getString(modeRes)}"
     }
 
     fun cycleReadMode() {
@@ -628,9 +643,10 @@ fun UnifiedReaderScreen(
     }
 
     // 音量键翻页：直接消费 SharedFlow，避免外层 NavEntry 维护 state 引起整页重组
+    val stepFromKey by rememberUpdatedState(::stepPage)
     LaunchedEffect(readerPageDeltaFlow) {
         readerPageDeltaFlow?.collect { (delta, _) ->
-            if (delta != 0) stepPage(delta)
+            if (delta != 0) stepFromKey(delta)
         }
     }
 
@@ -714,7 +730,7 @@ fun UnifiedReaderScreen(
                     listState.layoutInfo.visibleItemsInfo.any { it.key == "next_chapter_footer" }
                 if (stillAtBottom && !triggered) {
                     triggered = true
-                    statusBannerText = context.getString(R.string.reader_next_chapter_fmt, next.title)
+                    statusBannerText = resources.getString(R.string.reader_next_chapter_fmt, next.title)
                     openChapter(next)
                 }
             }
@@ -757,7 +773,7 @@ fun UnifiedReaderScreen(
             val ok = withCurrentImageFile { src, ext ->
                 saveImageFileToPictures(appContext, src, "TriKoma_${sourceId.dbKey}_${galleryId}_P$pageNo.$ext", ext)
             }
-            statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
+            statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
         }
     }
 
@@ -784,9 +800,9 @@ fun UnifiedReaderScreen(
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(intent, context.getString(R.string.share)))
+                context.startActivity(Intent.createChooser(intent, resources.getString(R.string.share)))
             } else {
-                statusBannerText = context.getString(R.string.send_image_error)
+                statusBannerText = resources.getString(R.string.send_image_error)
             }
         }
     }
@@ -896,7 +912,7 @@ fun UnifiedReaderScreen(
                                     verticalAspectRatio = pageRatios[idx] ?: 0.68f,
                                     verticalMaxSizePx = screenWidthPx,
                                     verticalMaxHeightPx = maxStripHeightPx,
-                                    onRatioLoaded = { r -> if (r in 0.1f..4f) pageRatios[idx] = r },
+                                    onRatioLoaded = { r -> pageRatios[idx] = r },
                                     onTapZone = { barsVisible = !barsVisible },
                                     onRetry = { useNl ->
                                         if (useNl && req is UnifiedPageRequest.EhLazy) {
@@ -1182,7 +1198,7 @@ fun UnifiedReaderScreen(
                 onSelectDirection = ::applyReadMode,
                 onSelectScrollSpeed = { spd ->
                     scrollSpeed = spd
-                    statusBannerText = "${context.getString(R.string.reader_scroll_speed)}: ${context.getString(spd.labelRes)}"
+                    statusBannerText = "${resources.getString(R.string.reader_scroll_speed)}: ${resources.getString(spd.labelRes)}"
                 },
                 onPreloadCountChanged = { preloadCount = it },
                 onPrefsChanged = { readerPrefVersion++ },
@@ -1190,7 +1206,7 @@ fun UnifiedReaderScreen(
                 colorFilterMode = colorFilterMode,
                 onSelectColorFilter = { mode ->
                     colorFilterMode = mode
-                    statusBannerText = "${context.getString(R.string.reader_color_filter)}: ${context.getString(mode.labelRes)}"
+                    statusBannerText = "${resources.getString(R.string.reader_color_filter)}: ${resources.getString(mode.labelRes)}"
                 },
                 showEhOriginalOption = sourceId == SourceId.EHENTAI,
                 ehPreferOriginal = preferEhOriginal,
@@ -1198,7 +1214,7 @@ fun UnifiedReaderScreen(
                     { enabled ->
                         preferEhOriginal = enabled
                         EhCookieStore.setPreferOriginalImage(appContext, enabled)
-                        statusBannerText = context.getString(
+                        statusBannerText = resources.getString(
                             if (enabled) R.string.eh_image_original else R.string.eh_image_standard
                         )
                     }
@@ -1532,15 +1548,16 @@ private fun UnifiedReaderPageItem(
     onTapZone: (Int) -> Unit, // -1=left, 0=center, +1=right
     onRetry: (useNl: Boolean) -> Unit
 ) {
-    val model = remember(pageRequest, customNl, reloadNonce) {
-        resolveGlideModel(pageRequest, customNl, reloadNonce)
+    val model = remember(pageRequest, customNl, reloadNonce, isVerticalMode) {
+        val resolved = resolveGlideModel(pageRequest, customNl, reloadNonce)
+        if (isVerticalMode) stripImageModel(resolved) else resolved
     }
     if (isVerticalMode) {
         // 条漫模式专用零开销分支：绝不分配 Telephoto zoomableState 与多余协程，保证 120Hz 丝滑长图滚动
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(verticalAspectRatio.coerceIn(0.15f, 3.5f))
+                .aspectRatio(verticalAspectRatio)
                 .clipToBounds()
                 .background(Color.Black),
             contentAlignment = Alignment.Center
@@ -1548,7 +1565,7 @@ private fun UnifiedReaderPageItem(
             GlideAsyncImage(
                 model = model,
                 contentDescription = "P${pageRequest.pageIndex + 1}",
-                contentScale = ContentScale.FillWidth,
+                contentScale = ContentScale.Fit,
                 rotationDegrees = rotationDegrees,
                 maxSizePx = verticalMaxSizePx,
                 maxHeightPx = verticalMaxHeightPx,

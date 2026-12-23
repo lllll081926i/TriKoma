@@ -96,7 +96,7 @@ import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
 import com.trikoma.app.ui.theme.ambientGlassBackdropCanvas
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,7 +111,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringArrayResource
@@ -170,9 +170,9 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val configuration = LocalConfiguration.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val haptics = LocalHapticFeedback.current
-    val isTabletDualPane = configuration.screenWidthDp >= 720
+    val isTabletDualPane = windowWidth >= 720.dp
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val prefs = remember(appContext) { appContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
@@ -969,7 +969,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .background(topEdgeGlassScrimBrush())
+                            .appHeaderSurface()
                             .padding(top = statusTopPad, start = 10.dp, end = 12.dp, bottom = 2.dp)
                     ) {
                         if (activeSection != SettingsSection.MAIN || showBackButton) {
@@ -978,7 +978,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = null,
+                                    contentDescription = stringResource(R.string.prev),
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp)
                                 )

@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +122,7 @@ fun JmSignInDialog(
     onOpenLogin: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val profile by JmNetwork.userProfile.collectAsStateWithLifecycle()
@@ -172,7 +174,7 @@ fun JmSignInDialog(
             }.onFailure { err ->
                 if (statusMessage == null) {
                     statusIsError = true
-                    statusMessage = err.message ?: context.getString(R.string.failed)
+                    statusMessage = err.message ?: resources.getString(R.string.failed)
                 }
             }
             loading = false
@@ -525,7 +527,7 @@ fun JmSignInDialog(
                                 refresh()
                             }.onFailure { err ->
                                 statusIsError = true
-                                statusMessage = err.message ?: context.getString(R.string.failed)
+                                statusMessage = err.message ?: resources.getString(R.string.failed)
                             }
                         }
                     },
@@ -641,6 +643,7 @@ fun EhImageSearchDialog(
     onOpenGallery: (UnifiedGallerySummary) -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var searching by remember { mutableStateOf(false) }
     var results by remember { mutableStateOf<List<UnifiedGallerySummary>>(emptyList()) }
@@ -655,16 +658,16 @@ fun EhImageSearchDialog(
                 prepareImageForEhLookup(context, uri)
             }
             if (prepared == null) {
-                errorMsg = context.getString(R.string.failed)
+                errorMsg = resources.getString(R.string.failed)
                 searching = false
                 return@launch
             }
             val (bytes, fileName, mimeType) = prepared
             EhApiClient.searchByImage(context, bytes, fileName = fileName, mimeType = mimeType).onSuccess { page ->
                 results = page.items
-                if (page.items.isEmpty()) errorMsg = context.getString(R.string.no_similar_found)
+                if (page.items.isEmpty()) errorMsg = resources.getString(R.string.no_similar_found)
             }.onFailure { err ->
-                errorMsg = err.message ?: context.getString(R.string.failed)
+                errorMsg = err.message ?: resources.getString(R.string.failed)
             }
             searching = false
         }
@@ -993,6 +996,7 @@ fun AppProxyConfigDialog(
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val current by ProxyManager.config.collectAsStateWithLifecycle()
     var selectedType by remember(current) { mutableStateOf(current.type) }
     var hostInput by remember(current) { mutableStateOf(current.host) }
@@ -1069,7 +1073,7 @@ fun AppProxyConfigDialog(
                         return@Button
                     }
                     if (!ProxyManager.isValidHostPort(hostInput, portInput)) {
-                        errorMsg = context.getString(R.string.settings_proxy_invalid)
+                        errorMsg = resources.getString(R.string.settings_proxy_invalid)
                         return@Button
                     }
                     ProxyManager.updateConfig(
@@ -1106,6 +1110,7 @@ fun SiteProxyOverrideDialog(
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val overrides by ProxyManager.siteOverrides.collectAsStateWithLifecycle()
     val current = overrides[sourceId] ?: SiteProxyOverride()
 
@@ -1203,7 +1208,7 @@ fun SiteProxyOverrideDialog(
             Button(
                 onClick = {
                     if (selectedMode == SiteProxyMode.CUSTOM && !ProxyManager.isValidHostPort(hostInput, portInput)) {
-                        errorMsg = context.getString(R.string.settings_proxy_invalid)
+                        errorMsg = resources.getString(R.string.settings_proxy_invalid)
                         return@Button
                     }
                     val customCfg = if (selectedMode == SiteProxyMode.CUSTOM) {

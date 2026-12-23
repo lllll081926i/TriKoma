@@ -26,8 +26,6 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.Call
 import okhttp3.Request
 import okhttp3.ResponseBody
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -51,7 +49,7 @@ object JmDecodePipeline {
     private const val CACHE_DIR_NAME = "jm_descrambled"
     private const val MAX_PENDING_DISK_SAVES = 3
     private val keyLocks = Array(64) { Any() }
-    private val pendingDiskSaves = java.util.concurrent.atomic.AtomicInteger(0)
+    private val saveSlots = java.util.concurrent.Semaphore(MAX_PENDING_DISK_SAVES)
     private val queuedDiskKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val diskWriter = Executors.newSingleThreadExecutor { r ->
         Thread(r, "jm-descramble-disk").apply { priority = Thread.MIN_PRIORITY + 1 }
@@ -180,36 +178,24 @@ object JmDecodePipeline {
     fun enqueueAsyncDiskSave(targetFile: File, sourceBitmap: Bitmap) {
         if (targetFile.exists() && targetFile.length() > 0L) return
         val key = targetFile.name
-        // 限制队列积压上限，避免快速翻页/预载时在单线程压缩队列堆积多份整页 Bitmap 副本造成内存尖峰
-        if (pendingDiskSaves.get() >= MAX_PENDING_DISK_SAVES) return
         if (!queuedDiskKeys.add(key)) return
-        val cfg = sourceBitmap.config ?: Bitmap.Config.RGB_565
-        val copy = try {
-            sourceBitmap.copy(cfg, false)
-        } catch (_: Throwable) {
-            null
-        }
-        if (copy == null) {
+        if (!saveSlots.tryAcquire()) {
             queuedDiskKeys.remove(key)
             return
         }
-        pendingDiskSaves.incrementAndGet()
+        // 位图由加载器创建，Glide 的 UnitBitmapDecoder 不回收它。后台只读压缩，避免再复制整页。
         try {
             diskWriter.execute {
                 try {
-                    if (!targetFile.exists() || targetFile.length() == 0L) {
-                        writeBitmapSync(targetFile, copy)
-                    }
+                    if (targetFile.length() == 0L) writeBitmapSync(targetFile, sourceBitmap)
                 } finally {
-                    pendingDiskSaves.decrementAndGet()
                     queuedDiskKeys.remove(key)
-                    if (!copy.isRecycled) copy.recycle()
+                    saveSlots.release()
                 }
             }
-        } catch (_: Throwable) {
-            pendingDiskSaves.decrementAndGet()
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
             queuedDiskKeys.remove(key)
-            if (!copy.isRecycled) copy.recycle()
+            saveSlots.release()
         }
     }
 
@@ -234,7 +220,7 @@ object SourceGlideRegistrar {
     fun register(context: Context, registry: Registry) {
         val appCtx = context.applicationContext
         registry.prepend(
-            UnifiedPageRequest.JmScrambled::class.java,
+            JmStripImage::class.java,
             Bitmap::class.java,
             JmScrambledBitmapLoaderFactory(appCtx)
         )
@@ -250,7 +236,7 @@ object SourceGlideRegistrar {
         )
         registry.prepend(
             EhSpriteThumbModel::class.java,
-            InputStream::class.java,
+            Bitmap::class.java,
             EhSpriteThumbLoaderFactory(appCtx)
         )
         registry.prepend(
@@ -266,42 +252,51 @@ object SourceGlideRegistrar {
     }
 }
 
-private class JmScrambledBitmapLoaderFactory(private val appContext: Context) :
-    ModelLoaderFactory<UnifiedPageRequest.JmScrambled, Bitmap> {
-    override fun build(multiFactory: MultiModelLoaderFactory): ModelLoader<UnifiedPageRequest.JmScrambled, Bitmap> =
-        JmScrambledBitmapModelLoader(appContext)
+// 将条漫显示与 downloadOnly、Telephoto 文件请求分开，避免两个加载器按注册顺序抢占。
+internal data class JmStripImage(val page: UnifiedPageRequest.JmScrambled)
 
+internal fun stripImageModel(model: Any): Any {
+    if (model !is UnifiedPageRequest.JmScrambled) return model
+    val chapter = model.chapterId.toIntOrNull() ?: return model
+    return if (JmCrypto.shouldDescramble(chapter, model.scrambleId, model.pageName, model.speed)) {
+        JmStripImage(model)
+    } else model
+}
+
+// 条漫按屏宽保留文字清晰度，超长页额外限制单张纹理的高度。
+internal fun stripSampleSize(width: Int, height: Int, targetWidth: Int, targetHeight: Int): Int {
+    if (targetWidth <= 0 || targetHeight <= 0 || width <= 0 || height <= 0) return 1
+    var sample = Integer.highestOneBit((width / targetWidth).coerceAtLeast(1))
+    val heightLimit = (targetHeight.toLong() * 2).coerceIn(4096L, 8192L)
+    while (height / sample > heightLimit) sample *= 2
+    return sample
+}
+
+private class JmScrambledBitmapLoaderFactory(private val appContext: Context) :
+    ModelLoaderFactory<JmStripImage, Bitmap> {
+    override fun build(multiFactory: MultiModelLoaderFactory) = JmScrambledBitmapModelLoader(appContext)
     override fun teardown() = Unit
 }
 
 private class JmScrambledBitmapModelLoader(private val appContext: Context) :
-    ModelLoader<UnifiedPageRequest.JmScrambled, Bitmap> {
-    override fun buildLoadData(
-        model: UnifiedPageRequest.JmScrambled,
-        width: Int,
-        height: Int,
-        options: Options
-    ): ModelLoader.LoadData<Bitmap> {
-        return ModelLoader.LoadData(ObjectKey(model.cacheKey), JmScrambledBitmapFetcher(appContext, model))
-    }
+    ModelLoader<JmStripImage, Bitmap> {
+    override fun buildLoadData(model: JmStripImage, width: Int, height: Int, options: Options) =
+        ModelLoader.LoadData(ObjectKey(model.page.cacheKey), JmScrambledBitmapFetcher(appContext, model.page, width, height))
 
-    override fun handles(model: UnifiedPageRequest.JmScrambled): Boolean {
-        if (model.url.isBlank()) return false
-        val chapterInt = model.chapterId.toIntOrNull() ?: 0
-        // 仅接管需要解扰的静态漫画页；GIF 或老章节直走 InputStream 通道保留动图与零拷贝能力
-        return JmCrypto.shouldDescramble(chapterInt, model.scrambleId, model.pageName, model.speed)
-    }
+    override fun handles(model: JmStripImage): Boolean = model.page.url.isNotBlank()
 }
 
 /**
  * 直出已解扰 Bitmap 通道：
  * 1. 命中 `jm_descrambled/` 磁盘文件 -> 直接解码返回，零网络零解扰；
  * 2. 未命中 -> 网络下载 + 优先级受控 CPU 解扰（最多 2 路，IMMEDIATE 优先）-> 直接交付 Bitmap 立即上屏，
- *    同步消除 JPEG 软编码与二次解码开销，并将副本投递到后台低优先级单线程异步落盘。
+ *    同步消除 JPEG 软编码与二次解码开销，由后台低优先级单线程异步落盘。
  */
 private class JmScrambledBitmapFetcher(
     private val appContext: Context,
-    private val model: UnifiedPageRequest.JmScrambled
+    private val model: UnifiedPageRequest.JmScrambled,
+    private val targetWidth: Int,
+    private val targetHeight: Int
 ) : DataFetcher<Bitmap> {
     @Volatile
     private var activeCall: Call? = null
@@ -324,6 +319,10 @@ private class JmScrambledBitmapFetcher(
                             inScaled = false
                             inPreferredConfig = Bitmap.Config.RGB_565
                         }
+                        opts.inJustDecodeBounds = true
+                        BitmapFactory.decodeFile(cacheFile.absolutePath, opts)
+                        opts.inSampleSize = stripSampleSize(opts.outWidth, opts.outHeight, targetWidth, targetHeight)
+                        opts.inJustDecodeBounds = false
                         BitmapFactory.decodeFile(cacheFile.absolutePath, opts)
                     }
                     if (cachedBmp != null) {
@@ -370,7 +369,14 @@ private class JmScrambledBitmapFetcher(
                 }
                 // 后台低优先级有界异步落盘
                 JmDecodePipeline.enqueueAsyncDiskSave(cacheFile, descrambledBmp)
-                descrambledBmp
+                // 先还原原始切片边界，再缩小显示副本。磁盘缓存仍保留原始尺寸。
+                val sample = stripSampleSize(descrambledBmp.width, descrambledBmp.height, targetWidth, targetHeight)
+                if (sample == 1) descrambledBmp else Bitmap.createScaledBitmap(
+                    descrambledBmp,
+                    (descrambledBmp.width / sample).coerceAtLeast(1),
+                    (descrambledBmp.height / sample).coerceAtLeast(1),
+                    true
+                )
             }
             callback.onDataReady(readyBitmap)
         } catch (e: Exception) {
@@ -654,21 +660,21 @@ private class EhLazyPageFetcher(
 }
 
 private class EhSpriteThumbLoaderFactory(private val appContext: Context) :
-    ModelLoaderFactory<EhSpriteThumbModel, InputStream> {
-    override fun build(multiFactory: MultiModelLoaderFactory): ModelLoader<EhSpriteThumbModel, InputStream> =
+    ModelLoaderFactory<EhSpriteThumbModel, Bitmap> {
+    override fun build(multiFactory: MultiModelLoaderFactory): ModelLoader<EhSpriteThumbModel, Bitmap> =
         EhSpriteThumbModelLoader(appContext)
 
     override fun teardown() = Unit
 }
 
 private class EhSpriteThumbModelLoader(private val appContext: Context) :
-    ModelLoader<EhSpriteThumbModel, InputStream> {
+    ModelLoader<EhSpriteThumbModel, Bitmap> {
     override fun buildLoadData(
         model: EhSpriteThumbModel,
         width: Int,
         height: Int,
         options: Options
-    ): ModelLoader.LoadData<InputStream> {
+    ): ModelLoader.LoadData<Bitmap> {
         val key = ObjectKey("eh_sprite_v2:${model.url}:${model.offsetX}:${model.width}:${model.height}")
         return ModelLoader.LoadData(key, EhSpriteThumbFetcher(appContext, model))
     }
@@ -704,22 +710,24 @@ object EhSpriteSheetCache {
 private class EhSpriteThumbFetcher(
     private val appContext: Context,
     private val model: EhSpriteThumbModel
-) : DataFetcher<InputStream> {
+) : DataFetcher<Bitmap> {
     @Volatile
     private var activeCall: Call? = null
-    private var stream: InputStream? = null
+    private val cancelled = AtomicBoolean(false)
 
-    override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in InputStream>) {
+    override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in Bitmap>) {
         try {
             var sheet = EhSpriteSheetCache.get(model.url)
             if (sheet == null) {
                 // 单 URL 请求合并锁：同张雪碧图 4 线程并发裁剪时只下载并解码 1 次，彻底消灭 4x 重复下载与令牌浪费
                 synchronized(EhSpriteSheetCache.lockFor(model.url)) {
+                    if (cancelled.get()) throw IOException("Cancelled")
                     sheet = EhSpriteSheetCache.get(model.url)
                     if (sheet == null) {
                         val req = Request.Builder().url(model.url).get().build()
                         val call = EhNetwork.getImageClient(appContext).newCall(req)
                         activeCall = call
+                        if (cancelled.get()) throw IOException("Cancelled")
                         val bytes = call.execute().use { resp ->
                             if (!resp.isSuccessful) {
                                 callback.onLoadFailed(IOException("EH sprite HTTP ${resp.code}"))
@@ -752,28 +760,20 @@ private class EhSpriteThumbFetcher(
             val x = model.offsetX.coerceIn(0, (readySheet.width - 1).coerceAtLeast(0))
             val w = model.width.coerceAtMost(readySheet.width - x).coerceAtLeast(1)
             val h = model.height.coerceAtMost(readySheet.height).coerceAtLeast(1)
-            val cropped = Bitmap.createBitmap(readySheet, x, 0, w, h)
-            val outBytes = try {
-                val baos = ByteArrayOutputStream(16 * 1024)
-                cropped.compress(Bitmap.CompressFormat.JPEG, 88, baos)
-                baos.toByteArray()
-            } finally {
-                cropped.recycle()
-            }
-            val bais = ByteArrayInputStream(outBytes)
-            stream = bais
-            callback.onDataReady(bais)
+            if (cancelled.get()) throw IOException("Cancelled")
+            // 整图裁剪可能返回源位图，由缓存和 Glide 共享只读引用。
+            callback.onDataReady(Bitmap.createBitmap(readySheet, x, 0, w, h))
         } catch (e: Exception) {
             callback.onLoadFailed(e)
         }
     }
 
-    override fun cleanup() {
-        runCatching { stream?.close() }
-        stream = null
+    override fun cleanup() = Unit
+    override fun cancel() {
+        cancelled.set(true)
+        activeCall?.cancel()
     }
-    override fun cancel() { activeCall?.cancel() }
-    override fun getDataClass(): Class<InputStream> = InputStream::class.java
+    override fun getDataClass(): Class<Bitmap> = Bitmap::class.java
     override fun getDataSource(): DataSource = DataSource.REMOTE
 }
 

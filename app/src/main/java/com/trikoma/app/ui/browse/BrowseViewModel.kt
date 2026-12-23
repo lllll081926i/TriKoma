@@ -145,7 +145,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         val addedIgnored = computeIgnoredIds(added, avoided)
                         _uiState.update { state ->
                             val existingIds = state.galleries.mapTo(HashSet(state.galleries.size + added.size)) { it.id }
-                            val merged = state.galleries + added.filter { it.id !in existingIds }
+                            val merged = state.galleries + added.filter { existingIds.add(it.id) }
                             val newColors = state.statusColors.toMutableMap().apply { putAll(addedColors) }
                             val newIgnored = if (addedIgnored.isEmpty()) state.ignoredGalleryIds else state.ignoredGalleryIds + addedIgnored
                             state.copy(
@@ -159,7 +159,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     else -> {
                         inspector = target
-                        val simpleList = galleries.filterIsInstance<SimpleGallery>()
+                        val simpleList = galleries.filterIsInstance<SimpleGallery>().distinctBy { it.id }
                         val statusMap = Queries.StatusMangaTable.getStatusesForIds(simpleList.map { it.id })
                         val colors = HashMap<Int, Int>(statusMap.size)
                         statusMap.forEach { (id, st) -> colors[id] = st.color }

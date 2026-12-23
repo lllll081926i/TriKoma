@@ -80,6 +80,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -105,7 +106,7 @@ import com.trikoma.app.ui.theme.NClientMotion
 import androidx.compose.foundation.layout.height
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import android.text.format.DateUtils
 import android.util.JsonReader
 import android.util.JsonToken
@@ -143,6 +144,7 @@ fun UnifiedCommentsScreen(
     onOpenAccountHub: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -207,7 +209,7 @@ fun UnifiedCommentsScreen(
                         page = p
                         hasMore = list.size >= 10
                     }.onFailure { err ->
-                        val msg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
                         if (reset && comments.isEmpty()) loadError = msg
                         else snackbarHostState.showSnackbar(msg)
                     }
@@ -226,7 +228,7 @@ fun UnifiedCommentsScreen(
                         comments.addAll(list)
                         hasMore = false
                     }.onFailure { err ->
-                        val msg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
                         if (comments.isEmpty()) loadError = msg
                         else snackbarHostState.showSnackbar(msg)
                     }
@@ -290,7 +292,7 @@ fun UnifiedCommentsScreen(
                         page = p
                         hasMore = more
                     }.onFailure { err ->
-                        val msg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+                        val msg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
                         if (reset && comments.isEmpty()) loadError = msg
                         else snackbarHostState.showSnackbar(msg)
                     }
@@ -318,7 +320,7 @@ fun UnifiedCommentsScreen(
         if (submitting || text.isBlank()) return
         if (sourceId == SourceId.NHENTAI && text.length < 10) {
             scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.minimum_comment_length, 10))
+                snackbarHostState.showSnackbar(resources.getString(R.string.minimum_comment_length, 10))
             }
             return
         }
@@ -352,10 +354,10 @@ fun UnifiedCommentsScreen(
                 inputText = ""
                 replyTarget = null
                 editTarget = null
-                snackbarHostState.showSnackbar(context.getString(R.string.detail_comment_sent))
+                snackbarHostState.showSnackbar(resources.getString(R.string.detail_comment_sent))
                 load(reset = true)
             }.onFailure {
-                snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
             }
         }
     }
@@ -487,7 +489,7 @@ fun UnifiedCommentsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(topEdgeGlassScrimBrush())
+                    .appHeaderSurface()
                     .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 4.dp)
             ) {
                 LiquidGlassIconButton(onClick = onBack) {
@@ -747,7 +749,7 @@ fun UnifiedCommentsScreen(
                                                             scope.launch {
                                                                 EhApiClient.voteComment(context, galleryId, token, ehApiUid, ehApiKey, c.id, 1, ehIsEx)
                                                                     .onSuccess { load(reset = true) }
-                                                                    .onFailure { snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed)) }
+                                                                    .onFailure { snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed)) }
                                                             }
                                                         }
                                                     ) { Icon(Icons.Rounded.ThumbUp, contentDescription = "Upvote", modifier = Modifier.size(16.dp)) }
@@ -758,7 +760,7 @@ fun UnifiedCommentsScreen(
                                                             scope.launch {
                                                                 EhApiClient.voteComment(context, galleryId, token, ehApiUid, ehApiKey, c.id, -1, ehIsEx)
                                                                     .onSuccess { load(reset = true) }
-                                                                    .onFailure { snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed)) }
+                                                                    .onFailure { snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed)) }
                                                             }
                                                         }
                                                     ) { Icon(Icons.Rounded.ThumbDown, contentDescription = "Downvote", modifier = Modifier.size(16.dp)) }
@@ -845,7 +847,7 @@ fun UnifiedCommentsScreen(
                     if (deleted) {
                         comments.remove(target)
                     } else {
-                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                        snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                     }
                 }
             },

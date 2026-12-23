@@ -122,7 +122,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -180,7 +182,7 @@ import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
 import com.trikoma.app.ui.theme.bottomEdgeGlassScrimBrush
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import com.trikoma.app.utility.LogUtility
 import com.trikoma.app.utility.Utility
 import kotlinx.coroutines.Dispatchers
@@ -218,8 +220,10 @@ fun GalleryDetailScreen(
     val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
     val authVersion by AuthStateStore.authVersion.collectAsState()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val configuration = LocalConfiguration.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val scope = rememberCoroutineScope()
     val gallery = state.gallery
     val preview = state.previewSimple
@@ -254,20 +258,20 @@ fun GalleryDetailScreen(
                 withContext(Dispatchers.IO) {
                     DownloadGalleryV2.downloadRange(context.applicationContext, targetGallery, range.first, range.second)
                 }
-                snackbarHostState.showSnackbar(context.getString(R.string.downloading_format, targetGallery.title))
+                snackbarHostState.showSnackbar(resources.getString(R.string.downloading_format, targetGallery.title))
             }
         }
     }
 
     val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val isWidePane = configuration.screenWidthDp >= 720
-    val isUltraWide = configuration.screenWidthDp >= 1024
+    val isWidePane = windowWidth >= 720.dp
+    val isUltraWide = windowWidth >= 1024.dp
 
     fun launchReader(pageOneBased: Int) {
         if (gallery == null) return
         if (!gallery.isLocal && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
             scope.launch {
-                snackbarHostState.showSnackbar(context.getString(R.string.enable_network_to_continue))
+                snackbarHostState.showSnackbar(resources.getString(R.string.enable_network_to_continue))
             }
             return
         }
@@ -518,7 +522,7 @@ fun GalleryDetailScreen(
                                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 CopyToClipboardActivity.copyTextToClipboard(context, displayTitle)
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar(context.getString(R.string.title_copied_to_clipboard))
+                                                    snackbarHostState.showSnackbar(resources.getString(R.string.title_copied_to_clipboard))
                                                 }
                                             }
                                         )
@@ -536,7 +540,7 @@ fun GalleryDetailScreen(
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     CopyToClipboardActivity.copyTextToClipboard(context, displayId.toString())
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.id_copied_to_clipboard))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.id_copied_to_clipboard))
                                                     }
                                                 }
                                             )
@@ -635,8 +639,8 @@ fun GalleryDetailScreen(
                                                 onNotLoggedIn = {
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
-                                                            message = context.getString(R.string.login_required_online_fav),
-                                                            actionLabel = context.getString(R.string.sign_in_now)
+                                                            message = resources.getString(R.string.login_required_online_fav),
+                                                            actionLabel = resources.getString(R.string.sign_in_now)
                                                         )
                                                         if (res == SnackbarResult.ActionPerformed) {
                                                             onOpenApiKey()
@@ -646,8 +650,8 @@ fun GalleryDetailScreen(
                                                 onAdded = {
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
-                                                            message = context.getString(R.string.added_to_cloud_favorites),
-                                                            actionLabel = context.getString(R.string.fav_folder_organize)
+                                                            message = resources.getString(R.string.added_to_cloud_favorites),
+                                                            actionLabel = resources.getString(R.string.fav_folder_organize)
                                                         )
                                                         if (res == SnackbarResult.ActionPerformed) {
                                                             showFolderPickerSheet = true
@@ -656,12 +660,12 @@ fun GalleryDetailScreen(
                                                 },
                                                 onRemoved = {
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.removed_from_cloud_favorites))
                                                     }
                                                 },
                                                 onError = {
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                                                     }
                                                 }
                                             )
@@ -721,7 +725,7 @@ fun GalleryDetailScreen(
                                         onClick = {
                                             viewModel.switchToOnline {
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar(context.getString(R.string.unable_to_connect_to_the_site))
+                                                    snackbarHostState.showSnackbar(resources.getString(R.string.unable_to_connect_to_the_site))
                                                 }
                                             }
                                         },
@@ -799,7 +803,7 @@ fun GalleryDetailScreen(
                                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                                     CopyToClipboardActivity.copyTextToClipboard(context, tag.name)
                                                                     scope.launch {
-                                                                        snackbarHostState.showSnackbar(context.getString(R.string.copied_to_clipboard))
+                                                                        snackbarHostState.showSnackbar(resources.getString(R.string.copied_to_clipboard))
                                                                     }
                                                                 }
                                                             )
@@ -991,7 +995,7 @@ fun GalleryDetailScreen(
                                                                         onOpenRelatedLocal(folder)
                                                                     } else {
                                                                         snackbarHostState.showSnackbar(
-                                                                            context.getString(R.string.unable_to_connect_to_the_site)
+                                                                            resources.getString(R.string.unable_to_connect_to_the_site)
                                                                         )
                                                                     }
                                                                 }
@@ -1057,7 +1061,7 @@ fun GalleryDetailScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 2.dp)
                 ) {
                     if (showBackButton) {
@@ -1193,17 +1197,17 @@ fun GalleryDetailScreen(
                                                 onNotLoggedIn = { onOpenApiKey() },
                                                 onAdded = {
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.added_to_cloud_favorites))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.added_to_cloud_favorites))
                                                     }
                                                 },
                                                 onRemoved = {
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.removed_from_cloud_favorites))
                                                     }
                                                 },
                                                 onError = {
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                        snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                                                     }
                                                 }
                                             )
@@ -1280,8 +1284,8 @@ fun GalleryDetailScreen(
             onRequireLogin = {
                 scope.launch {
                     val res = snackbarHostState.showSnackbar(
-                        message = context.getString(R.string.login_required_online_fav),
-                        actionLabel = context.getString(R.string.sign_in_now)
+                        message = resources.getString(R.string.login_required_online_fav),
+                        actionLabel = resources.getString(R.string.sign_in_now)
                     )
                     if (res == SnackbarResult.ActionPerformed) {
                         onOpenApiKey()
@@ -1353,7 +1357,7 @@ fun GalleryDetailScreen(
                                     }
                                 }
                                 snackbarHostState.showSnackbar(
-                                    context.getString(if (saved) R.string.save_page else R.string.failed)
+                                    resources.getString(if (saved) R.string.save_page else R.string.failed)
                                 )
                             }
                         }
@@ -1398,7 +1402,7 @@ fun GalleryDetailScreen(
                         }
                         if (!ok) {
                             withContext(Dispatchers.Main) {
-                                snackbarHostState.showSnackbar(context.getString(R.string.send_image_error))
+                                snackbarHostState.showSnackbar(resources.getString(R.string.send_image_error))
                             }
                         }
                     }

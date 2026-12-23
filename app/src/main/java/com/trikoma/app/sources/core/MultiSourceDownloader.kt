@@ -393,7 +393,7 @@ object MultiSourceDownloader {
                         semaphore.withPermit {
                         val isGif = page.pageName.substringBefore('?').endsWith(".gif", true)
                         val ext = if (isGif) "gif" else "webp"
-                        val outFile = File(dir, String.format("%04d.%s", page.pageIndex + 1, ext))
+                        val outFile = File(dir, String.format(java.util.Locale.ROOT, "%04d.%s", page.pageIndex + 1, ext))
                         if (outFile.exists() && outFile.length() > 0) {
                             reporter.onPageCompleted()
                             return@withPermit
@@ -480,7 +480,7 @@ object MultiSourceDownloader {
     }
 
     private fun findExistingEhPageFile(dir: File, pageOneBased: Int): File? {
-        val stem = String.format("%04d", pageOneBased)
+        val stem = String.format(java.util.Locale.ROOT, "%04d", pageOneBased)
         for (ext in arrayOf("jpg", "png", "webp", "gif", "jpeg")) {
             val f = File(dir, "$stem.$ext")
             if (f.exists() && f.length() > 0L) return f
@@ -535,7 +535,7 @@ object MultiSourceDownloader {
                     imageClient.newCall(Request.Builder().url(resolved.imageUrl).get().build()).execute().use { resp ->
                         if (resp.code == 429) throw EhRateLimit429Exception()
                         if (!resp.isSuccessful) return@use false
-                        val tmp = File(dir, String.format("%04d.tmp", pageOneBased))
+                        val tmp = File(dir, String.format(java.util.Locale.ROOT, "%04d.tmp", pageOneBased))
                         try {
                             val header = ByteArray(16)
                             var headerLen = 0
@@ -556,7 +556,7 @@ object MultiSourceDownloader {
                             }
                             if (tmp.length() <= 0L) return@use false
                             val ext = detectImageExtension(header, headerLen, resp.header("Content-Type"), resolved.imageUrl)
-                            val outFile = File(dir, String.format("%04d.%s", pageOneBased, ext))
+                            val outFile = File(dir, String.format(java.util.Locale.ROOT, "%04d.%s", pageOneBased, ext))
                             if (outFile.exists()) outFile.delete()
                             tmp.renameTo(outFile)
                         } finally {

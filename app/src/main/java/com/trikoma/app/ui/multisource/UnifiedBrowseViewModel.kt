@@ -47,13 +47,13 @@ class FeedTabCache {
     var loadedAtMs by mutableStateOf(0L)
 
     // 首屏第 1 页游标快照：后台裁剪列表后同步回退到此游标，彻底杜绝切回后加载更多出现分页断层
-    var firstPageSize: Int = 0
+    private var firstPage: List<UnifiedGallerySummary> = emptyList()
     var firstPageHasNextPage: Boolean = false
     var firstPageNextPageNumber: Int = 1
     var firstPageNextCursor: String? = null
 
     fun recordFirstPageSnapshot() {
-        firstPageSize = items.size
+        firstPage = items.toList()
         firstPageHasNextPage = hasNextPage
         firstPageNextPageNumber = nextPageNumber
         firstPageNextCursor = nextCursor
@@ -72,21 +72,14 @@ class FeedTabCache {
     /**
      * 后台裁剪：缩回首屏大小并同步回退分页游标，切回后向下翻页无缝衔接第 2 页。
      */
-    fun trimBackToFirstPage(fallbackKeep: Int = 40) {
-        val targetKeep = if (firstPageSize in 1..fallbackKeep) firstPageSize else fallbackKeep
-        if (items.size > targetKeep) {
-            items.removeRange(targetKeep, items.size)
-            if (firstPageSize > 0 && targetKeep == firstPageSize) {
-                hasNextPage = firstPageHasNextPage
-                nextPageNumber = firstPageNextPageNumber
-                nextCursor = firstPageNextCursor
-            } else {
-                // 无法精确对齐首屏时标记需要刷新游标而非跳页断层
-                hasNextPage = firstPageHasNextPage
-                nextPageNumber = firstPageNextPageNumber
-                nextCursor = firstPageNextCursor
-            }
-        }
+    fun trimBackToFirstPage() {
+        // 滚动窗口可能已淘汰首屏，必须同时恢复原始条目和对应游标。
+        if (items == firstPage) return
+        items.clear()
+        items.addAll(firstPage)
+        hasNextPage = firstPageHasNextPage
+        nextPageNumber = firstPageNextPageNumber
+        nextCursor = firstPageNextCursor
     }
 }
 
@@ -147,9 +140,9 @@ class UnifiedBrowseViewModel : ViewModel() {
     val primaryFirstLoadReady: StateFlow<Boolean> = _primaryFirstLoadReady.asStateFlow()
 
     init {
-        AppCacheRegistry.registerMemoryClearHook {
+        addCloseable(AppCacheRegistry.registerMemoryClearHook {
             synchronized(searchCaches) { searchCaches.clear() }
-        }
+        })
     }
 
     fun markPrimaryFirstLoadReady() {
@@ -183,7 +176,7 @@ class UnifiedBrowseViewModel : ViewModel() {
         caches.forEach { (sid, st) ->
             if (sid != activeSource) {
                 st.allTabCaches().forEach { tab ->
-                    tab.trimBackToFirstPage(fallbackKeep = 40)
+                    tab.trimBackToFirstPage()
                 }
             }
         }

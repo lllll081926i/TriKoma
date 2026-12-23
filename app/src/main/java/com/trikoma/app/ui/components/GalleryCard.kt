@@ -390,8 +390,9 @@ fun WaterfallGalleryCard(
                     contentScale = ContentScale.Crop,
                     maxSizePx = 360,
                     onRatioLoaded = { ratio ->
-                        if (abs(ratio - targetRatio) > 0.04f) {
-                            targetRatio = ratio
+                        val bounded = ratio.coerceIn(0.55f, 1.35f)
+                        if (abs(bounded - targetRatio) > 0.04f) {
+                            targetRatio = bounded
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -536,6 +537,7 @@ fun RichListGalleryCard(
     statusColorInt: Int = 0,
     hasIgnoredTags: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     sharedCoverModifier: Modifier = Modifier,
     modifier: Modifier = Modifier
 ) {
@@ -556,6 +558,7 @@ fun RichListGalleryCard(
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = androidx.compose.material3.ripple(),
+                onLongClick = onLongClick,
                 onClick = {
                     if (hasIgnoredTags && !censorDismissed) censorDismissed = true else onClick()
                 }

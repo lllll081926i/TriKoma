@@ -2,13 +2,11 @@ package com.trikoma.app.ui.navigation
 
 import android.util.LruCache
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSerializable
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavBackStack
@@ -17,8 +15,6 @@ import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
-import androidx.navigation3.runtime.serialization.NavKeySerializer
-import androidx.savedstate.compose.serialization.serializers.MutableStateSerializer
 import com.trikoma.app.api.InspectorV3
 import com.trikoma.app.api.components.GenericGallery
 import com.trikoma.app.api.components.Ranges
@@ -253,19 +249,14 @@ fun rememberNavigationState(
     topLevelRoutes: Set<NavKey>
 ): NavigationState {
     var savedProcessSessionId by rememberSaveable { mutableStateOf(CURRENT_PROCESS_SESSION_ID) }
-    val topLevelRoute = rememberSerializable(
-        startRoute, topLevelRoutes,
-        serializer = MutableStateSerializer(NavKeySerializer())
-    ) {
-        mutableStateOf(startRoute)
-    }
-
+    val tabHistory = rememberNavBackStack(startRoute)
     val backStacks = topLevelRoutes.associateWith { key -> rememberNavBackStack(key) }
 
     // 进程被系统回收/用户清理后台后若系统恢复了 SavedInstanceState：
     // 自动把导航栈重置回干净的首页根路由，杜绝旧搜索子页残留变成主页面
     if (savedProcessSessionId != CURRENT_PROCESS_SESSION_ID) {
-        topLevelRoute.value = startRoute
+        tabHistory.clear()
+        tabHistory.add(startRoute)
         backStacks.forEach { (rootKey, stack) ->
             while (stack.size > 1) {
                 stack.removeLastOrNull()
@@ -281,7 +272,7 @@ fun rememberNavigationState(
     return remember(startRoute, topLevelRoutes) {
         NavigationState(
             startRoute = startRoute,
-            topLevelRoute = topLevelRoute,
+            tabHistory = tabHistory,
             backStacks = backStacks
         )
     }
@@ -289,22 +280,13 @@ fun rememberNavigationState(
 
 class NavigationState(
     val startRoute: NavKey,
-    topLevelRoute: MutableState<NavKey>,
+    val tabHistory: NavBackStack<NavKey>,
     val backStacks: Map<NavKey, NavBackStack<NavKey>>
 ) {
-    var topLevelRoute: NavKey by topLevelRoute
+    // 预测预览和提交返回必须读取同一条频道历史。
+    val topLevelRoute: NavKey get() = tabHistory.last()
 
-    /** 记录用户跨一级频道的访问顺序，确保按返回键逐层回退而不是误退出 App */
-    val tabHistory: SnapshotStateList<NavKey> = SnapshotStateList<NavKey>().apply {
-        add(startRoute)
-    }
-
-    val stacksInUse: List<NavKey>
-        get() = if (topLevelRoute == startRoute) {
-            listOf(startRoute)
-        } else {
-            listOf(startRoute, topLevelRoute)
-        }
+    val stacksInUse: List<NavKey> get() = tabHistory.toList()
 
     val currentStack: NavBackStack<NavKey>
         get() = backStacks[topLevelRoute] ?: backStacks.getValue(startRoute)
@@ -350,8 +332,8 @@ class Navigator(val state: NavigationState) {
                     stack.removeLastOrNull()
                 }
             } else {
-                state.topLevelRoute = route
-                state.tabHistory.remove(route)
+                if (route == state.startRoute) state.tabHistory.clear()
+                else state.tabHistory.remove(route)
                 state.tabHistory.add(route)
             }
         } else {
@@ -408,10 +390,8 @@ class Navigator(val state: NavigationState) {
             currentStack.removeLastOrNull()
             return true
         }
-        if (state.topLevelRoute != state.startRoute) {
-            state.tabHistory.remove(state.topLevelRoute)
-            val prevTab = state.tabHistory.lastOrNull()?.takeIf { it in state.backStacks.keys } ?: state.startRoute
-            state.topLevelRoute = prevTab
+        if (state.tabHistory.size > 1) {
+            state.tabHistory.removeLastOrNull()
             return true
         }
         return false

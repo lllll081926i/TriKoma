@@ -117,7 +117,7 @@ import com.trikoma.app.ui.components.LiquidGlassSearchCapsule
 import com.trikoma.app.ui.theme.ExpressiveWavyProgressBar
 import com.trikoma.app.ui.theme.LocalDismissOverlaysTick
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -137,8 +137,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -202,7 +203,8 @@ fun BrowseScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val resources = LocalResources.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -408,7 +410,7 @@ fun BrowseScreen(
     }
 
     LaunchedEffect(shouldLoadMore, state.galleries.size, state.isLoading, state.isLoadingMore) {
-        if (shouldLoadMore) {
+        if (shouldLoadMore && state.errorMessage == null) {
             viewModel.loadNextPageIfNeeded()
         }
     }
@@ -428,7 +430,7 @@ fun BrowseScreen(
         if (err != null && !state.isEmptyResult && state.galleries.isNotEmpty()) {
             val res = snackbarHostState.showSnackbar(
                 message = err,
-                actionLabel = context.getString(R.string.retry)
+                actionLabel = resources.getString(R.string.retry)
             )
             if (res == SnackbarResult.ActionPerformed) {
                 if (state.currentPage < state.totalPages) {
@@ -440,14 +442,7 @@ fun BrowseScreen(
         }
     }
 
-    val columns = when (globalDensity) {
-        BrowseDensityMode.INFO_LIST -> when {
-            configuration.screenWidthDp >= 1100 -> 3
-            configuration.screenWidthDp >= 720 -> 2
-            else -> 1
-        }
-        else -> if (configuration.screenWidthDp >= 720) globalDensity.columns + 1 else globalDensity.columns
-    }
+    val columns = globalDensity.columnsFor(windowWidth)
 
     val isFiltered = if (showBackButton) {
         state.sortType != SortType.RECENT_ALL_TIME
@@ -502,7 +497,9 @@ fun BrowseScreen(
     ) { innerPadding ->
         val layoutDir = androidx.compose.ui.platform.LocalLayoutDirection.current
         val statusTopPad = innerPadding.calculateTopPadding()
-        val listTopPad = statusTopPad + 52.dp
+        val density = LocalDensity.current
+        var headerHeight by remember(density, statusTopPad) { mutableStateOf(statusTopPad + 52.dp) }
+        val listTopPad = headerHeight + 4.dp
         val bottomPad = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md
         val startPad = innerPadding.calculateStartPadding(layoutDir) + 6.dp
         val endPad = innerPadding.calculateEndPadding(layoutDir) + 6.dp
@@ -866,13 +863,16 @@ fun BrowseScreen(
                 }
             }
 
-            // 顶层悬浮通透玻璃顶栏与操作球（120Hz 零嵌套 FBO，与 E-Hentai / JMComic 100% 统一视觉语言）
+            // 不透明顶栏覆盖滚动内容。
             Box(modifier = Modifier.fillMaxSize()) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .onSizeChanged { size ->
+                            headerHeight = with(density) { size.height.toDp() }
+                        }
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, bottom = 2.dp)
                 ) {
                     Row(
@@ -1004,7 +1004,7 @@ fun BrowseScreen(
                             glass = true,
                             onCycle = { next ->
                                 BrowseDensityStore.setMode(context, com.trikoma.app.sources.core.SourceId.NHENTAI, next)
-                                layoutToastText = context.getString(next.labelRes)
+                                layoutToastText = resources.getString(next.labelRes)
                             }
                         )
 

@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -98,6 +99,7 @@ fun HomeDrawerContent(
     onNavigate: (NClientRoute) -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val authVersion by AuthStateStore.authVersion.collectAsStateWithLifecycle()
@@ -288,7 +290,7 @@ fun HomeDrawerContent(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (isEx) {
                                 EhCookieStore.setUseExHentai(context, false)
-                                Toast.makeText(context, context.getString(R.string.eh_site_surface), Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, resources.getString(R.string.eh_site_surface), Toast.LENGTH_SHORT).show()
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -311,13 +313,13 @@ fun HomeDrawerContent(
                                 onNavigate(NClientRoute.UnifiedAccountHubRoute(focusSource = SourceId.EHENTAI.dbKey))
                             } else if (ehSession.hasValidExAccess) {
                                 EhCookieStore.setUseExHentai(context, true)
-                                Toast.makeText(context, context.getString(R.string.eh_site_ex), Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, resources.getString(R.string.eh_site_ex), Toast.LENGTH_SHORT).show()
                             } else {
                                 scope.launch {
                                     val ok = EhApiClient.unlockExHentai(context, autoSwitchToEx = true).getOrDefault(false)
                                     Toast.makeText(
                                         context,
-                                        context.getString(if (ok) R.string.eh_site_ex else R.string.eh_ex_no_access),
+                                        resources.getString(if (ok) R.string.eh_site_ex else R.string.eh_ex_no_access),
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
@@ -430,7 +432,7 @@ fun HomeDrawerContent(
                                         NClientRoute.UnifiedCommentsRoute(
                                             sourceId = SourceId.JMCOMIC.dbKey,
                                             galleryId = "__my_comments__",
-                                            title = context.getString(R.string.jm_my_comments)
+                                            title = resources.getString(R.string.jm_my_comments)
                                         )
                                     )
                                 },

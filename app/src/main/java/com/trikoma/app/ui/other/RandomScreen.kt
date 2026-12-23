@@ -110,8 +110,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -154,7 +155,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -168,8 +169,9 @@ fun RandomScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val isExpanded = configuration.screenWidthDp >= 700
+    val resources = LocalResources.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val isExpanded = windowWidth >= 700.dp
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val cloudSyncVersion by CloudFavoritesStore.syncVersion.collectAsState()
@@ -229,7 +231,7 @@ fun RandomScreen(
                 override fun onFailure(e: Exception) {
                     scope.launch(Dispatchers.Main) {
                         if (gen != randomRequestGen) return@launch
-                        errorMsg = e.localizedMessage ?: context.getString(R.string.error_retrieving)
+                        errorMsg = e.localizedMessage ?: resources.getString(R.string.error_retrieving)
                         isLoading = false
                     }
                 }
@@ -270,14 +272,14 @@ fun RandomScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 4.dp)
                 ) {
                     if (showBackButton) {
                         LiquidGlassIconButton(onClick = onBack) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = null,
+                                contentDescription = stringResource(R.string.prev),
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -406,21 +408,21 @@ fun RandomScreen(
                                                 isFavorite = res.favorited
                                                 if (res.favorited) {
                                                     val act = snackbarHostState.showSnackbar(
-                                                        message = context.getString(R.string.added_to_cloud_favorites),
-                                                        actionLabel = context.getString(R.string.fav_folder_organize)
+                                                        message = resources.getString(R.string.added_to_cloud_favorites),
+                                                        actionLabel = resources.getString(R.string.fav_folder_organize)
                                                     )
                                                     if (act == SnackbarResult.ActionPerformed) {
                                                         showFolderPicker = true
                                                     }
                                                 } else {
-                                                    snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                                                    snackbarHostState.showSnackbar(resources.getString(R.string.removed_from_cloud_favorites))
                                                 }
                                             }
                                             CloudFavoriteResult.NotLoggedIn -> {
                                                 isFavorite = !targetFav
                                                 val act = snackbarHostState.showSnackbar(
-                                                    message = context.getString(R.string.login_required_online_fav),
-                                                    actionLabel = context.getString(R.string.sign_in_now)
+                                                    message = resources.getString(R.string.login_required_online_fav),
+                                                    actionLabel = resources.getString(R.string.sign_in_now)
                                                 )
                                                 if (act == SnackbarResult.ActionPerformed) {
                                                     onOpenApiKey()
@@ -428,7 +430,7 @@ fun RandomScreen(
                                             }
                                             else -> {
                                                 isFavorite = !targetFav
-                                                snackbarHostState.showSnackbar(context.getString(R.string.failed))
+                                                snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                                             }
                                         }
                                     }

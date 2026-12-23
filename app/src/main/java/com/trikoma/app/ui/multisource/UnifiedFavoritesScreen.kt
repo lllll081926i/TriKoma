@@ -92,6 +92,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -108,8 +109,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -152,7 +154,7 @@ import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.ui.theme.NClientMotion
 import com.trikoma.app.ui.theme.bottomEdgeGlassScrimBrush
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -176,7 +178,8 @@ fun UnifiedFavoritesScreen(
     bottomOverlayPadding: Dp = 0.dp
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val resources = LocalResources.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
@@ -211,7 +214,14 @@ fun UnifiedFavoritesScreen(
     var ehSearchName by rememberSaveable(sourceId) { mutableStateOf(true) }
     var ehSearchTags by rememberSaveable(sourceId) { mutableStateOf(true) }
     var ehSearchNote by rememberSaveable(sourceId) { mutableStateOf(true) }
-    var slots by remember(sourceId) {
+    val accountIdentity = remember(sourceId, ehSession.memberId, jmProfile.uid) {
+        when (sourceId) {
+            SourceId.EHENTAI -> ehSession.memberId
+            SourceId.JMCOMIC -> jmProfile.uid
+            SourceId.NHENTAI -> ""
+        }
+    }
+    var slots by remember(sourceId, accountIdentity) {
         mutableStateOf(favoritesViewModel.getCachedSlots(sourceId))
     }
 
@@ -238,7 +248,7 @@ fun UnifiedFavoritesScreen(
             useEx = effectiveUseEx
         )
     }
-    val activeBucket = remember(sourceId, bucketSignature) {
+    val activeBucket = remember(sourceId, bucketSignature, accountIdentity, isLoggedIn) {
         favoritesViewModel.getUnifiedBucket(sourceId, bucketSignature)
     }
     val items = activeBucket.items
@@ -261,6 +271,12 @@ fun UnifiedFavoritesScreen(
     var showBatchMoveSheet by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    var subBarVisible by remember(sourceId) { mutableStateOf(true) }
+    BackHandler(enabled = !selectionMode && showEhSearchBar) {
+        showEhSearchBar = false
+        subBarVisible = true
+        keyboard?.hide()
+    }
     BackHandler(enabled = selectionMode) {
         selectionMode = false
         selectedGids.clear()
@@ -269,7 +285,6 @@ fun UnifiedFavoritesScreen(
         mode = "cloud"
     }
 
-    var subBarVisible by remember(sourceId) { mutableStateOf(true) }
     val dismissOverlaysTick = LocalDismissOverlaysTick.current
     LaunchedEffect(dismissOverlaysTick) {
         if (dismissOverlaysTick > 0) {
@@ -288,37 +303,39 @@ fun UnifiedFavoritesScreen(
         subBarVisible = scrollingUp
         onScrollDirectionChanged(scrollingUp)
     }
-    val showScrollToTop by remember { derivedStateOf { gridState.firstVisibleItemIndex > 2 } }
+    val showScrollToTop by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex > 2 } }
 
-    val effectiveColumns = if (densityMode.isListStyle) {
-        if (configuration.screenWidthDp >= 720) 2 else 1
-    } else {
-        if (configuration.screenWidthDp >= 720) densityMode.columns + 1 else densityMode.columns
+    val effectiveColumns = densityMode.columnsFor(windowWidth)
+
+    var activeLoadJob by remember { mutableStateOf<Job?>(null) }
+    var loadSeq by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        onDispose {
+            loadSeq++
+            activeLoadJob?.cancel()
+        }
     }
-
-    var activeLoadJob by remember(sourceId) { mutableStateOf<Job?>(null) }
-    var loadSeq by remember(sourceId) { mutableIntStateOf(0) }
 
     fun load(reset: Boolean) {
         val bucket = activeBucket
         if (reset) {
-            activeLoadJob?.cancel()
             isLoading = bucket.items.isEmpty()
             isRefreshing = bucket.items.isNotEmpty()
             isLoadingMore = false
             errorMsg = null
         } else {
-            if (isLoadingMore || isLoading || !bucket.hasNextPage) return
+            if (isRefreshing || isLoadingMore || isLoading || !bucket.hasNextPage) return
             isLoadingMore = true
         }
 
         val mySeq = ++loadSeq
+        if (reset) activeLoadJob?.cancel()
         activeLoadJob = scope.launch {
             if (!isLoggedIn) {
                 if (mySeq != loadSeq) return@launch
                 bucket.items.clear()
                 bucket.hasLoadedOnce = false
-                errorMsg = context.getString(R.string.not_logged_in)
+                errorMsg = resources.getString(R.string.not_logged_in)
                 bucket.hasNextPage = false
                 isLoading = false
                 isRefreshing = false
@@ -328,13 +345,13 @@ fun UnifiedFavoritesScreen(
 
             fun handleFailure(err: Throwable) {
                 if (mySeq != loadSeq) return
-                val msg = err.message ?: context.getString(R.string.failed)
+                val msg = err.message ?: resources.getString(R.string.failed)
                 if (reset && bucket.items.isEmpty()) {
                     errorMsg = msg
                 } else {
                     scope.launch {
-                        val res = snackbarHostState.showSnackbar(msg, actionLabel = context.getString(R.string.retry))
-                        if (res == SnackbarResult.ActionPerformed) load(reset)
+                        val res = snackbarHostState.showSnackbar(msg, actionLabel = resources.getString(R.string.retry))
+                        if (res == SnackbarResult.ActionPerformed && mySeq == loadSeq) load(reset)
                     }
                 }
             }
@@ -358,7 +375,7 @@ fun UnifiedFavoritesScreen(
                         }
                         if (reset) {
                             bucket.items.clear()
-                            bucket.items.addAll(page.items)
+                            bucket.items.addAll(page.items.distinctBy { it.key.compositeId })
                         } else {
                             val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
                             page.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
@@ -377,7 +394,7 @@ fun UnifiedFavoritesScreen(
                             if (mySeq != loadSeq) return@launch
                             if (reset) {
                                 bucket.items.clear()
-                                bucket.items.addAll(page.items)
+                                bucket.items.addAll(page.items.distinctBy { it.key.compositeId })
                             } else {
                                 val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
                                 page.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
@@ -397,7 +414,7 @@ fun UnifiedFavoritesScreen(
                             }
                             if (reset) {
                                 bucket.items.clear()
-                                bucket.items.addAll(favRes.items)
+                                bucket.items.addAll(favRes.items.distinctBy { it.key.compositeId })
                             } else {
                                 val seen = bucket.items.mapTo(HashSet()) { it.key.compositeId }
                                 favRes.items.forEach { if (seen.add(it.key.compositeId)) bucket.items.add(it) }
@@ -420,24 +437,16 @@ fun UnifiedFavoritesScreen(
         }
     }
 
-    val accountIdentity = remember(sourceId, ehSession.memberId, jmProfile.uid) {
-        when (sourceId) {
-            SourceId.EHENTAI -> ehSession.memberId
-            SourceId.JMCOMIC -> jmProfile.uid
-            SourceId.NHENTAI -> ""
-        }
-    }
     var lastAppliedBucketSig by remember(sourceId) { mutableStateOf<String?>(null) }
-    var lastAccountIdentity by remember(sourceId) { mutableStateOf(accountIdentity) }
     LaunchedEffect(sourceId, bucketSignature, isLoggedIn, accountIdentity) {
+        // 命中缓存也要使旧请求和重试回调失效。
+        loadSeq++
+        activeLoadJob?.cancel()
+        isLoadingMore = false
+        isRefreshing = false
+        isLoading = false
         selectionMode = false
         selectedGids.clear()
-        val accountChanged = lastAccountIdentity != accountIdentity
-        if (accountChanged) {
-            lastAccountIdentity = accountIdentity
-            slots = emptyList()
-            favoritesViewModel.invalidateSource(sourceId)
-        }
         val sigChanged = lastAppliedBucketSig != null && lastAppliedBucketSig != bucketSignature
         lastAppliedBucketSig = bucketSignature
         if (!isLoggedIn) {
@@ -470,15 +479,15 @@ fun UnifiedFavoritesScreen(
         }
     }
 
-    val shouldLoadMore by remember(effectiveColumns) {
+    val shouldLoadMore by remember(gridState, effectiveColumns) {
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             total > 0 && lastVisible >= total - (effectiveColumns * 2)
         }
     }
-    LaunchedEffect(shouldLoadMore, hasNextPage) {
-        if (shouldLoadMore && hasNextPage) load(reset = false)
+    LaunchedEffect(activeBucket, shouldLoadMore, hasNextPage, activeBucket.nextPage, activeBucket.nextCursor) {
+        if (isLoggedIn && shouldLoadMore && hasNextPage) load(reset = false)
     }
 
     // 10 个 E-Hentai 文件夹（供管理弹窗、移动弹窗与单本编辑共用）
@@ -508,7 +517,9 @@ fun UnifiedFavoritesScreen(
         }
     ) { innerPadding ->
         val statusTopPad = innerPadding.calculateTopPadding()
-        val listTopPad = statusTopPad + if (isLoggedIn) 98.dp else 52.dp
+        val density = LocalDensity.current
+        var headerHeight by remember(density, statusTopPad, sourceId, mode, isLoggedIn) { mutableStateOf(statusTopPad + if (isLoggedIn) 98.dp else 52.dp) }
+        val listTopPad = headerHeight + 4.dp
         val listBottomPad = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md + if (selectionMode) 68.dp else 0.dp
         val contentPad = PaddingValues(
             start = 6.dp,
@@ -675,7 +686,10 @@ fun UnifiedFavoritesScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .onSizeChanged { size ->
+                            if (subBarVisible || showEhSearchBar || selectionMode) headerHeight = with(density) { size.height.toDp() }
+                        }
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, bottom = 2.dp)
                 ) {
                     Row(
@@ -719,6 +733,7 @@ fun UnifiedFavoritesScreen(
                                 text = if (selectionMode) {
                                     stringResource(R.string.eh_fav_selected_count, selectedGids.size)
                                 } else stringResource(R.string.tab_favorites),
+                                modifier = Modifier.weight(1f, fill = false),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -762,7 +777,7 @@ fun UnifiedFavoritesScreen(
                             if (sourceId == SourceId.EHENTAI) {
                                 WithTooltip(stringResource(R.string.search)) {
                                     LiquidGlassIconButton(
-                                        onClick = { showEhSearchBar = !showEhSearchBar },
+                                        onClick = { subBarVisible = true; showEhSearchBar = !showEhSearchBar },
                                         highlighted = showEhSearchBar || ehFavSearchQuery.isNotBlank()
                                     ) {
                                         Icon(
@@ -770,16 +785,6 @@ fun UnifiedFavoritesScreen(
                                             contentDescription = stringResource(R.string.search),
                                             tint = if (showEhSearchBar || ehFavSearchQuery.isNotBlank()) MaterialTheme.colorScheme.primary
                                             else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                }
-                                WithTooltip(stringResource(R.string.eh_fav_manage_folders)) {
-                                    LiquidGlassIconButton(onClick = { showEhFolderManager = true }) {
-                                        Icon(
-                                            Icons.Rounded.FolderOpen,
-                                            contentDescription = stringResource(R.string.eh_fav_manage_folders),
-                                            tint = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
@@ -798,6 +803,14 @@ fun UnifiedFavoritesScreen(
                                         onDismissRequest = { showEhMoreMenu = false },
                                         shape = RoundedCornerShape(18.dp)
                                     ) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.eh_fav_manage_folders)) },
+                                            leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                                            onClick = {
+                                                showEhMoreMenu = false
+                                                showEhFolderManager = true
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.eh_fav_batch_select)) },
                                             leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
@@ -856,7 +869,7 @@ fun UnifiedFavoritesScreen(
                                 glass = true,
                                 onCycle = { nextMode ->
                                     BrowseDensityStore.setMode(context, sourceId, nextMode)
-                                    layoutToastText = context.getString(nextMode.labelRes)
+                                    layoutToastText = resources.getString(nextMode.labelRes)
                                 }
                             )
                         } else {
@@ -865,7 +878,7 @@ fun UnifiedFavoritesScreen(
                                 glass = true,
                                 onCycle = { nextMode ->
                                     BrowseDensityStore.setMode(context, sourceId, nextMode)
-                                    layoutToastText = context.getString(nextMode.labelRes)
+                                    layoutToastText = resources.getString(nextMode.labelRes)
                                 }
                             )
                         }
@@ -1233,10 +1246,10 @@ fun UnifiedFavoritesScreen(
                         isMutating = false
                         if (res.isSuccess) {
                             favoritesViewModel.invalidateSource(sourceId)
-                            snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_saved))
+                            snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_saved))
                             load(reset = true)
                         } else {
-                            snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                            snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                         }
                     }
                 }
@@ -1274,11 +1287,11 @@ fun UnifiedFavoritesScreen(
                     if (res.isSuccess) {
                         favoritesViewModel.invalidateSource(sourceId)
                         snackbarHostState.showSnackbar(
-                            context.getString(if (chosenSlot == null) R.string.removed_from_cloud_favorites else R.string.eh_fav_saved)
+                            resources.getString(if (chosenSlot == null) R.string.removed_from_cloud_favorites else R.string.eh_fav_saved)
                         )
                         load(reset = true)
                     } else {
-                        snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                        snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                     }
                 }
             }
@@ -1328,10 +1341,10 @@ fun UnifiedFavoritesScreen(
                                             favoritesViewModel.invalidateSource(sourceId)
                                             selectionMode = false
                                             selectedGids.clear()
-                                            snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_saved))
+                                            snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_saved))
                                             load(reset = true)
                                         } else {
-                                            snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                                            snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                                         }
                                     }
                                 }
@@ -1385,10 +1398,10 @@ fun UnifiedFavoritesScreen(
                         favoritesViewModel.invalidateSource(sourceId)
                         selectionMode = false
                         selectedGids.clear()
-                        snackbarHostState.showSnackbar(context.getString(R.string.removed_from_cloud_favorites))
+                        snackbarHostState.showSnackbar(resources.getString(R.string.removed_from_cloud_favorites))
                         load(reset = true)
                     } else {
-                        snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                        snackbarHostState.showSnackbar(res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                     }
                 }
             },
@@ -1422,7 +1435,7 @@ fun UnifiedFavoritesScreen(
                         scope.launch {
                             val ok = JmApiClient.createFavoriteFolder(context, name).isSuccess
                             snackbarHostState.showSnackbar(
-                                context.getString(if (ok) R.string.jm_folder_created else R.string.failed)
+                                resources.getString(if (ok) R.string.jm_folder_created else R.string.failed)
                             )
                             if (ok) {
                                 favoritesViewModel.invalidateSource(sourceId)

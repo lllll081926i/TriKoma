@@ -229,7 +229,7 @@ object EhParsers {
                 }
                 if (rating > 0f) {
                     if (isNotEmpty()) append(" · ★")
-                    append(String.format("%.1f", rating))
+                    append(String.format(java.util.Locale.getDefault(), "%.1f", rating))
                 }
             }
 
@@ -290,7 +290,7 @@ object EhParsers {
                 UnifiedGallerySummary(
                     key = GalleryKey(SourceId.EHENTAI, gid, token),
                     title = title.ifBlank { "EH#$gid" },
-                    subtitle = "$cat · ${pages}P · ★${String.format("%.1f", rating)}",
+                    subtitle = "$cat · ${pages}P · ★${String.format(java.util.Locale.getDefault(), "%.1f", rating)}",
                     coverUrl = cover,
                     category = cat,
                     categoryColorHex = CATEGORY_COLORS[cat] ?: 0xFF607D8B,

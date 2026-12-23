@@ -2,6 +2,12 @@ package com.trikoma.app.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ContainedLoadingIndicator
@@ -267,20 +273,12 @@ fun Modifier.ambientGlassBackdropCanvas(): Modifier {
     }
 }
 
-/**
- * 顶部通透渐隐遮罩（remember 缓存 Brush，避免滚动重组反复分配）。
- */
+/** 整个标题和操作区使用不透明底色，阻止点击穿透到被遮住的列表项。 */
 @Composable
-fun topEdgeGlassScrimBrush(): Brush {
-    val bg = MaterialTheme.colorScheme.background
-    return remember(bg) {
-        Brush.verticalGradient(
-            0f to bg.copy(alpha = 0.72f),
-            0.55f to bg.copy(alpha = 0.20f),
-            1f to Color.Transparent
-        )
-    }
-}
+fun Modifier.appHeaderSurface(): Modifier = this
+    .background(MaterialTheme.colorScheme.background)
+    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+    .pointerInput(Unit) { kotlinx.coroutines.awaitCancellation() }
 
 /**
  * 底部通透渐隐遮罩（remember 缓存 Brush）。

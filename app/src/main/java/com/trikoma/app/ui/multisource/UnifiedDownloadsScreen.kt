@@ -1,5 +1,6 @@
 package com.trikoma.app.ui.multisource
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -72,11 +73,13 @@ import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.components.LiquidSegmentedTabBar
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -87,6 +90,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -141,6 +145,7 @@ fun UnifiedDownloadsScreen(
     bottomOverlayPadding: Dp = 0.dp
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -149,7 +154,7 @@ fun UnifiedDownloadsScreen(
     val nhQueueTasks by DownloadQueueState.tasks.collectAsStateWithLifecycle()
     val nhCompletionVersion by DownloadQueueState.completionVersion.collectAsStateWithLifecycle()
 
-    var filterSource by remember(sourceId) { mutableStateOf<SourceId?>(sourceId) }
+    var filterSource by rememberSaveable(sourceId) { mutableStateOf<SourceId?>(sourceId) }
     var records by remember { mutableStateOf<List<UnifiedDownloadRecord>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var localRefreshNonce by remember { mutableStateOf(0) }
@@ -172,20 +177,24 @@ fun UnifiedDownloadsScreen(
     }
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
 
-    LaunchedEffect(nhCompletionVersion) {
-        if (nhCompletionVersion > 0) {
-            withContext(Dispatchers.IO) {
-                MultiSourceStore.syncNhDownloadsFromDisk(force = true)
-            }
+    val includesNh = filterSource == null || filterSource == SourceId.NHENTAI
+    var indexedCompletion by remember { mutableStateOf(nhCompletionVersion) }
+    var indexedRefresh by remember { mutableStateOf(0) }
+    LaunchedEffect(includesNh, nhCompletionVersion, localRefreshNonce) {
+        if (!includesNh) return@LaunchedEffect
+        val completion = nhCompletionVersion
+        val refresh = localRefreshNonce
+        val force = completion != indexedCompletion || refresh != indexedRefresh
+        withContext(Dispatchers.IO) {
+            MultiSourceStore.syncNhDownloadsFromDisk(force = force)
         }
+        indexedCompletion = completion
+        indexedRefresh = refresh
     }
 
     LaunchedEffect(downloadsVersion, filterSource, localRefreshNonce) {
         if (records.isEmpty()) isLoading = true
         records = withContext(Dispatchers.IO) {
-            if (filterSource == null || filterSource == SourceId.NHENTAI) {
-                MultiSourceStore.syncNhDownloadsFromDisk(force = localRefreshNonce > 0)
-            }
             MultiSourceStore.getDownloads(filterSource).sortedByDescending { it.updatedAt }
         }
         isLoading = false
@@ -220,10 +229,16 @@ fun UnifiedDownloadsScreen(
         }
     }
 
-    var searchVisible by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchVisible by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     // 0 = 按最近, 1 = 按标题, 2 = 按进度
-    var sortMode by remember { mutableIntStateOf(0) }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) }
+
+    fun closeSearch() {
+        searchQuery = ""
+        searchVisible = false
+    }
+    BackHandler(enabled = searchVisible, onBack = ::closeSearch)
 
     val grouped = remember(mergedRecords, searchQuery, sortMode) {
         val rawGroups = mergedRecords.groupBy { "${it.key.sourceId.dbKey}:${it.key.galleryId}" }.values.toList()
@@ -262,7 +277,9 @@ fun UnifiedDownloadsScreen(
         }
     ) { innerPadding ->
         val statusTopPad = innerPadding.calculateTopPadding()
-        val listTopPad = statusTopPad + 98.dp
+        val density = LocalDensity.current
+        var headerHeight by remember(density, statusTopPad) { mutableStateOf(statusTopPad + 98.dp) }
+        val listTopPad = headerHeight + 4.dp
         val listBottomPad = innerPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md
 
         Box(
@@ -395,7 +412,7 @@ fun UnifiedDownloadsScreen(
                                                 MultiSourceDownloader.resumeDownload(context, rec)
                                             }
                                         }
-                                        scope.launch { snackbarHostState.showSnackbar(context.getString(R.string.dl_resume)) }
+                                        scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.dl_resume)) }
                                     },
                                     onDelete = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -414,7 +431,10 @@ fun UnifiedDownloadsScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .onSizeChanged { size ->
+                            if (subBarVisible) headerHeight = with(density) { size.height.toDp() }
+                        }
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, bottom = 2.dp)
                 ) {
                     Row(
@@ -443,12 +463,7 @@ fun UnifiedDownloadsScreen(
                                 onClear = { searchQuery = "" },
                                 modifier = Modifier.weight(1f)
                             )
-                            LiquidGlassIconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    searchVisible = false
-                                }
-                            ) {
+                            LiquidGlassIconButton(onClick = ::closeSearch) {
                                 Icon(
                                     Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.cancel),
@@ -505,7 +520,7 @@ fun UnifiedDownloadsScreen(
                                     }
                                     scope.launch {
                                         snackbarHostState.currentSnackbarData?.dismiss()
-                                        snackbarHostState.showSnackbar(context.getString(labelRes))
+                                        snackbarHostState.showSnackbar(resources.getString(labelRes))
                                     }
                                 }
                             ) {
@@ -573,7 +588,7 @@ fun UnifiedDownloadsScreen(
                         }
                     }
                     localRefreshNonce++
-                    snackbarHostState.showSnackbar(context.getString(R.string.delete))
+                    snackbarHostState.showSnackbar(resources.getString(R.string.delete))
                 }
             },
             onDismiss = { pendingDeleteGroup = null }
@@ -652,11 +667,11 @@ private fun UnifiedDownloadCard(
     onResume: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val coverFile = remember(record.dirPath) {
-        File(record.dirPath, "cover.jpg").takeIf { it.exists() && it.length() > 0 }
-    }
-    val coverModel: Any = remember(coverFile, record.coverUrl, record.key) {
-        coverFile ?: when (record.key.sourceId) {
+    val coverModel by produceState<Any?>(null, record.dirPath, record.coverUrl, record.status) {
+        val coverFile = if (record.dirPath.isBlank()) null else withContext(Dispatchers.IO) {
+            File(record.dirPath, "cover.jpg").takeIf { it.isFile && it.length() > 0 }
+        }
+        value = coverFile ?: when (record.key.sourceId) {
             SourceId.EHENTAI -> EhDirectImageModel(record.coverUrl)
             SourceId.JMCOMIC -> JmDirectImageModel(record.coverUrl, "jm_cover:${record.key.galleryId}")
             SourceId.NHENTAI -> record.coverUrl.takeIf { it.isNotBlank() }?.let { raw ->
@@ -716,6 +731,7 @@ private fun UnifiedDownloadCard(
             ) {
                 GlideAsyncImage(
                     model = coverModel,
+                    maxSizePx = 256,
                     contentDescription = record.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

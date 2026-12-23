@@ -86,7 +86,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -115,7 +115,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.ui.text.font.FontWeight
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import com.trikoma.app.ui.theme.NClientMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -147,10 +147,10 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val configuration = LocalConfiguration.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val isExpanded = configuration.screenWidthDp >= 720
+    val isExpanded = windowWidth >= 720.dp
 
     var query by rememberSaveable(initialQuery) { mutableStateOf(initialQuery) }
     var advancedEnabled by rememberSaveable { mutableStateOf(false) }
@@ -362,7 +362,7 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(topEdgeGlassScrimBrush())
+                    .appHeaderSurface()
                     .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 4.dp)
             ) {
                 LiquidGlassIconButton(onClick = onBack) {

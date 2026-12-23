@@ -93,6 +93,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onSizeChanged
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -102,7 +103,7 @@ import com.trikoma.app.ui.components.LiquidGlassSearchCapsule
 import com.trikoma.app.ui.components.LiquidSegmentedTabBar
 import com.trikoma.app.ui.theme.LocalDismissOverlaysTick
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -119,8 +120,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -188,7 +190,8 @@ fun UnifiedBrowseScreen(
     bottomOverlayPadding: Dp = 0.dp
 ) {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    val resources = LocalResources.current
+    val windowWidth = LocalWindowInfo.current.containerDpSize.width
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -261,7 +264,7 @@ fun UnifiedBrowseScreen(
     val gridState = androidx.compose.runtime.key(sourceId) { rememberLazyGridState() }
     val promoteListState = androidx.compose.runtime.key(sourceId) { rememberLazyListState() }
     val isPromoteTab = sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0
-    val showScrollToTop by remember(isPromoteTab) {
+    val showScrollToTop by remember(gridState, promoteListState, isPromoteTab) {
         derivedStateOf {
             if (isPromoteTab) promoteListState.firstVisibleItemIndex > 1
             else gridState.firstVisibleItemIndex > 2
@@ -279,11 +282,7 @@ fun UnifiedBrowseScreen(
     } else {
         TrackScrollDirection(gridState, onBrowseScrollDir)
     }
-    val effectiveColumns = if (densityMode.isListStyle) {
-        if (configuration.screenWidthDp >= 720) 2 else 1
-    } else {
-        if (configuration.screenWidthDp >= 720) densityMode.columns + 1 else densityMode.columns
-    }
+    val effectiveColumns = densityMode.columnsFor(windowWidth)
 
     val tabs = when (sourceId) {
         SourceId.JMCOMIC -> listOf(
@@ -328,14 +327,19 @@ fun UnifiedBrowseScreen(
             if (sourceId == SourceId.JMCOMIC) jmActiveHost else ""
     }
 
-    var activeLoadJob by remember(sourceId, isChildSearchPage) { mutableStateOf<Job?>(null) }
-    var loadSeq by remember(sourceId, isChildSearchPage) { mutableIntStateOf(0) }
+    var activeLoadJob by remember { mutableStateOf<Job?>(null) }
+    var loadSeq by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        onDispose {
+            loadSeq++
+            activeLoadJob?.cancel()
+        }
+    }
 
     fun loadPage(reset: Boolean, clearOldOnSwitch: Boolean = false) {
         val targetTabKey = activeTabKey
         val tabCache = cacheState.tabCache(targetTabKey)
         if (reset) {
-            activeLoadJob?.cancel()
             if (clearOldOnSwitch) {
                 tabCache.items.clear()
                 if (!(sourceId == SourceId.JMCOMIC && activeQuery.isBlank() && cacheState.selectedTabIndex == 0)) {
@@ -348,11 +352,12 @@ fun UnifiedBrowseScreen(
             isLoadingMore = false
             errorMsg = null
         } else {
-            if (isLoadingMore || isLoading || !tabCache.hasNextPage) return
+            if (isRefreshing || isLoadingMore || isLoading || !tabCache.hasNextPage) return
             isLoadingMore = true
         }
 
         val mySeq = ++loadSeq
+        if (reset) activeLoadJob?.cancel()
         val sigSnapshot = currentSignature
         activeLoadJob = scope.launch {
             // JM 推荐页走楼层化接口
@@ -376,13 +381,13 @@ fun UnifiedBrowseScreen(
                 }.onFailure { err ->
                     if (mySeq != loadSeq) return@launch
                     browseViewModel.markPrimaryFirstLoadReady()
-                    val msg = err.message ?: context.getString(R.string.failed)
+                    val msg = err.message ?: resources.getString(R.string.failed)
                     if (tabCache.promoteSections.isEmpty()) {
                         errorMsg = msg
                     } else {
                         scope.launch {
-                            val res = snackbarHostState.showSnackbar(msg, actionLabel = context.getString(R.string.retry))
-                            if (res == SnackbarResult.ActionPerformed) loadPage(reset = true)
+                            val res = snackbarHostState.showSnackbar(msg, actionLabel = resources.getString(R.string.retry))
+                            if (res == SnackbarResult.ActionPerformed && mySeq == loadSeq) loadPage(reset = true)
                         }
                     }
                 }
@@ -411,7 +416,7 @@ fun UnifiedBrowseScreen(
                                     cacheState.jmSelectedWeekId = pid
                                 }
                             }
-                            if (pid.isBlank()) Result.failure(IllegalStateException(context.getString(R.string.no_entry_found)))
+                            if (pid.isBlank()) Result.failure(IllegalStateException(resources.getString(R.string.no_entry_found)))
                             else JmApiClient.fetchWeekFilter(context, pid, cacheState.jmWeekType, pageNum)
                         }
                     }
@@ -468,13 +473,13 @@ fun UnifiedBrowseScreen(
                 browseViewModel.markPrimaryFirstLoadReady()
             }.onFailure { err ->
                 browseViewModel.markPrimaryFirstLoadReady()
-                val msg = err.message ?: context.getString(R.string.failed)
+                val msg = err.message ?: resources.getString(R.string.failed)
                 if (reset && tabCache.items.isEmpty()) {
                     errorMsg = msg
                 } else {
                     scope.launch {
-                        val res = snackbarHostState.showSnackbar(msg, actionLabel = context.getString(R.string.retry))
-                        if (res == SnackbarResult.ActionPerformed) loadPage(reset)
+                        val res = snackbarHostState.showSnackbar(msg, actionLabel = resources.getString(R.string.retry))
+                        if (res == SnackbarResult.ActionPerformed && mySeq == loadSeq) loadPage(reset)
                     }
                 }
             }
@@ -489,6 +494,12 @@ fun UnifiedBrowseScreen(
     // 按 Tab 独立缓存：切到已加载的 Tab 零重载秒切，仅在首次进入、筛选签名变化或缓存超过 TTL 时请求网络
     var lastObservedSig by remember(sourceId) { mutableStateOf<String?>(null) }
     LaunchedEffect(currentSignature) {
+        // 命中缓存也要使旧请求和重试回调失效。
+        loadSeq++
+        activeLoadJob?.cancel()
+        isLoadingMore = false
+        isRefreshing = false
+        isLoading = false
         val sigChanged = lastObservedSig != null && lastObservedSig != currentSignature
         lastObservedSig = currentSignature
         if (sigChanged) {
@@ -537,14 +548,14 @@ fun UnifiedBrowseScreen(
         }
     }
 
-    val shouldLoadMore by remember(effectiveColumns) {
+    val shouldLoadMore by remember(gridState, effectiveColumns) {
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
             total > 0 && lastVisible >= total - (effectiveColumns * 2)
         }
     }
-    LaunchedEffect(shouldLoadMore, activeTabCache.hasNextPage) {
+    LaunchedEffect(activeTabCache, shouldLoadMore, activeTabCache.hasNextPage, activeTabCache.nextPageNumber, activeTabCache.nextCursor) {
         if (shouldLoadMore && activeTabCache.hasNextPage) loadPage(reset = false)
     }
 
@@ -595,7 +606,9 @@ fun UnifiedBrowseScreen(
         }
     ) { scaffoldPadding ->
     val statusTopPad = scaffoldPadding.calculateTopPadding()
-    val listTopPad = statusTopPad + if (showSegBar) 98.dp else 52.dp
+    val density = LocalDensity.current
+    var headerHeight by remember(density, statusTopPad, sourceId, showSegBar) { mutableStateOf(statusTopPad + if (showSegBar) 98.dp else 52.dp) }
+    val listTopPad = headerHeight + 4.dp
     val listBottomPad = scaffoldPadding.calculateBottomPadding() + bottomOverlayPadding + MdSpacing.md
 
     Box(
@@ -812,7 +825,10 @@ fun UnifiedBrowseScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(topEdgeGlassScrimBrush())
+                    .onSizeChanged { size ->
+                        if (subBarVisible || showSearchHistory || !showSegBar) headerHeight = with(density) { size.height.toDp() }
+                    }
+                    .appHeaderSurface()
                     .padding(top = statusTopPad, bottom = 2.dp)
             ) {
                 Row(
@@ -916,7 +932,7 @@ fun UnifiedBrowseScreen(
                         glass = true,
                         onCycle = { nextMode ->
                             BrowseDensityStore.setMode(context, sourceId, nextMode)
-                            layoutToastText = context.getString(nextMode.labelRes)
+                            layoutToastText = resources.getString(nextMode.labelRes)
                         }
                     )
                 }

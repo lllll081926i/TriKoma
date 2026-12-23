@@ -67,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,7 +96,7 @@ import androidx.compose.ui.draw.clip
 import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.components.LiquidGlassSearchCapsule
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import com.trikoma.app.ui.theme.ExpressiveWavyProgressBar
 import com.trikoma.app.ui.theme.MdSpacing
 import com.trikoma.app.utility.Utility
@@ -172,14 +173,14 @@ fun TagFilterScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(topEdgeGlassScrimBrush())
+                    .appHeaderSurface()
                     .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 4.dp)
             ) {
                 if (showBackButton) {
                     LiquidGlassIconButton(onClick = onBack) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.prev),
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )
@@ -335,6 +336,7 @@ private fun TagFilterPage(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val tags = remember { mutableStateListOf<Tag>() }
@@ -437,14 +439,14 @@ private fun TagFilterPage(
                         } else {
                             withContext(Dispatchers.Main) {
                                 inFlightOnlineIds.remove(tag.id)
-                                onShowMessage(context.getString(R.string.online_blacklist_add_error))
+                                onShowMessage(resources.getString(R.string.online_blacklist_add_error))
                             }
                         }
                     }
                 } catch (_: Exception) {
                     withContext(Dispatchers.Main) {
                         inFlightOnlineIds.remove(tag.id)
-                        onShowMessage(context.getString(R.string.online_blacklist_add_error))
+                        onShowMessage(resources.getString(R.string.online_blacklist_add_error))
                     }
                 }
             }
@@ -460,7 +462,7 @@ private fun TagFilterPage(
             if (next != TagStatus.DEFAULT && tag.status == TagStatus.DEFAULT) {
                 val reached = withContext(Dispatchers.IO) { TagV2.maxTagReached() }
                 if (reached) {
-                    onShowMessage(context.getString(R.string.tags_max_reached, TagV2.MAXTAGS))
+                    onShowMessage(resources.getString(R.string.tags_max_reached, TagV2.MAXTAGS))
                     return@launch
                 }
             }

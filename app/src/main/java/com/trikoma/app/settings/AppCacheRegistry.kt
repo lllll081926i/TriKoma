@@ -10,7 +10,6 @@ import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.core.UnifiedGalleryDetail
 import com.trikoma.app.sources.eh.EhApiClient
 import com.trikoma.app.ui.components.CoverAspectRatioCache
-import com.trikoma.app.ui.components.CoverBitmapL1Cache
 import com.trikoma.app.ui.navigation.NavTransferCache
 
 /**
@@ -85,16 +84,14 @@ object UnifiedDetailCache {
 object AppCacheRegistry {
     private val memoryClearHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
-    fun registerMemoryClearHook(hook: () -> Unit) {
-        if (!memoryClearHooks.contains(hook)) {
-            memoryClearHooks.add(hook)
-        }
+    fun registerMemoryClearHook(hook: () -> Unit): AutoCloseable {
+        memoryClearHooks.add(hook)
+        return AutoCloseable { memoryClearHooks.remove(hook) }
     }
 
     @JvmStatic
     fun clearMemoryCaches(context: Context) {
         runCatching { Glide.get(context.applicationContext).clearMemory() }
-        runCatching { CoverBitmapL1Cache.evictAll() }
         runCatching { CoverAspectRatioCache.clear() }
         runCatching { EhSpriteSheetCache.evictAll() }
         runCatching { EhApiClient.clearCaches() }
@@ -127,7 +124,6 @@ object AppCacheRegistry {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching { NavTransferCache.trim(level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) }
             runCatching { EhSpriteSheetCache.evictAll() }
-            runCatching { CoverBitmapL1Cache.evictAll() }
             if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
                 runCatching { CoverAspectRatioCache.clear() }
                 runCatching { EhApiClient.clearCaches() }

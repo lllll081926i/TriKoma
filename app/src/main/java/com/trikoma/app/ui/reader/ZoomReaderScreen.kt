@@ -2,13 +2,9 @@ package com.trikoma.app.ui.reader
 
 import android.app.Activity
 import android.content.Context
-import android.graphics.drawable.Animatable as AndroidAnimatable
-import android.graphics.drawable.AnimatedImageDrawable
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
-import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -17,7 +13,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -102,7 +97,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -113,15 +107,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.graphics.drawable.toBitmap
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -132,12 +126,9 @@ import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.engine.GlideException
 import com.bumptech.glide.load.resource.bitmap.Rotate
-import com.bumptech.glide.load.resource.gif.GifDrawable
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.RequestOptions
-import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.target.Target
-import com.bumptech.glide.request.transition.Transition
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.R
@@ -148,6 +139,9 @@ import com.trikoma.app.files.GalleryFolder
 import com.trikoma.app.files.PageFile
 import com.trikoma.app.settings.Global
 import com.trikoma.app.ui.components.CoverAspectRatioCache
+import com.trikoma.app.ui.components.GlideAsyncImage
+import androidx.compose.runtime.rememberUpdatedState
+import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.trikoma.app.ui.components.PageJumpDialog
 import com.trikoma.app.ui.components.rememberFoldingFeature
 import com.trikoma.app.ui.theme.ExpressiveLoadingIndicator
@@ -160,6 +154,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -192,6 +187,7 @@ fun ZoomReaderScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val appContext = remember(context) { context.applicationContext }
     val view = LocalView.current
     val haptics = LocalHapticFeedback.current
@@ -419,7 +415,7 @@ fun ZoomReaderScreen(
             ReaderDirectionMode.RTL -> R.string.reader_mode_rtl
             ReaderDirectionMode.VERTICAL -> R.string.reader_mode_vertical
         }
-        statusBannerText = context.getString(R.string.change_scroll_type) + ": " + context.getString(toastRes)
+        statusBannerText = resources.getString(R.string.change_scroll_type) + ": " + resources.getString(toastRes)
     }
 
     fun cycleDirectionMode() {
@@ -433,10 +429,11 @@ fun ZoomReaderScreen(
     }
 
     // 硬件按键（音量键/方向键/PageDown）直接消费 SharedFlow，零外层状态重组
+    val stepFromKey by rememberUpdatedState(::stepLogicalPage)
     LaunchedEffect(readerPageDeltaFlow) {
         readerPageDeltaFlow.collect { (delta, timestamp) ->
             if (timestamp > 0L && delta != 0) {
-                stepLogicalPage(delta > 0)
+                stepFromKey(delta > 0)
             }
         }
     }
@@ -445,18 +442,14 @@ fun ZoomReaderScreen(
     // - 条漫仅将后 1 页预加载进 L1 内存（与 WebtoonStripPage 严格同参数 + dontAnimate），其余更远页仅 downloadOnly() 预热磁盘零堆占用！
     // - 水平单页全部 downloadOnly() 预热磁盘，由 Telephoto 子采样解码，避免挤爆 20MB L1 内存缓存。
     // - 追踪活跃预加载 Target，滑离窗口或退出阅读器立即 clear() 取消在途请求。
-    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val screenWidthPx = remember(configuration.screenWidthDp, density.density) {
-        with(density) { configuration.screenWidthDp.dp.roundToPx() }.coerceIn(720, 1280)
-    }
+    val screenWidthPx = LocalWindowInfo.current.containerSize.width.coerceIn(720, 1440)
     val maxStripHeightPx = remember(screenWidthPx) {
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
     }
-    val activePreloadTargets = remember(gallery.id, isVertical) { ConcurrentHashMap<Int, Target<*>>() }
-    val diskPreloadedPages = remember(gallery.id) { ConcurrentHashMap.newKeySet<Int>() }
+    val activePreloadTargets = remember(gallery.id, isVertical, screenWidthPx) { ConcurrentHashMap<Int, Target<*>>() }
+    val diskPreloadedPages = remember(gallery.id, isVertical, screenWidthPx) { ConcurrentHashMap.newKeySet<Int>() }
 
-    LaunchedEffect(currentPageIndex, gallery.id, isVertical, preloadCount) {
+    LaunchedEffect(currentPageIndex, gallery.id, isVertical, preloadCount, screenWidthPx) {
         if (gallery.isLocal || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
         val onlineGallery = gallery as? Gallery ?: return@LaunchedEffect
         delay(120)
@@ -470,27 +463,31 @@ fun ZoomReaderScreen(
             // 取消已滑出窗口的在途预加载请求
             val staleKeys = activePreloadTargets.keys.filter { it < windowMin || it > windowMax }
             for (k in staleKeys) {
+                diskPreloadedPages.remove(k)
                 activePreloadTargets.remove(k)?.let { t ->
                     try { rm.clear(t) } catch (_: Throwable) {}
                 }
             }
 
             for (offset in 1..lookahead) {
+                ensureActive()
                 val targetPage = current + offset
                 if (targetPage >= pageCount) break
                 if (directory?.getPage(targetPage + 1) != null) continue
                 val pageUrl = onlineGallery.getPageUrl(targetPage) ?: continue
                 try {
                     if (isVertical && offset == 1) {
-                        if (!activePreloadTargets.containsKey(targetPage)) {
+                        val previous = activePreloadTargets[targetPage]
+                        if (previous == null || (previous.request?.isRunning != true && diskPreloadedPages.remove(targetPage))) {
                             val t = rm.load(pageUrl)
                                 .override(screenWidthPx, maxStripHeightPx)
+                                .downsample(DownsampleStrategy.CENTER_INSIDE)
                                 .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
                                 .priority(Priority.LOW)
                                 .preload()
                             activePreloadTargets[targetPage] = t
                         }
-                    } else if (diskPreloadedPages.add(targetPage)) {
+                    } else if (!activePreloadTargets.containsKey(targetPage) && diskPreloadedPages.add(targetPage)) {
                         val t = rm.downloadOnly()
                             .load(pageUrl)
                             .priority(Priority.LOW)
@@ -505,7 +502,7 @@ fun ZoomReaderScreen(
     }
 
     // 离开阅读器时取消全部预加载任务并释放大图内存
-    DisposableEffect(gallery.id) {
+    DisposableEffect(activePreloadTargets) {
         onDispose {
             try {
                 val rm = Glide.with(appContext)
@@ -513,7 +510,6 @@ fun ZoomReaderScreen(
                     try { rm.clear(t) } catch (_: Throwable) {}
                 }
                 activePreloadTargets.clear()
-                Glide.get(appContext).trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
             } catch (_: Throwable) {
             }
         }
@@ -630,7 +626,7 @@ fun ZoomReaderScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val pageToSave = currentPageIndex + 1
                             ReaderIoScope.launch { Queries.ResumeTable.insert(gallery.id, pageToSave) }
-                            statusBannerText = context.getString(R.string.bookmark_here)
+                            statusBannerText = resources.getString(R.string.bookmark_here)
                         },
                         onSave = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -641,7 +637,7 @@ fun ZoomReaderScreen(
                                     val out = File(dir, "${gallery.id}-${currentPageIndex + 1}.$ext")
                                     Utility.copyFile(src, out)
                                 }
-                                statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
+                                statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
                             }
                         },
                         onShare = {
@@ -649,7 +645,7 @@ fun ZoomReaderScreen(
                             if (gallery.id <= 0) {
                                 scope.launch {
                                     val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
-                                    if (!ok) statusBannerText = context.getString(R.string.send_image_error)
+                                    if (!ok) statusBannerText = resources.getString(R.string.send_image_error)
                                 }
                             } else {
                                 showShareDialog = true
@@ -737,7 +733,7 @@ fun ZoomReaderScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val pageToSave = currentPageIndex + 1
                         ReaderIoScope.launch { Queries.ResumeTable.insert(gallery.id, pageToSave) }
-                        statusBannerText = context.getString(R.string.bookmark_here)
+                        statusBannerText = resources.getString(R.string.bookmark_here)
                     },
                     onSave = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -746,7 +742,7 @@ fun ZoomReaderScreen(
                                 val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.$ext")
                                 Utility.copyFile(src, out)
                             }
-                            statusBannerText = context.getString(if (ok) R.string.save_page else R.string.failed)
+                            statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
                         }
                     },
                     onShare = {
@@ -754,7 +750,7 @@ fun ZoomReaderScreen(
                         if (gallery.id <= 0) {
                             scope.launch {
                                 val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
-                                if (!ok) statusBannerText = context.getString(R.string.send_image_error)
+                                if (!ok) statusBannerText = resources.getString(R.string.send_image_error)
                             }
                         } else {
                             showShareDialog = true
@@ -822,7 +818,7 @@ fun ZoomReaderScreen(
             onSelectDirection = ::selectDirectionMode,
             onSelectScrollSpeed = { spd ->
                 scrollSpeed = spd
-                statusBannerText = "${context.getString(R.string.reader_scroll_speed)}: ${context.getString(spd.labelRes)}"
+                statusBannerText = "${resources.getString(R.string.reader_scroll_speed)}: ${resources.getString(spd.labelRes)}"
             },
             onPreloadCountChanged = { preloadCount = it },
             onPrefsChanged = { readerPrefVersion++ },
@@ -830,7 +826,7 @@ fun ZoomReaderScreen(
             colorFilterMode = colorFilterMode,
             onSelectColorFilter = { mode ->
                 colorFilterMode = mode
-                statusBannerText = "${context.getString(R.string.reader_color_filter)}: ${context.getString(mode.labelRes)}"
+                statusBannerText = "${resources.getString(R.string.reader_color_filter)}: ${resources.getString(mode.labelRes)}"
             }
         )
     }
@@ -850,7 +846,7 @@ fun ZoomReaderScreen(
                             val ok = withCurrentImageFile { src, ext ->
                                 Utility.sendImageFile(appContext, src, ext, gallery.sharePageUrl(currentPageIndex))
                             }
-                            if (!ok) statusBannerText = context.getString(R.string.send_image_error)
+                            if (!ok) statusBannerText = resources.getString(R.string.send_image_error)
                         }
                     }
                 ) {
@@ -864,7 +860,7 @@ fun ZoomReaderScreen(
                             showShareDialog = false
                             scope.launch {
                                 val ok = withCurrentImageFile { src, ext -> Utility.sendImageFile(appContext, src, ext, null) }
-                                if (!ok) statusBannerText = context.getString(R.string.send_image_error)
+                                if (!ok) statusBannerText = resources.getString(R.string.send_image_error)
                             }
                         }
                     ) {
@@ -1167,168 +1163,25 @@ private fun WebtoonStripPage(
     screenWidthPx: Int,
     maxStripHeightPx: Int
 ) {
-    val context = LocalContext.current
-    val appContext = remember(context) { context.applicationContext }
-
-    val model: Any? = remember(pageFile, url) {
-        when {
-            pageFile != null -> pageFile as File
-            url != null && Global.getDownloadPolicy() != Global.DataUsageType.NONE -> url
-            else -> null
-        }
+    val model = pageFile ?: url
+    val ratioKey = remember(model, angle) { "wt_${model}_$angle" }
+    var aspectRatio by remember(ratioKey, knownAspectRatio) {
+        mutableFloatStateOf(CoverAspectRatioCache.get(ratioKey) ?: knownAspectRatio ?: 0.70f)
     }
-
-    var aspectRatio by remember(model, angle, knownAspectRatio) {
-        mutableFloatStateOf(knownAspectRatio ?: CoverAspectRatioCache.get("wt_${model}_$angle") ?: 0.70f)
-    }
-    var loadedDrawable by remember(model, angle) { mutableStateOf<Drawable?>(null) }
-    var loadFailed by remember(model, angle) { mutableStateOf(false) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
-
-    DisposableEffect(appContext, model, angle, reloadNonce) {
-        if (model == null) {
-            loadFailed = true
-            return@DisposableEffect onDispose {}
-        }
-        loadFailed = false
-        val rm = try { Glide.with(appContext) } catch (_: Throwable) { null }
-        if (rm == null) {
-            loadFailed = true
-            return@DisposableEffect onDispose {}
-        }
-
-        var activeAnim: AndroidAnimatable? = null
-        val target = object : CustomTarget<Drawable>() {
-            override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
-                val w = resource.intrinsicWidth
-                val h = resource.intrinsicHeight
-                if (w > 0 && h > 0) {
-                    val natural = (w.toFloat() / h.toFloat()).coerceIn(0.12f, 3.0f)
-                    CoverAspectRatioCache.put("wt_${model}_$angle", natural)
-                    if (abs(natural - aspectRatio) > 0.002f) {
-                        aspectRatio = natural
-                    }
-                }
-                if (resource is GifDrawable) {
-                    resource.setLoopCount(GifDrawable.LOOP_FOREVER)
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && resource is AnimatedImageDrawable) {
-                    resource.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                }
-                activeAnim = resource as? AndroidAnimatable
-                loadedDrawable = resource
-                loadFailed = false
-            }
-
-            override fun onLoadFailed(errorDrawable: Drawable?) {
-                loadFailed = true
-            }
-
-            override fun onLoadCleared(placeholder: Drawable?) {
-                activeAnim?.stop()
-                activeAnim = null
-                loadedDrawable = null
-            }
-        }
-
-        var builder = rm.load(model)
-            .override(screenWidthPx, maxStripHeightPx)
-            .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
-            .priority(Priority.IMMEDIATE)
-
-        if (angle != 0) {
-            builder = builder.transform(Rotate(angle))
-        }
-        builder.into(target)
-
-        onDispose {
-            activeAnim?.stop()
-            activeAnim = null
-            try { rm.clear(target) } catch (_: Throwable) {}
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(aspectRatio)
-            .clipToBounds()
-            .background(Color.Black),
-        contentAlignment = Alignment.Center
-    ) {
-        val drawable = loadedDrawable
-        when {
-            loadFailed -> {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.clickable { reloadNonce++ }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.BrokenImage,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.6f),
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Text(
-                        text = stringResource(R.string.retry),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.75f)
-                    )
-                }
-            }
-            drawable == null -> {
-                ExpressiveLoadingIndicator(size = 36.dp, color = Color.White)
-            }
-            drawable is AndroidAnimatable -> {
-                AndroidView(
-                    factory = { ctx ->
-                        android.widget.ImageView(ctx).apply {
-                            scaleType = android.widget.ImageView.ScaleType.FIT_XY
-                            adjustViewBounds = false
-                            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                                override fun onViewAttachedToWindow(v: View) {
-                                    (this@apply.drawable as? AndroidAnimatable)?.start()
-                                }
-                                override fun onViewDetachedFromWindow(v: View) {
-                                    (this@apply.drawable as? AndroidAnimatable)?.stop()
-                                }
-                            })
-                        }
-                    },
-                    update = { iv ->
-                        if (iv.drawable !== drawable) {
-                            iv.setImageDrawable(drawable)
-                        }
-                        iv.post {
-                            if (iv.isAttachedToWindow) {
-                                (iv.drawable as? AndroidAnimatable)?.start()
-                            }
-                        }
-                    },
-                    onRelease = { iv ->
-                        (iv.drawable as? AndroidAnimatable)?.stop()
-                        iv.setImageDrawable(null)
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            else -> {
-                val bmp = remember(drawable) {
-                    when (drawable) {
-                        is BitmapDrawable -> drawable.bitmap.asImageBitmap()
-                        else -> drawable.toBitmap(
-                            width = drawable.intrinsicWidth.coerceAtLeast(1),
-                            height = drawable.intrinsicHeight.coerceAtLeast(1)
-                        ).asImageBitmap()
-                    }
-                }
-                Image(
-                    bitmap = bmp,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-    }
+    GlideAsyncImage(
+        model = model,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        rotationDegrees = angle,
+        maxSizePx = screenWidthPx,
+        maxHeightPx = maxStripHeightPx,
+        priority = Priority.IMMEDIATE,
+        allowErrorRetry = true,
+        placeholderColor = Color.Black,
+        onRatioLoaded = { ratio ->
+            CoverAspectRatioCache.put(ratioKey, ratio)
+            if (abs(ratio - aspectRatio) > 0.002f) aspectRatio = ratio
+        },
+        modifier = Modifier.fillMaxWidth().aspectRatio(aspectRatio).clipToBounds()
+    )
 }

@@ -126,7 +126,7 @@ import com.trikoma.app.ui.components.LiquidGlassIconButton
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
 import com.trikoma.app.ui.theme.bottomEdgeGlassScrimBrush
 import com.trikoma.app.ui.theme.liquidGlassSurface
-import com.trikoma.app.ui.theme.topEdgeGlassScrimBrush
+import com.trikoma.app.ui.theme.appHeaderSurface
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -146,6 +146,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -213,6 +214,7 @@ fun UnifiedDetailScreen(
     onFavoriteMutated: (SourceId) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -314,7 +316,7 @@ fun UnifiedDetailScreen(
             }
         }.onFailure { err ->
             if (detail == null) {
-                errorMsg = err.message?.takeIf { it.isNotBlank() } ?: context.getString(R.string.unable_to_connect_to_the_site)
+                errorMsg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
             }
         }
         isLoading = false
@@ -657,7 +659,7 @@ fun UnifiedDetailScreen(
                                                 onClick = { titleExpanded = !titleExpanded },
                                                 onLongClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    copyAndNotify(d.title, context.getString(R.string.title_copied_to_clipboard))
+                                                    copyAndNotify(d.title, resources.getString(R.string.title_copied_to_clipboard))
                                                 }
                                             )
                                         )
@@ -670,7 +672,7 @@ fun UnifiedDetailScreen(
                                             Surface(
                                                 onClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    copyAndNotify(d.key.galleryId, context.getString(R.string.id_copied_to_clipboard))
+                                                    copyAndNotify(d.key.galleryId, resources.getString(R.string.id_copied_to_clipboard))
                                                 },
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -718,7 +720,7 @@ fun UnifiedDetailScreen(
                                                     ) {
                                                         Icon(Icons.Rounded.Star, contentDescription = null, tint = Color(0xFFFFB300), modifier = Modifier.size(12.dp))
                                                         Text(
-                                                            text = String.format("%.2f", d.rating),
+                                                            text = stringResource(R.string.rating_detail_format, d.rating),
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = MaterialTheme.colorScheme.onSurface
                                                         )
@@ -731,11 +733,11 @@ fun UnifiedDetailScreen(
                                             if (d.uploader.isNotBlank()) append(d.uploader)
                                             if (d.pageCount > 0) {
                                                 if (isNotEmpty()) append(" · ")
-                                                append(context.getString(R.string.page_count_format, d.pageCount))
+                                                append(resources.getString(R.string.page_count_format, d.pageCount))
                                             }
                                             if (d.chapters.size > 1) {
                                                 if (isNotEmpty()) append(" · ")
-                                                append("${d.chapters.size} ${context.getString(R.string.reader_chapters)}")
+                                                append("${d.chapters.size} ${resources.getString(R.string.reader_chapters)}")
                                             }
                                             if (d.fileSizeText.isNotBlank()) {
                                                 if (isNotEmpty()) append(" · ")
@@ -800,7 +802,7 @@ fun UnifiedDetailScreen(
                                                     scope.launch {
                                                         isFavBusy = true
                                                         val pop = EhApiClient.fetchFavoritePopup(context, d.key.galleryId, d.key.token, d.ehIsEx).getOrNull()
-                                                        ehFavPopup = pop ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { context.getString(R.string.eh_fav_slot_format, it) })
+                                                        ehFavPopup = pop ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { resources.getString(R.string.eh_fav_slot_format, it) })
                                                         isFavBusy = false
                                                         showEhFavDialog = true
                                                     }
@@ -817,10 +819,10 @@ fun UnifiedDetailScreen(
                                                         res.onSuccess { nowFav ->
                                                             detail = d.copy(isFavorited = nowFav)
                                                             snackbarHostState.showSnackbar(
-                                                                context.getString(if (nowFav) R.string.added_to_cloud_favorites else R.string.removed_from_cloud_favorites)
+                                                                resources.getString(if (nowFav) R.string.added_to_cloud_favorites else R.string.removed_from_cloud_favorites)
                                                             )
                                                         }.onFailure {
-                                                            snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                                                            snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
                                                         }
                                                     }
                                                 }
@@ -853,7 +855,7 @@ fun UnifiedDetailScreen(
                                                 } else null
                                                 MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
                                                 scope.launch {
-                                                    snackbarHostState.showSnackbar(context.getString(R.string.detail_added_download))
+                                                    snackbarHostState.showSnackbar(resources.getString(R.string.detail_added_download))
                                                 }
                                             }
                                         },
@@ -878,7 +880,7 @@ fun UnifiedDetailScreen(
                                                     val res = JmApiClient.likeAlbum(context, d.key.galleryId)
                                                     isLikeBusy = false
                                                     if (res.isSuccess) detail = d.copy(isLiked = true, likesCount = d.likesCount + 1)
-                                                    snackbarHostState.showSnackbar(res.getOrElse { context.getString(R.string.failed) })
+                                                    snackbarHostState.showSnackbar(res.getOrElse { resources.getString(R.string.failed) })
                                                 }
                                             },
                                             modifier = Modifier.size(38.dp)
@@ -1036,7 +1038,7 @@ fun UnifiedDetailScreen(
                                                                     },
                                                                     onLongClick = {
                                                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                        copyAndNotify(tag.name, context.getString(R.string.copied_to_clipboard))
+                                                                        copyAndNotify(tag.name, resources.getString(R.string.copied_to_clipboard))
                                                                     }
                                                                 )
                                                         ) {
@@ -1465,7 +1467,7 @@ fun UnifiedDetailScreen(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .background(topEdgeGlassScrimBrush())
+                        .appHeaderSurface()
                         .padding(top = statusTopPad, start = 10.dp, end = 10.dp, bottom = 2.dp)
                 ) {
                     LiquidGlassIconButton(onClick = onBack) {
@@ -1522,7 +1524,7 @@ fun UnifiedDetailScreen(
                                         type = "text/plain"
                                         putExtra(Intent.EXTRA_TEXT, "${d.title}\n$shareUrl")
                                     }
-                                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.share)))
+                                    context.startActivity(Intent.createChooser(intent, resources.getString(R.string.share)))
                                 }
                             }
                         ) {
@@ -1598,7 +1600,7 @@ fun UnifiedDetailScreen(
                                                 scope.launch {
                                                     isFavBusy = true
                                                     val pop = EhApiClient.fetchFavoritePopup(context, d.key.galleryId, d.key.token, d.ehIsEx).getOrNull()
-                                                    ehFavPopup = pop ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { context.getString(R.string.eh_fav_slot_format, it) })
+                                                    ehFavPopup = pop ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { resources.getString(R.string.eh_fav_slot_format, it) })
                                                     isFavBusy = false
                                                     showEhFavDialog = true
                                                 }
@@ -1615,10 +1617,10 @@ fun UnifiedDetailScreen(
                                                     res.onSuccess { nowFav ->
                                                         detail = d.copy(isFavorited = nowFav)
                                                         snackbarHostState.showSnackbar(
-                                                            context.getString(if (nowFav) R.string.added_to_cloud_favorites else R.string.removed_from_cloud_favorites)
+                                                            resources.getString(if (nowFav) R.string.added_to_cloud_favorites else R.string.removed_from_cloud_favorites)
                                                         )
                                                     }.onFailure {
-                                                        snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                                                        snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
                                                     }
                                                 }
                                             }
@@ -1669,7 +1671,7 @@ fun UnifiedDetailScreen(
                                             } else null
                                             MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
                                             scope.launch {
-                                                snackbarHostState.showSnackbar(context.getString(R.string.detail_added_download))
+                                                snackbarHostState.showSnackbar(resources.getString(R.string.detail_added_download))
                                             }
                                         }
                                     },
@@ -1772,7 +1774,7 @@ fun UnifiedDetailScreen(
                         targets.forEach { MultiSourceDownloader.enqueueDownload(context, d, it) }
                         showChapterDownloadDialog = false
                         scope.launch {
-                            snackbarHostState.showSnackbar("${context.getString(R.string.detail_added_download)} (${targets.size})")
+                            snackbarHostState.showSnackbar("${resources.getString(R.string.detail_added_download)} (${targets.size})")
                         }
                     }
                 ) { Text("${stringResource(R.string.detail_download)} (${selectedIds.size})") }
@@ -1808,8 +1810,8 @@ fun UnifiedDetailScreen(
                                         scope.launch {
                                             val res = JmApiClient.moveToFavoriteFolder(context, d.key.galleryId, folder.id)
                                             snackbarHostState.showSnackbar(
-                                                if (res.isSuccess) "${context.getString(R.string.detail_folder)}: ${folder.name}"
-                                                else context.getString(R.string.failed)
+                                                if (res.isSuccess) "${resources.getString(R.string.detail_folder)}: ${folder.name}"
+                                                else resources.getString(R.string.failed)
                                             )
                                         }
                                     }
@@ -1851,7 +1853,7 @@ fun UnifiedDetailScreen(
                                     .clickable {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         val copyVal = if (t.infoHash.isNotBlank()) "magnet:?xt=urn:btih:${t.infoHash}" else t.downloadUrl
-                                        copyAndNotify(copyVal, context.getString(R.string.copied_to_clipboard))
+                                        copyAndNotify(copyVal, resources.getString(R.string.copied_to_clipboard))
                                     }
                             ) {
                                 Row(
@@ -1880,7 +1882,7 @@ fun UnifiedDetailScreen(
     // E-Hentai 10 彩色槽位收藏 + 备注弹窗
     if (showEhFavDialog && detail != null) {
         val d = detail!!
-        val popup = ehFavPopup ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { context.getString(R.string.eh_fav_slot_format, it) })
+        val popup = ehFavPopup ?: EhFavPopupInfo(d.favoriteSlot, "", (0..9).map { resources.getString(R.string.eh_fav_slot_format, it) })
         var chosenSlot by remember(popup) { mutableStateOf(popup.selectedSlot ?: 0) }
         var noteText by remember(popup) { mutableStateOf(popup.note) }
         AlertDialog(
@@ -1911,7 +1913,7 @@ fun UnifiedDetailScreen(
                                         .background(Color(EhParsers.FAV_SLOT_COLORS[idx]))
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text(popup.slotNames.getOrElse(idx) { context.getString(R.string.eh_fav_slot_format, idx) })
+                                Text(popup.slotNames.getOrElse(idx) { resources.getString(R.string.eh_fav_slot_format, idx) })
                             }
                         }
                     }
@@ -1934,11 +1936,11 @@ fun UnifiedDetailScreen(
                             detail = d.copy(
                                 isFavorited = slot != null,
                                 favoriteSlot = slot,
-                                favoriteSlotName = slot?.let { popup.slotNames.getOrElse(it) { context.getString(R.string.eh_fav_slot_format, it) } }.orEmpty()
+                                favoriteSlotName = slot?.let { popup.slotNames.getOrElse(it) { resources.getString(R.string.eh_fav_slot_format, it) } }.orEmpty()
                             )
-                            snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_saved))
+                            snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_saved))
                         }.onFailure {
-                            snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                            snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
                         }
                     }
                 }) { Text(stringResource(R.string.ok)) }
@@ -1953,9 +1955,9 @@ fun UnifiedDetailScreen(
                                 val res = EhApiClient.mutateFavorite(context, d.key.galleryId, d.key.token, null, "", d.ehIsEx)
                                 res.onSuccess {
                                     detail = d.copy(isFavorited = false, favoriteSlot = null, favoriteSlotName = "")
-                                    snackbarHostState.showSnackbar(context.getString(R.string.eh_fav_removed))
+                                    snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_removed))
                                 }.onFailure {
-                                    snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                                    snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
                                 }
                             }
                         }) { Text(stringResource(R.string.eh_fav_remove), color = MaterialTheme.colorScheme.error) }
@@ -1977,7 +1979,7 @@ fun UnifiedDetailScreen(
             title = { Text(stringResource(R.string.detail_rate)) },
             text = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("★ ${String.format("%.1f", score)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("★ ${stringResource(R.string.rating_compact_format, score)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Slider(
                         value = score,
                         onValueChange = { score = (kotlin.math.round(it * 2f) / 2f).coerceIn(0.5f, 5f) },
@@ -1996,9 +1998,9 @@ fun UnifiedDetailScreen(
                         )
                         res.onSuccess { newAvg ->
                             detail = d.copy(rating = newAvg)
-                            snackbarHostState.showSnackbar(context.getString(R.string.eh_rating_saved, score))
+                            snackbarHostState.showSnackbar(resources.getString(R.string.eh_rating_saved, score))
                         }.onFailure {
-                            snackbarHostState.showSnackbar(it.message ?: context.getString(R.string.failed))
+                            snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
                         }
                     }
                 }) { Text(stringResource(R.string.ok)) }
@@ -2036,8 +2038,8 @@ fun UnifiedDetailScreen(
                                         "${tagTarget.namespace}:${tagTarget.name}", 1, d.ehIsEx
                                     )
                                     snackbarHostState.showSnackbar(
-                                        if (res.isSuccess) context.getString(R.string.eh_tag_vote_up)
-                                        else (res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                                        if (res.isSuccess) resources.getString(R.string.eh_tag_vote_up)
+                                        else (res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                                     )
                                 }
                             },
@@ -2057,8 +2059,8 @@ fun UnifiedDetailScreen(
                                         "${tagTarget.namespace}:${tagTarget.name}", -1, d.ehIsEx
                                     )
                                     snackbarHostState.showSnackbar(
-                                        if (res.isSuccess) context.getString(R.string.eh_tag_vote_down)
-                                        else (res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                                        if (res.isSuccess) resources.getString(R.string.eh_tag_vote_down)
+                                        else (res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                                     )
                                 }
                             },
@@ -2103,8 +2105,8 @@ fun UnifiedDetailScreen(
                         scope.launch {
                             val res = EhApiClient.voteTag(context, d.key.galleryId, d.key.token, d.ehApiUid, d.ehApiKey, raw, 1, d.ehIsEx)
                             snackbarHostState.showSnackbar(
-                                if (res.isSuccess) context.getString(R.string.eh_tag_add)
-                                else (res.exceptionOrNull()?.message ?: context.getString(R.string.failed))
+                                if (res.isSuccess) resources.getString(R.string.eh_tag_add)
+                                else (res.exceptionOrNull()?.message ?: resources.getString(R.string.failed))
                             )
                             if (res.isSuccess) reloadNonce++
                         }
@@ -2147,7 +2149,7 @@ fun UnifiedDetailScreen(
                                             val res = EhApiClient.requestArchiverHath(
                                                 context, d.key.galleryId, d.key.token, d.ehArchiverOr, opt.resKey, d.ehIsEx
                                             )
-                                            snackbarHostState.showSnackbar(res.getOrElse { it.message ?: context.getString(R.string.failed) })
+                                            snackbarHostState.showSnackbar(res.getOrElse { it.message ?: resources.getString(R.string.failed) })
                                         }
                                     }) {
                                         Text("${opt.label} ${opt.cost}".trim())
