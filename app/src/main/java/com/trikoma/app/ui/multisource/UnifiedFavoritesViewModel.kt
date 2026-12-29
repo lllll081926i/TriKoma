@@ -90,7 +90,7 @@ class UnifiedFavoritesViewModel : ViewModel() {
     private fun accountKey(sourceId: SourceId): String = when (sourceId) {
         SourceId.EHENTAI -> EhCookieStore.session.value.memberId
         SourceId.JMCOMIC -> JmNetwork.userProfile.value.uid
-        SourceId.NHENTAI -> AuthStateStore.authVersion.value.toString()
+        SourceId.NHENTAI -> "${AuthStateStore.authVersion.value}:${CloudFavoritesStore.syncVersion.value}"
     }
 
     fun getUnifiedBucket(sourceId: SourceId, signature: String): UnifiedFavBucketState {
@@ -229,13 +229,11 @@ class UnifiedFavoritesViewModel : ViewModel() {
                                     val statusMap = Queries.StatusMangaTable.getStatusesForIds(items.map { it.id })
                                     val colorMap = HashMap<Int, Int>(statusMap.size)
                                     statusMap.forEach { (id, st) -> colorMap[id] = st.color }
-                                    CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
                                     val totalPages = (created?.pageCount ?: 1).coerceAtLeast(1)
-                                    viewModelScope.launch(Dispatchers.IO) {
-                                        CloudFavoritesStore.refreshFolderSnapshots(items)
-                                    }
                                     viewModelScope.launch(Dispatchers.Main) {
                                         if (identity != accountKey(sourceId) || bucket.hasLoadedOnce || getNhBucket("") !== bucket) return@launch
+                                        CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
+                                        launch(Dispatchers.IO) { CloudFavoritesStore.refreshFolderSnapshots(items) }
                                         bucket.galleries.clear()
                                         bucket.statusColors.clear()
                                         bucket.galleries.addAll(items)

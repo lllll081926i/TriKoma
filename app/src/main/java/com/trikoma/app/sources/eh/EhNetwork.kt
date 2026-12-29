@@ -1,12 +1,14 @@
 package com.trikoma.app.sources.eh
 
 import android.content.Context
+import android.os.SystemClock
 import com.trikoma.app.settings.Global
 import com.trikoma.app.settings.ProxyManager
 import okhttp3.CookieJar
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -22,22 +24,25 @@ class EhAuthRequiredException(message: String = "需要登录 E-Hentai / ExHenta
  * E-Hentai / ExHentai 专用网络底座：
  * - 共享全局 OkHttp ConnectionPool；
  * - 强制注入 nw=1 + 登录 Cookie + 绑定 WebView User-Agent；
- * - 双层限速（同主机 200ms 间隔 + 分域令牌桶：主站 5 令牌 1/800ms，图床 20 令牌 1/400ms），彻底防止封 IP。
+ * - 同主机最小间隔与分域令牌桶使用单调时钟，等待期间检查取消状态。
  */
 object EhNetwork {
-    private class TokenBucket(
+    internal class TokenBucket(
         private val capacity: Int,
-        private val refillPeriodMs: Long
+        private val refillPeriodMs: Long,
+        private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+        private val sleep: (Long) -> Unit = Thread::sleep
     ) {
         private val lock = ReentrantLock()
         private var tokens: Double = capacity.toDouble()
-        private var lastRefillMs: Long = System.currentTimeMillis()
-        private var lastAcquireMs: Long = 0L
+        private var lastRefillMs: Long = nowMs()
+        private var lastAcquireMs: Long = -200L
 
-        fun acquire(minIntervalMs: Long = 200L) {
+        fun acquire(minIntervalMs: Long, cancelled: () -> Boolean) {
             while (true) {
+                if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedIOException("请求已取消")
                 val sleepMs = lock.withLock {
-                    val now = System.currentTimeMillis()
+                    val now = nowMs()
                     val elapsed = now - lastRefillMs
                     if (elapsed > 0) {
                         tokens = (tokens + elapsed.toDouble() / refillPeriodMs.toDouble())
@@ -56,10 +61,10 @@ object EhNetwork {
                 }
                 if (sleepMs <= 0L) return
                 try {
-                    Thread.sleep(sleepMs)
+                    sleep(sleepMs.coerceAtMost(100L))
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    return
+                    throw InterruptedIOException("请求已中断")
                 }
             }
         }
@@ -138,14 +143,8 @@ object EhNetwork {
             val req = chain.request()
             val host = req.url.host.lowercase()
             val isMain = host.endsWith("e-hentai.org") || host.endsWith("exhentai.org")
-            if (isMain) {
-                bucketForHost(host).acquire(minIntervalMs = 80L)
-            } else if (!forImages) {
-                bucketForHost(host).acquire(minIntervalMs = 20L)
-            } else {
-                // 封面/H@H 图床零强制串行间隔，仅靠高容量令牌桶防瞬间风暴
-                bucketForHost(host).acquire(minIntervalMs = 0L)
-            }
+            val interval = if (isMain) 80L else if (forImages) 0L else 20L
+            bucketForHost(host).acquire(interval) { chain.call().isCanceled() }
             val resp = chain.proceed(req)
             if (resp.code == 429) {
                 resp.close()

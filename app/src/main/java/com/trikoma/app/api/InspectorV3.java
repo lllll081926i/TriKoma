@@ -13,6 +13,7 @@ import com.trikoma.app.api.components.Gallery;
 import com.trikoma.app.api.components.GenericGallery;
 import com.trikoma.app.api.components.Ranges;
 import com.trikoma.app.api.components.Tag;
+import com.trikoma.app.api.components.TagList;
 import com.trikoma.app.api.enums.ApiRequestType;
 import com.trikoma.app.api.enums.Language;
 import com.trikoma.app.api.enums.SortType;
@@ -22,6 +23,7 @@ import com.trikoma.app.api.enums.TagType;
 import com.trikoma.app.api.local.LocalGallery;
 import com.trikoma.app.async.database.Queries;
 import com.trikoma.app.settings.Global;
+import com.trikoma.app.settings.Login;
 import com.trikoma.app.utility.LogUtility;
 import com.trikoma.app.utility.Utility;
 
@@ -208,7 +210,7 @@ public class InspectorV3 implements Runnable, Parcelable {
         tags.addAll(getLanguageTags(Global.getOnlyLanguage()));
         if (Global.removeAvoidedGalleries())
             tags.addAll(Queries.TagTable.getAllStatus(TagStatus.AVOIDED));
-        tags.addAll(Queries.TagTable.getAllOnlineBlacklisted());
+        if (Login.useAccountTag()) tags.addAll(Queries.TagTable.getAllOnlineBlacklisted());
         return tags;
     }
 
@@ -422,18 +424,14 @@ public class InspectorV3 implements Runnable, Parcelable {
         LogUtility.d("Finished download: " + url);
     }
 
-    private void filterDocumentTags() {
-        if (galleries == null || tags == null) return;
-        ArrayList<SimpleGallery> galleryTag = new ArrayList<>(galleries.size());
-        for (GenericGallery gal : galleries) {
-            assert gal instanceof SimpleGallery;
-            SimpleGallery gallery = (SimpleGallery) gal;
-            if (gallery.hasTags(tags)) {
-                galleryTag.add(gallery);
-            }
-        }
-        galleries.clear();
-        galleries.addAll(galleryTag);
+    private boolean matchesDocumentTags(JSONObject item, SimpleGallery gallery) throws JSONException {
+        if (tags == null || tags.isEmpty()) return true;
+        // 本地标签表可能还未同步，优先按响应的原始 ID 判断正负条件。
+        JSONArray ids = item.optJSONArray("tag_ids");
+        if (ids == null || ids.length() == 0) return gallery.hasTags(tags);
+        Set<Integer> rawIds = new HashSet<>(ids.length());
+        for (int i = 0; i < ids.length(); i++) rawIds.add(ids.getInt(i));
+        return TagList.matchesIds(rawIds, tags);
     }
 
     /**
@@ -511,7 +509,9 @@ public class InspectorV3 implements Runnable, Parcelable {
         galleries = new ArrayList<>(results.length());
         int maxSeenId = Global.getMaxId();
         for (int i = 0; i < results.length(); i++) {
-            SimpleGallery sg = SimpleGallery.fromV2ListItem(ctx, results.getJSONObject(i), tagMap, false);
+            JSONObject item = results.getJSONObject(i);
+            SimpleGallery sg = SimpleGallery.fromV2ListItem(ctx, item, tagMap, false);
+            if (Global.isExactTagMatch() && !matchesDocumentTags(item, sg)) continue;
             if (sg.getId() > maxSeenId) maxSeenId = sg.getId();
             galleries.add(sg);
         }
@@ -519,8 +519,6 @@ public class InspectorV3 implements Runnable, Parcelable {
             Global.updateMaxId(ctx, maxSeenId);
         }
         pageCount = json.optInt("num_pages", Math.max(1, page));
-        if (Global.isExactTagMatch())
-            filterDocumentTags();
     }
 
     public void setSortType(SortType sortType) {

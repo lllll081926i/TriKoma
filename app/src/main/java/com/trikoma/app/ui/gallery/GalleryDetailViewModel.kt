@@ -1,5 +1,6 @@
 package com.trikoma.app.ui.gallery
 
+import androidx.core.content.ContextCompat
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -251,10 +252,10 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                     if (lg != null && lg.isValid) {
                         applyLoadedGallery(lg, true)
                     } else {
-                        _uiState.update { it.copy(isLocal = true, isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
+                        _uiState.update { it.copy(isLocal = true, isLoading = false, error = ContextCompat.getString(appContext, R.string.no_entry_found)) }
                     }
                 } else {
-                    _uiState.update { it.copy(isLocal = true, isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
+                    _uiState.update { it.copy(isLocal = true, isLoading = false, error = ContextCompat.getString(appContext, R.string.no_entry_found)) }
                 }
             }
             return
@@ -262,7 +263,7 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
 
         val targetId = if (galleryId > 0) galleryId else parseGalleryIdFromUri(deepLinkUri)
         if (targetId <= 0) {
-            _uiState.update { it.copy(error = appContext.getString(R.string.no_entry_found), isLoading = false) }
+            _uiState.update { it.copy(error = ContextCompat.getString(appContext, R.string.no_entry_found), isLoading = false) }
             return
         }
 
@@ -298,7 +299,7 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                     CloudFavoritesStore.recordKnownState(g.id, g.isOnlineFavorite)
                     applyLoadedGallery(g, false)
                 } else {
-                    _uiState.update { it.copy(isLoading = false, error = appContext.getString(R.string.no_entry_found)) }
+                    _uiState.update { it.copy(isLoading = false, error = ContextCompat.getString(appContext, R.string.no_entry_found)) }
                 }
             }
 
@@ -314,7 +315,7 @@ class GalleryDetailViewModel(application: Application) : AndroidViewModel(applic
                     }
                 }
                 _uiState.update {
-                    it.copy(isLoading = false, error = appContext.getString(R.string.unable_to_connect_to_the_site))
+                    it.copy(isLoading = false, error = ContextCompat.getString(appContext, R.string.unable_to_connect_to_the_site))
                 }
             }
         })

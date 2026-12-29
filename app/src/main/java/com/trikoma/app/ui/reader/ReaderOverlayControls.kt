@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -567,13 +568,11 @@ fun ReaderBottomDock(
                     contentColor = Color.White,
                     disabledContentColor = Color.White.copy(alpha = 0.36f)
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(36.dp)
                         .padding(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(
                         enabled = hasPrevChapter && onPrevChapter != null,
@@ -634,12 +633,9 @@ fun ReaderBottomDock(
             }
 
             // 3. 底部统一快捷操作行
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 IconButton(onClick = onCycleDirection) {
                     AnimatedContent(
@@ -690,7 +686,7 @@ fun ReaderBottomDock(
                     }
                 }
 
-                IconButton(onClick = onShare) {
+                IconButton(onClick = onShare, enabled = canSave) {
                     Icon(
                         Icons.Rounded.Share,
                         contentDescription = stringResource(R.string.share),

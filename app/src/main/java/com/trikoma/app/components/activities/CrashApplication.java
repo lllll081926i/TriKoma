@@ -78,7 +78,7 @@ public class CrashApplication extends Application {
                     afterUpdateChecks(preferences, lastVersion);
                 }
                 Queries.GalleryTable.clearGalleries();
-                DownloadGalleryV2.loadDownloads(appCtx);
+                DownloadGalleryV2.reconcileWork(appCtx);
                 cleanupStaleShareCache(appCtx);
                 com.trikoma.app.sources.core.MultiSourceStore.INSTANCE.pruneOldRecords();
                 com.trikoma.app.settings.CacheLimitManager.enforceCacheLimitIfDue(appCtx);

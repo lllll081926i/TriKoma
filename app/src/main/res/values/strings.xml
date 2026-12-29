@@ -562,7 +562,7 @@
     <string name="login_switch_account">Switch account or credentials</string>
     <string name="login_captcha_expired">Verification expired, tap refresh</string>
     <string name="login_to_comment">Sign in to post a comment</string>
-    <string name="update_signature_mismatch">Package signature does not match this build. Please open the release page to install manually.</string>
+    <string name="update_signature_mismatch">This package is incompatible with the installed app. Installation stopped.</string>
     <string name="drawer_section_tools">Discover &amp; Tools</string>
     <string name="drawer_section_library">Library &amp; Records</string>
     <string name="settings_section_general">General</string>
@@ -779,4 +779,14 @@
     <string name="privacy_lock_no_screen_lock">No device screen lock or biometric is enrolled. Please configure a screen lock in system Security settings to unlock.</string>
     <string name="open_security_settings">Security Settings</string>
     <string name="download_notification_title">Downloading media</string>
+    <string name="reader_thumbnail_unavailable">No thumbnail is available for this page in thumbnails-only mode.</string>
+    <string name="download_batch_result">Added %1$d downloads. Failed to add %2$d.</string>
+    <string name="jm_write_unconfirmed">Submission unconfirmed. Refresh and check before submitting again.</string>
+    <string name="update_version_current">Installed v%1$s</string>
+    <string name="update_local_build">Local build · No automatic updates</string>
+    <string name="update_verify">Checking package…</string>
+    <string name="update_cannot_install">Could not open the installer. Please try again.</string>
+    <string name="update_notes_more">Full release notes</string>
+    <string name="update_release_page">View release</string>
+    <string name="update_no_package">No compatible package found for this device.</string>
 </resources>

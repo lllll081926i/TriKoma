@@ -1,6 +1,7 @@
 package com.trikoma.app.sources.jm
 
 import android.content.Context
+import com.trikoma.app.R
 import androidx.compose.runtime.Immutable
 import androidx.core.text.HtmlCompat
 import com.trikoma.app.sources.core.GalleryKey
@@ -30,7 +31,20 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MultipartBody
 import okhttp3.Request
+import okhttp3.RequestBody
+import okio.BufferedSink
 import java.io.IOException
+
+// 切换收藏和发评论等操作无法安全重放。禁止 OkHttp 在网络恢复或收到 503 时重发请求体。
+internal class JmWriteBody(private val delegate: RequestBody) : RequestBody() {
+    override fun contentType() = delegate.contentType()
+    override fun contentLength() = delegate.contentLength()
+    override fun writeTo(sink: BufferedSink) = delegate.writeTo(sink)
+    override fun isOneShot() = true
+}
+
+internal class JmWriteUnconfirmed(message: String, cause: IOException) : IOException(message, cause)
+internal class JmRejectedRequest(message: String) : IOException(message)
 
 @Immutable
 data class JmCategoryOption(
@@ -246,7 +260,7 @@ object JmApiClient {
             if (multipartFields != null) {
                 val mb = MultipartBody.Builder().setType(MultipartBody.FORM)
                 multipartFields.forEach { (k, v) -> mb.addFormDataPart(k, v) }
-                reqBuilder.post(mb.build())
+                reqBuilder.post(JmWriteBody(mb.build()))
             } else {
                 reqBuilder.get()
             }
@@ -257,6 +271,7 @@ object JmApiClient {
             val req = buildRequest("https://$host")
             val isHtmlTemplate = path.contains("chapter_view_template")
             return client.newCall(req).execute().use { resp ->
+                if (resp.code in 400..499 && resp.code != 408) throw JmRejectedRequest("HTTP ${resp.code}")
                 if (resp.code != 200) throw IOException("HTTP ${resp.code}")
                 val raw = resp.body.string()
                 val trimmed = raw.trimStart()
@@ -269,6 +284,14 @@ object JmApiClient {
 
         // 1. 首次使用当前主域名
         val firstHost = JmNetwork.activeApiHost
+        if (multipartFields != null) {
+            try {
+                return@withContext executeOnHost(firstHost)
+            } catch (e: IOException) {
+                if (path == "login" || e is JmRejectedRequest) throw e
+                throw JmWriteUnconfirmed(context.getString(R.string.jm_write_unconfirmed), e)
+            }
+        }
         val firstAttempt = runCatching { executeOnHost(firstHost) }
         if (firstAttempt.isSuccess) return@withContext firstAttempt.getOrThrow()
 
@@ -846,17 +869,33 @@ object JmApiClient {
         )
     }
 
-    suspend fun toggleFavorite(context: Context, albumId: String): Result<Boolean> = runCatching {
-        val raw = executeWithFailover(
-            context = context,
-            path = "favorite",
-            multipartFields = mapOf("aid" to albumId)
-        )
+    suspend fun toggleFavorite(context: Context, albumId: String, wasFavorite: Boolean): Result<Boolean> = runCatching {
+        val account = JmNetwork.userProfile.value.uid
+        val raw = try {
+            executeWithFailover(
+                context = context,
+                path = "favorite",
+                multipartFields = mapOf("aid" to albumId)
+            )
+        } catch (e: JmWriteUnconfirmed) {
+            // 只回读明确的布尔值，缺少字段不能推断为已取消。
+            val confirmed = runCatching {
+                val latest = executeWithFailover(context, "album", mapOf("id" to albumId))
+                json.parseToJsonElement(latest).jsonObject["is_favorite"].str().lowercase().toBooleanStrictOrNull()
+            }.getOrNull()
+            if (account.isEmpty() || account != JmNetwork.userProfile.value.uid) throw e
+            return@runCatching confirmed?.takeIf { it != wasFavorite } ?: throw e
+        }
         val obj = json.parseToJsonElement(raw).jsonObject
         val status = obj["status"].str().lowercase()
         val type = obj["type"].str().lowercase()
-        // status == "ok" && type == "add" 表示已加入收藏，type == "remove" 表示已取消
-        if (type.isNotEmpty()) type == "add" else status == "ok"
+        when (type) {
+            "add" -> true
+            "remove" -> false
+            else -> if (status == "ok") !wasFavorite else throw JmWriteUnconfirmed(
+                context.getString(R.string.jm_write_unconfirmed), IOException("收藏响应缺少明确结果")
+            )
+        }
     }
 
     suspend fun createFavoriteFolder(context: Context, folderName: String): Result<Unit> = runCatching {

@@ -60,6 +60,19 @@ class NavigationAndReaderTest {
     }
 
     @Test
+    fun drawerReplacesSettingsChildWithoutDuplicatingParent() {
+        navigator.navigateDrawerDestination(NClientRoute.SettingsRoute)
+        navigator.navigate(NClientRoute.SettingsSubRoute(1))
+        navigator.navigateDrawerDestination(NClientRoute.SettingsRoute)
+        assertEquals(listOf(home, NClientRoute.SettingsRoute), state.currentStack.toList())
+        navigator.navigate(NClientRoute.UnifiedAccountHubRoute())
+        assertTrue(navigator.goBack())
+        assertEquals(NClientRoute.SettingsRoute, state.currentStack.last())
+        assertTrue(navigator.goBack())
+        assertTrue(state.isAtTrueRoot)
+    }
+
+    @Test
     fun physicalEdgesHaveOppositeDirectionsAndUnknownIsNeutral() {
         assertEquals(1, backSlideDirection(NavigationEvent.EDGE_LEFT))
         assertEquals(-1, backSlideDirection(NavigationEvent.EDGE_RIGHT))

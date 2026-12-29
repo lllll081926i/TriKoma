@@ -167,6 +167,7 @@ object EhCookieStore {
             preferOriginalImage = previous.preferOriginalImage
         )
         EhApiClient.clearCaches()
+        com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI)
 
         val merged = LinkedHashMap<String, String>(cookies)
         if (!cfClearanceEh.isNullOrBlank()) merged["cf_clearance"] = cfClearanceEh
@@ -258,6 +259,9 @@ object EhCookieStore {
         if (!changed) return
         edit.apply()
 
+        if (memberId != cur.memberId || passHash != cur.passHash) {
+            com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI)
+        }
         _session.value = cur.copy(
             memberId = memberId,
             passHash = passHash,
@@ -316,6 +320,7 @@ object EhCookieStore {
         prefs(context).edit().clear().apply()
         _session.value = EhSessionState()
         EhApiClient.clearCaches()
+        com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI)
         clearWebViewCookies()
         AuthStateStore.notifyChanged()
     }

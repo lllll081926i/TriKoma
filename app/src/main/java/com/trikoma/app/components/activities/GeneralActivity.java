@@ -4,7 +4,6 @@ import android.app.ActivityManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
-import android.view.Display;
 import android.view.WindowManager;
 
 import androidx.activity.EdgeToEdge;
@@ -23,57 +22,8 @@ public abstract class GeneralActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         EdgeToEdge.enable(this);
         super.onCreate(savedInstanceState);
-        enableHighRefreshRate();
         syncPrivacyProtectionFlag();
         applyRecentsAppearance();
-    }
-
-    /**
-     * 主动向系统与高刷屏幕（LTPO / 120Hz / 144Hz）申请当前分辨率下的最高刷新率模式，
-     * 避免国产定制 ROM 对未知包名默认锁定 60Hz。
-     */
-    protected void enableHighRefreshRate() {
-        try {
-            Display display = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display = getDisplay();
-            }
-            if (display == null) {
-                WindowManager wm = getWindowManager();
-                if (wm != null) {
-                    @SuppressWarnings("deprecation")
-                    Display d = wm.getDefaultDisplay();
-                    display = d;
-                }
-            }
-            if (display != null) {
-                Display.Mode current = display.getMode();
-                Display.Mode[] supported = display.getSupportedModes();
-                Display.Mode best = current;
-                if (supported != null && current != null) {
-                    for (Display.Mode mode : supported) {
-                        if (mode.getPhysicalWidth() == current.getPhysicalWidth()
-                            && mode.getPhysicalHeight() == current.getPhysicalHeight()
-                            && mode.getRefreshRate() > best.getRefreshRate()) {
-                            best = mode;
-                        }
-                    }
-                }
-                if (best != null) {
-                    WindowManager.LayoutParams lp = getWindow().getAttributes();
-                    if (lp.preferredDisplayModeId != best.getModeId()
-                        || lp.preferredRefreshRate != best.getRefreshRate()) {
-                        lp.preferredDisplayModeId = best.getModeId();
-                        lp.preferredRefreshRate = best.getRefreshRate();
-                        getWindow().setAttributes(lp);
-                    }
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                getWindow().setFrameRateBoostOnTouchEnabled(true);
-            }
-        } catch (Throwable ignored) {
-        }
     }
 
     protected void syncPrivacyProtectionFlag() {
@@ -135,7 +85,6 @@ public abstract class GeneralActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        enableHighRefreshRate();
         syncPrivacyProtectionFlag();
         applyRecentsAppearance();
     }

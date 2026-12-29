@@ -105,6 +105,7 @@ import com.trikoma.app.async.downloader.DownloadQueue
 import com.trikoma.app.async.downloader.DownloadQueueState
 import com.trikoma.app.async.downloader.GalleryDownloaderV2
 import com.trikoma.app.settings.Global
+import com.trikoma.app.files.DownloadFiles
 import com.trikoma.app.sources.core.EhDirectImageModel
 import com.trikoma.app.sources.core.GalleryKey
 import com.trikoma.app.sources.core.JmDirectImageModel
@@ -186,7 +187,7 @@ fun UnifiedDownloadsScreen(
         val refresh = localRefreshNonce
         val force = completion != indexedCompletion || refresh != indexedRefresh
         withContext(Dispatchers.IO) {
-            MultiSourceStore.syncNhDownloadsFromDisk(force = force)
+            MultiSourceStore.syncNhDownloadsFromDisk(context.applicationContext, force = force)
         }
         indexedCompletion = completion
         indexedRefresh = refresh
@@ -386,33 +387,34 @@ fun UnifiedDownloadsScreen(
                                     },
                                     onPause = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        group.forEach { rec ->
-                                            if (rec.key.sourceId == SourceId.NHENTAI) {
-                                                rec.key.galleryId.toIntOrNull()?.let { id ->
-                                                    DownloadQueue.findById(id)?.setStatus(GalleryDownloaderV2.Status.PAUSED)
-                                                }
-                                            } else {
-                                                MultiSourceDownloader.pauseDownload(rec.key)
+                                        scope.launch(Dispatchers.IO) {
+                                            group.forEach { rec ->
+                                                if (rec.key.sourceId == SourceId.NHENTAI) {
+                                                    rec.key.galleryId.toIntOrNull()?.let { DownloadQueue.findById(it)?.setUserPaused(true) }
+                                                } else MultiSourceDownloader.pauseDownload(context, rec.key)
                                             }
                                         }
                                     },
                                     onResume = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        group.forEach { rec ->
-                                            if (rec.key.sourceId == SourceId.NHENTAI) {
-                                                rec.key.galleryId.toIntOrNull()?.let { id ->
-                                                    val d = DownloadQueue.findById(id)
-                                                    if (d != null) {
-                                                        d.setStatus(GalleryDownloaderV2.Status.NOT_STARTED)
-                                                        DownloadQueue.givePriority(d)
-                                                        DownloadGalleryV2.startWork(context)
-                                                    }
+                                        scope.launch {
+                                            val result = withContext(Dispatchers.IO) {
+                                                if (!DownloadFiles.available(context)) return@withContext R.string.download_tree_unavailable
+                                                var resumed = false
+                                                group.filter { it.status != UnifiedDownloadStatus.COMPLETED }.forEach { rec ->
+                                                    if (rec.key.sourceId == SourceId.NHENTAI) {
+                                                        rec.key.galleryId.toIntOrNull()?.let { DownloadQueue.findById(it) }?.let { d ->
+                                                            d.setUserPaused(false)
+                                                            DownloadQueue.givePriority(d)
+                                                            DownloadGalleryV2.startWork(context)
+                                                            resumed = true
+                                                        }
+                                                    } else if (MultiSourceDownloader.resumeDownload(context, rec)) resumed = true
                                                 }
-                                            } else {
-                                                MultiSourceDownloader.resumeDownload(context, rec)
+                                                if (resumed) R.string.dl_resume else R.string.failed
                                             }
+                                            snackbarHostState.showSnackbar(resources.getString(result))
                                         }
-                                        scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.dl_resume)) }
                                     },
                                     onDelete = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -566,7 +568,7 @@ fun UnifiedDownloadsScreen(
     if (deleteTarget != null) {
         Md3ConfirmDialog(
             title = stringResource(R.string.dl_confirm_delete_title),
-            message = stringResource(R.string.dl_confirm_delete_msg),
+            message = stringResource(R.string.remove_owned_download),
             confirmText = stringResource(R.string.delete),
             isDestructive = true,
             onConfirm = {
@@ -579,11 +581,14 @@ fun UnifiedDownloadsScreen(
                                     DownloadQueue.findById(id)?.let { d -> DownloadQueue.remove(d, true) }
                                 }
                                 if (rec.dirPath.isNotBlank()) {
-                                    runCatching { File(rec.dirPath).deleteRecursively() }
+                                    val dir = File(rec.dirPath)
+                                    DownloadFiles.hide(context, dir)
+                                    DownloadFiles.removeOwned(context, rec.key.compositeId, dir)
+                                    rec.key.galleryId.toIntOrNull()?.let { Global.indexGalleryFolder(it, null) }
                                 }
                                 MultiSourceStore.deleteDownload(rec.key)
                             } else {
-                                MultiSourceDownloader.deleteDownload(rec)
+                                MultiSourceDownloader.deleteDownload(context, rec)
                             }
                         }
                     }
@@ -637,9 +642,7 @@ fun UnifiedDownloadsScreen(
                                 }
                                 IconButton(onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    scope.launch(Dispatchers.IO) {
-                                        MultiSourceDownloader.deleteDownload(rec)
-                                    }
+                                    pendingDeleteGroup = listOf(rec)
                                     multiChapterGroup = activeGroup.filterNot { it.key == rec.key }.takeIf { it.isNotEmpty() }
                                 }) {
                                     Icon(Icons.Rounded.Delete, contentDescription = stringResource(R.string.delete), modifier = Modifier.size(18.dp))

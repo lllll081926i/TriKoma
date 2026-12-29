@@ -1,0 +1,7 @@
+<resources>
+    <string name="download_mirror_select">Save a second copy in a selected folder</string>
+    <string name="download_mirror_path">Local files and a separate copy in %1$s</string>
+    <string name="download_tree_unavailable">Folder unavailable. Select it again.</string>
+    <string name="remove_owned_download">Remove local downloads? Exported copies and files of unknown origin will be kept.</string>
+    <string name="offline_page_missing">Page %1$d is missing offline</string>
+</resources>

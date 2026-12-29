@@ -23,7 +23,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Checkout sources
         uses: actions/checkout@v4
@@ -43,5 +43,13 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Run Unit Tests, Lint & Build Debug/Release Verification
-        run: ./gradlew testPost28DebugUnitTest lintPost28Debug assemblePost28Debug compilePost28ReleaseKotlin --no-daemon
+      - name: 验证标签脚本
+        run: |
+          python3 -m pip install -r scripts/requirements.txt
+          python3 -m unittest discover -s scripts
+
+      - name: 运行两组单元测试、Lint、设备测试包和 R8 打包
+        run: >-
+          ./gradlew testPost28DebugUnitTest testPre28DebugUnitTest
+          lintPost28Debug lintPre28Debug assemblePost28DebugAndroidTest
+          assemblePost28Release assemblePre28Release assemblePost28Debug --no-daemon

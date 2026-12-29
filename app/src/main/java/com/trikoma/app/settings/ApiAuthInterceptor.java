@@ -51,51 +51,42 @@ public class ApiAuthInterceptor implements Interceptor {
             return chain.proceed(r.build());
         }
 
-        if (!AuthStore.hasValidApiKey(context)) {
+        AuthStore.Snapshot session = AuthStore.loadSnapshot(context);
+        if (!session.valid || session.credentials == null) {
             return chain.proceed(r.build());
         }
 
-        String authorization = AuthStore.getAuthorizationHeader(context);
-        if (authorization == null) {
-            return chain.proceed(r.build());
-        }
-
-        Request authenticated = r.header("Authorization", authorization).build();
+        Request authenticated = r.header("Authorization", session.credentials.toAuthorizationHeader()).build();
         Response response = chain.proceed(authenticated);
 
-        // User Token 过期返回 401 时，自动调用 /api/v2/auth/refresh 旋转刷新并重放一次请求
-        if (response.code() == 401 && AuthStore.hasUserToken(context)) {
-            String newHeader = tryRefreshUserToken(authorization);
-            if (newHeader != null) {
+        if (response.code() == 401 && session.credentials.getType() == AuthCredentials.Type.USER_TOKEN) {
+            AuthStore.Snapshot refreshed = tryRefreshUserToken(session);
+            if (refreshed != null && refreshed.credentials != null && refreshed == AuthStore.loadSnapshot(context)) {
                 response.close();
                 Request retried = authenticated.newBuilder()
-                    .header("Authorization", newHeader)
+                    .header("Authorization", refreshed.credentials.toAuthorizationHeader())
                     .build();
-                Response retryResponse = chain.proceed(retried);
-                if (retryResponse.code() == 401 || retryResponse.code() == 403) {
-                    AuthStore.setApiKeyValidation(context, false);
-                } else if (retryResponse.isSuccessful()) {
-                    AuthStore.setApiKeyValidation(context, true);
-                }
-                return retryResponse;
+                session = refreshed;
+                response = chain.proceed(retried);
             }
         }
 
+        if (session.generation != AuthStore.generation()) {
+            response.close();
+            throw new IOException("账号已切换，已忽略旧请求");
+        }
         if (response.code() == 401 || response.code() == 403) {
-            AuthStore.setApiKeyValidation(context, false);
-        } else if (response.isSuccessful()) {
-            AuthStore.setApiKeyValidation(context, true);
+            AuthStore.invalidate(context, session);
         }
         return response;
     }
 
-    private String tryRefreshUserToken(@NonNull String failedAuthHeader) {
+    private AuthStore.Snapshot tryRefreshUserToken(AuthStore.Snapshot failed) {
         synchronized (REFRESH_LOCK) {
-            String currentHeader = AuthStore.getAuthorizationHeader(context);
-            if (currentHeader != null && !currentHeader.equals(failedAuthHeader) && AuthStore.hasValidApiKey(context)) {
-                return currentHeader;
-            }
-            String refreshToken = AuthStore.getRefreshToken(context);
+            AuthStore.Snapshot current = AuthStore.loadSnapshot(context);
+            if (!failed.canRetry(current) || current.credentials == null) return null;
+            if (current != failed) return current;
+            String refreshToken = current.credentials.getRefreshToken();
             if (refreshToken == null || refreshToken.isEmpty()) {
                 return null;
             }
@@ -116,8 +107,8 @@ public class ApiAuthInterceptor implements Interceptor {
                     String newAccess = json.optString("access_token", "");
                     String newRefresh = json.optString("refresh_token", "");
                     if (newAccess.isEmpty()) return null;
-                    AuthStore.saveUserTokens(context, newAccess, newRefresh.isEmpty() ? refreshToken : newRefresh, true);
-                    return AuthStore.getAuthorizationHeader(context);
+                    return AuthStore.storeTokens(context, newAccess,
+                        newRefresh.isEmpty() ? refreshToken : newRefresh, true, current);
                 }
             } catch (Exception e) {
                 LogUtility.w("Failed to refresh user token", e);

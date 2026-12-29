@@ -9,39 +9,38 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.trikoma.app.utility.LogUtility;
+import kotlinx.coroutines.flow.MutableStateFlow;
+import kotlinx.coroutines.flow.StateFlow;
+import kotlinx.coroutines.flow.StateFlowKt;
 
 public class NetworkUtil {
-    private volatile static ConnectionType type = ConnectionType.WIFI;
+    private static final MutableStateFlow<ConnectionType> type = StateFlowKt.MutableStateFlow(ConnectionType.UNKNOWN);
 
-    public static ConnectionType getType() {
+    public static StateFlow<ConnectionType> connectionType() {
         return type;
     }
 
-    public static void setType(ConnectionType x) {
-        if (type != x) {
-            LogUtility.d("new Status: " + x);
-            type = x;
-        }
+    public static ConnectionType getType() {
+        return type.getValue();
     }
 
-    private static ConnectionType resolveType(@NonNull ConnectivityManager cm, @Nullable Network network) {
-        if (network == null) return ConnectionType.WIFI;
-        NetworkCapabilities capabilities = cm.getNetworkCapabilities(network);
-        return resolveTypeFromCapabilities(capabilities);
+    public static void setType(ConnectionType x) {
+        if (type.getValue() != x) {
+            LogUtility.d("new Status: " + x);
+            type.setValue(x);
+        }
     }
 
     private static ConnectionType resolveTypeFromCapabilities(@Nullable NetworkCapabilities capabilities) {
         if (capabilities == null) {
-            return ConnectionType.WIFI;
+            return ConnectionType.UNKNOWN;
         }
+        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return ConnectionType.CELLULAR;
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
             || capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
             return ConnectionType.WIFI;
         }
-        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-            return ConnectionType.CELLULAR;
-        }
-        return ConnectionType.WIFI;
+        return ConnectionType.UNKNOWN;
     }
 
     public static void initConnectivity(@NonNull Context context) {
@@ -50,29 +49,34 @@ public class NetworkUtil {
         if (cm == null) return;
 
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+            private Network active;
+
             @Override
             public void onAvailable(@NonNull Network network) {
-                setType(resolveType(cm, network));
+                active = network;
+                setType(ConnectionType.UNKNOWN);
             }
 
             @Override
             public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
-                setType(resolveTypeFromCapabilities(networkCapabilities));
+                if (network.equals(active)) setType(resolveTypeFromCapabilities(networkCapabilities));
             }
 
             @Override
             public void onLost(@NonNull Network network) {
-                setType(resolveType(cm, cm.getActiveNetwork()));
+                if (network.equals(active)) {
+                    active = null;
+                    setType(ConnectionType.UNKNOWN);
+                }
             }
         };
         try {
             cm.registerDefaultNetworkCallback(callback);
-            setType(resolveType(cm, cm.getActiveNetwork()));
         } catch (SecurityException e) {
             LogUtility.e("Problem initializing connectivity", e);
         }
     }
 
-    public enum ConnectionType {WIFI, CELLULAR}
+    public enum ConnectionType {WIFI, CELLULAR, UNKNOWN}
 
 }

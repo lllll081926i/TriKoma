@@ -479,7 +479,7 @@ fun NClientTheme(
             content()
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
-                content()
+                com.trikoma.app.ui.components.ImagePolicyProvider(content)
                 GlobalPrivacyShieldHost()
             }
         }

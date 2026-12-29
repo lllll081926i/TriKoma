@@ -92,7 +92,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -131,6 +133,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import com.trikoma.app.ui.components.LocalPaneWidth
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.ui.components.LiquidGlassIconButton
@@ -174,7 +177,7 @@ fun FavoritesScreen(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val paneWidth = LocalPaneWidth.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -215,7 +218,7 @@ fun FavoritesScreen(
         subBarVisible = true
         keyboard?.hide()
     }
-    val nhFavBucket = remember(favoritesViewModel, effectiveCloudSearch, authVersion) {
+    val nhFavBucket = remember(favoritesViewModel, effectiveCloudSearch, authVersion, syncVersion) {
         favoritesViewModel?.getNhBucket(effectiveCloudSearch)
     }
 
@@ -296,6 +299,8 @@ fun FavoritesScreen(
         }
         cloudError = null
         val gen = ++requestGeneration
+        val requestedVersion = CloudFavoritesStore.syncVersion.value
+        val requestedAuthVersion = AuthStateStore.authVersion.value
         activeInspector?.cancel()
         var createdInspector: InspectorV3? = null
         val inspector = InspectorV3.favoriteInspector(
@@ -310,7 +315,8 @@ fun FavoritesScreen(
                     statusMap.forEach { (id, st) -> colorMap[id] = st.color }
                     val realPageCount = (createdInspector?.pageCount ?: 1).coerceAtLeast(1)
                     scope.launch(Dispatchers.Main) {
-                        if (gen != requestGeneration) return@launch
+                        if (gen != requestGeneration || requestedVersion != CloudFavoritesStore.syncVersion.value ||
+                            requestedAuthVersion != AuthStateStore.authVersion.value) return@launch
                         CloudFavoritesStore.recordKnownStates(items.map { it.id }, true)
                         launch(Dispatchers.IO) { CloudFavoritesStore.refreshFolderSnapshots(items) }
                         if (reset) {
@@ -460,7 +466,7 @@ fun FavoritesScreen(
             layoutToastText = null
         }
     }
-    val colCount = globalDensity.columnsFor(windowWidth)
+    val colCount = globalDensity.columnsFor(paneWidth)
 
     val activeFolderName = remember(selectedFolderId, folders) {
         when (selectedFolderId) {
@@ -593,7 +599,9 @@ fun FavoritesScreen(
                         (fadeIn(NClientMotion.enterTween()) + scaleIn(initialScale = 0.98f)) togetherWith
                             fadeOut(NClientMotion.exitTween())
                     },
-                    label = "cloudFavContent"
+                    label = "cloudFavContent",
+                    modifier = Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) { st ->
                     val pad = PaddingValues(
                         start = MdSpacing.sm,

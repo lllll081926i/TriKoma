@@ -1,6 +1,10 @@
 package com.trikoma.app.ui.components
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
@@ -105,7 +109,6 @@ import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -125,7 +128,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -315,15 +317,12 @@ fun FloatingIslandTabBar(
                                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                                             val vx = velocityTracker.calculateVelocity().x
                                             val releaseOffset = dragOffsetPx.floatValue
-                                            val targetIndex = if (didDrag) {
-                                                val projectedCenter = releaseOffset + tabWidthPx * 0.5f + vx * 0.065f
-                                                (projectedCenter / tabWidthPx).toInt().coerceIn(0, count - 1)
-                                            } else {
-                                                (downX / tabWidthPx).toInt().coerceIn(0, count - 1)
-                                            }
                                             if (!didDrag) {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                isInteracting = false
+                                                break
                                             }
+                                            val projectedCenter = releaseOffset + tabWidthPx * 0.5f + vx * 0.065f
+                                            val targetIndex = (projectedCenter / tabWidthPx).toInt().coerceIn(0, count - 1)
                                             isInteracting = false
                                             velocityStretch.floatValue = 0f
                                             scope.launch {
@@ -331,7 +330,7 @@ fun FloatingIslandTabBar(
                                                 pillOffsetPx.animateTo(
                                                     targetValue = targetIndex * tabWidthPx,
                                                     animationSpec = NClientMotion.expressiveSpring(),
-                                                    initialVelocity = if (didDrag) vx * 0.35f else 0f
+                                                    initialVelocity = vx * 0.35f
                                                 )
                                             }
                                             latestOnSelect(targetIndex)
@@ -405,7 +404,7 @@ fun FloatingIslandTabBar(
 
                     // 顶层：100% 矢量化锐利图标与文字（跨项才切换选中态，连续缩放纯在 graphicsLayer 绘制期计算）
                     Row(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier.fillMaxSize().selectableGroup(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         items.forEachIndexed { index, tab ->
@@ -424,7 +423,11 @@ fun FloatingIslandTabBar(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxHeight(),
+                                    .fillMaxHeight()
+                                    .selectable(selected = safeSelectedIndex == index, role = Role.Tab) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        latestOnSelect(index)
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(
@@ -433,7 +436,7 @@ fun FloatingIslandTabBar(
                                 ) {
                                     Icon(
                                         imageVector = if (isDominant) tab.selectedIcon else tab.icon,
-                                        contentDescription = tab.label,
+                                        contentDescription = null,
                                         tint = tintColor,
                                         modifier = Modifier
                                             .size(21.dp)
@@ -567,15 +570,12 @@ fun LiquidSegmentedTabBar(
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         val vx = velocityTracker.calculateVelocity().x
                                         val releaseOffset = dragOffsetPx.floatValue
-                                        val targetIdx = if (didDrag) {
-                                            val projectedCenter = releaseOffset + tabWidthPx * 0.5f + vx * 0.06f
-                                            (projectedCenter / tabWidthPx).toInt().coerceIn(0, count - 1)
-                                        } else {
-                                            (downX / tabWidthPx).toInt().coerceIn(0, count - 1)
-                                        }
                                         if (!didDrag) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            isInteracting = false
+                                            break
                                         }
+                                        val projectedCenter = releaseOffset + tabWidthPx * 0.5f + vx * 0.06f
+                                        val targetIdx = (projectedCenter / tabWidthPx).toInt().coerceIn(0, count - 1)
                                         isInteracting = false
                                         velocityStretch.floatValue = 0f
                                         scope.launch {
@@ -583,7 +583,7 @@ fun LiquidSegmentedTabBar(
                                             pillOffsetPx.animateTo(
                                                 targetValue = targetIdx * tabWidthPx,
                                                 animationSpec = NClientMotion.expressiveSpring(),
-                                                initialVelocity = if (didDrag) vx * 0.35f else 0f
+                                                initialVelocity = vx * 0.35f
                                             )
                                         }
                                         latestOnSelect(targetIdx)
@@ -654,7 +654,7 @@ fun LiquidSegmentedTabBar(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     labels.forEachIndexed { idx, label ->
@@ -674,7 +674,11 @@ fun LiquidSegmentedTabBar(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight(),
+                                .fillMaxHeight()
+                                .selectable(selected = safeSelectedIndex == idx, role = Role.Tab) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    latestOnSelect(idx)
+                                },
                             contentAlignment = Alignment.Center
                         ) {
                             Row(
@@ -1456,14 +1460,17 @@ fun WithTooltip(
  */
 @Composable
 fun rememberFoldingFeature(): FoldingFeature? {
-    val context = LocalContext.current
-    val activity = context as? Activity ?: return null
+    val activity = LocalActivity.current ?: return null
     val flow = remember(activity) {
         WindowInfoTracker.getOrCreate(activity)
             .windowLayoutInfo(activity)
-            .map { info -> info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull() }
+            .map { info ->
+                val features = info.displayFeatures.filterIsInstance<FoldingFeature>()
+                features.firstOrNull { it.isSeparating || it.occlusionType == FoldingFeature.OcclusionType.FULL }
+                    ?: features.firstOrNull()
+            }
     }
-    val feature by flow.collectAsState(initial = null)
+    val feature by flow.collectAsStateWithLifecycle(initialValue = null)
     return feature
 }
 

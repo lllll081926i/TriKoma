@@ -110,6 +110,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import com.trikoma.app.ui.components.LocalPaneWidth
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.trikoma.app.ui.components.LiquidGlassIconButton
@@ -137,7 +138,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
@@ -204,7 +204,7 @@ fun BrowseScreen(
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val resources = LocalResources.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val paneWidth = LocalPaneWidth.current
     val focusManager = LocalFocusManager.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -217,8 +217,8 @@ fun BrowseScreen(
     LaunchedEffect(filterResetKey) {
         if (lastFilterResetKey != filterResetKey) {
             lastFilterResetKey = filterResetKey
-            gridState.scrollToItem(0)
-            staggeredState.scrollToItem(0)
+            gridState.requestScrollToItem(0)
+            staggeredState.requestScrollToItem(0)
         }
     }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -442,7 +442,7 @@ fun BrowseScreen(
         }
     }
 
-    val columns = globalDensity.columnsFor(windowWidth)
+    val columns = globalDensity.columnsFor(paneWidth)
 
     val isFiltered = if (showBackButton) {
         state.sortType != SortType.RECENT_ALL_TIME

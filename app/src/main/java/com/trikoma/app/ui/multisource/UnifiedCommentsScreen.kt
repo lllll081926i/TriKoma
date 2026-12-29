@@ -120,6 +120,7 @@ import com.trikoma.app.settings.Login
 import com.trikoma.app.ui.components.Md3ConfirmDialog
 import com.trikoma.app.utility.Utility
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -157,6 +158,8 @@ fun UnifiedCommentsScreen(
     var hasMore by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(true) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var failedPage by remember(sourceId, galleryId) { mutableStateOf<Int?>(null) }
+    var pageJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var inputText by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<UnifiedComment?>(null) }
@@ -187,20 +190,18 @@ fun UnifiedCommentsScreen(
 
     fun load(reset: Boolean) {
         if (!reset && (isLoading || isLoadingMore || !hasMore)) return
-        scope.launch {
-            if (reset) {
-                isLoading = true
-                isLoadingMore = false
-                loadError = null
-                page = 1
-            } else {
-                isLoadingMore = true
-            }
-            val p = if (reset) 1 else page + 1
+        if (reset) pageJob?.cancel()
+        isLoading = reset
+        isLoadingMore = !reset
+        failedPage = null
+        loadError = null
+        val p = if (reset) 1 else page + 1
+        pageJob = scope.launch {
             when (sourceId) {
                 SourceId.JMCOMIC -> {
                     val res = if (isMyJmComments) JmApiClient.fetchMyComments(context, p)
                     else JmApiClient.fetchComments(context, galleryId, p)
+                    coroutineContext.ensureActive()
                     res.onSuccess { list ->
                         loadError = null
                         if (reset) comments.clear()
@@ -211,7 +212,10 @@ fun UnifiedCommentsScreen(
                     }.onFailure { err ->
                         val msg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
                         if (reset && comments.isEmpty()) loadError = msg
-                        else snackbarHostState.showSnackbar(msg)
+                        else {
+                            failedPage = page + 1
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
                     }
                 }
                 SourceId.EHENTAI -> {
@@ -294,7 +298,10 @@ fun UnifiedCommentsScreen(
                     }.onFailure { err ->
                         val msg = err.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
                         if (reset && comments.isEmpty()) loadError = msg
-                        else snackbarHostState.showSnackbar(msg)
+                        else {
+                            failedPage = page + 1
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                        }
                     }
                 }
             }
@@ -308,7 +315,8 @@ fun UnifiedCommentsScreen(
             val info = listState.layoutInfo
             val total = info.totalItemsCount
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            !isLoading && !isLoadingMore && hasMore && total > 0 && lastVisible >= total - 4
+            !isLoading && !isLoadingMore && hasMore && failedPage != page + 1 &&
+                total > 0 && lastVisible >= total - 4
         }
     }
     LaunchedEffect(shouldLoadMore, page) {
@@ -357,6 +365,7 @@ fun UnifiedCommentsScreen(
                 snackbarHostState.showSnackbar(resources.getString(R.string.detail_comment_sent))
                 load(reset = true)
             }.onFailure {
+                if (it is com.trikoma.app.sources.jm.JmWriteUnconfirmed) load(reset = true)
                 snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
             }
         }
@@ -813,7 +822,7 @@ fun UnifiedCommentsScreen(
                                 item(key = "load_more_comments") {
                                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                         TextButton(onClick = { load(reset = false) }) {
-                                            Text(stringResource(R.string.detail_load_more))
+                                            Text(stringResource(if (failedPage != null) R.string.retry else R.string.detail_load_more))
                                         }
                                     }
                                 }

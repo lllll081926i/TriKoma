@@ -113,7 +113,7 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
         String name = f.getName();
 
         Matcher matcher = FILE_PATTERN.matcher(name);
-        if (matcher.matches()) elaboratePage(f, matcher);
+        if (matcher.matches() && f.isFile() && f.length() > 0L) elaboratePage(f, matcher);
 
         if (id == SpecialTagIds.INVALID_ID) {
             matcher = IDFILE_PATTERN.matcher(name);
@@ -156,6 +156,19 @@ public class GalleryFolder implements Parcelable, Iterable<PageFile> {
 
     public PageFile getPage(int page) {
         return pageArray.get(page);
+    }
+
+    public int originalPageAt(int position) {
+        return position >= 0 && position < pageArray.size() ? pageArray.keyAt(position) : position + 1;
+    }
+
+    public int positionOfPage(int originalPage) {
+        int position = pageArray.indexOfKey(originalPage);
+        return position >= 0 ? position : 0;
+    }
+
+    public PageFile getPageAt(int position) {
+        return pageArray.get(originalPageAt(position));
     }
 
     public PageFile getFirstPage() {

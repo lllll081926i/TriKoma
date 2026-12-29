@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -120,10 +123,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -191,7 +194,7 @@ fun UnifiedBrowseScreen(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val paneWidth = LocalPaneWidth.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -235,7 +238,7 @@ fun UnifiedBrowseScreen(
         }
     }
 
-    val activeTabKey = if (isChildSearchPage || activeQuery.isNotBlank()) -1 else cacheState.selectedTabIndex
+    val activeTabKey = if (activeQuery.isNotBlank()) -1 else cacheState.selectedTabIndex
     val activeTabCache = remember(cacheState, activeTabKey) { cacheState.tabCache(activeTabKey) }
 
     // 持久化各站点上次停留的子 Tab（仅主发现页）
@@ -282,7 +285,7 @@ fun UnifiedBrowseScreen(
     } else {
         TrackScrollDirection(gridState, onBrowseScrollDir)
     }
-    val effectiveColumns = densityMode.columnsFor(windowWidth)
+    val effectiveColumns = densityMode.columnsFor(paneWidth)
 
     val tabs = when (sourceId) {
         SourceId.JMCOMIC -> listOf(
@@ -503,7 +506,7 @@ fun UnifiedBrowseScreen(
         val sigChanged = lastObservedSig != null && lastObservedSig != currentSignature
         lastObservedSig = currentSignature
         if (sigChanged) {
-            if (isPromoteTab) promoteListState.scrollToItem(0) else gridState.scrollToItem(0)
+            if (isPromoteTab) promoteListState.requestScrollToItem(0) else gridState.requestScrollToItem(0)
         }
         if (sourceId == SourceId.JMCOMIC && cacheState.jmCategories.isEmpty()) {
             launch { JmApiClient.fetchCategories(context).onSuccess { cacheState.jmCategories = it } }
@@ -618,7 +621,7 @@ fun UnifiedBrowseScreen(
     ) {
         // 底层：全幅 120Hz 直通滚动内容流（零全屏离屏 FBO 拷贝，滑动全程单次绘制）
         AnimatedContent(
-            targetState = Pair(sourceId, if (activeQuery.isNotBlank()) -1 else cacheState.selectedTabIndex),
+            targetState = Pair(sourceId, activeTabKey),
             transitionSpec = {
                 val forward = targetState.second >= initialState.second
                 (slideInHorizontally(tween(260, easing = NClientMotion.EmphasizedDecelerate)) { if (forward) it / 2 else -it / 2 } +
@@ -628,6 +631,7 @@ fun UnifiedBrowseScreen(
             },
             label = "browseTabAnim",
             modifier = Modifier.fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
         ) { (curSource, curTab) ->
             PullToRefreshBox(
                 isRefreshing = isRefreshing,

@@ -469,7 +469,7 @@
     <string name="login_switch_account">切換帳號</string>
     <string name="login_captcha_expired">驗證已過期，請重新整理</string>
     <string name="login_to_comment">登入後即可發表評論</string>
-    <string name="update_signature_mismatch">安裝包簽章不一致，請前往發布頁手動下載。</string>
+    <string name="update_signature_mismatch">安裝套件與目前應用程式不符，已停止安裝。</string>
     <string name="drawer_section_tools">探索與篩選</string>
     <string name="drawer_section_library">管理與紀錄</string>
     <string name="settings_section_general">一般設定</string>
@@ -682,4 +682,14 @@
     <string name="privacy_lock_no_screen_lock">裝置未設定系統螢幕鎖定或生物辨識，無法解鎖。請先在系統安全性設定中設定鎖定密碼後重試。</string>
     <string name="open_security_settings">開啟安全性設定</string>
     <string name="download_notification_title">正在背景下載</string>
+    <string name="reader_thumbnail_unavailable">僅縮圖模式下，此頁沒有可用的縮圖。</string>
+    <string name="download_batch_result">已加入下載 %1$d 項，失敗 %2$d 項。</string>
+    <string name="jm_write_unconfirmed">提交結果未確認，請重新整理後核對，避免重複提交。</string>
+    <string name="update_version_current">目前版本 v%1$s</string>
+    <string name="update_local_build">本機建置，需手動更新</string>
+    <string name="update_verify">正在驗證安裝套件…</string>
+    <string name="update_cannot_install">無法開啟安裝程式，請重試。</string>
+    <string name="update_notes_more">檢視完整更新說明</string>
+    <string name="update_release_page">檢視發布頁</string>
+    <string name="update_no_package">沒有適用於此裝置的安裝套件。</string>
 </resources>

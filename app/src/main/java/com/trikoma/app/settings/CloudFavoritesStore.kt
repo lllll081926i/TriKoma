@@ -145,6 +145,7 @@ object CloudFavoritesStore {
         galleryId: Int,
         favorited: Boolean
     ): CloudFavoriteResult = withContext(Dispatchers.IO) {
+        val generation = AuthStore.generation()
         if (!AuthStore.hasValidApiKey(context)) {
             return@withContext CloudFavoriteResult.NotLoggedIn
         }
@@ -167,12 +168,16 @@ object CloudFavoritesStore {
                     JSONObject(body).optBoolean("favorited", favorited)
                 }.getOrElse { favorited }
 
+                if (generation != AuthStore.generation()) return@withContext CloudFavoriteResult.NotLoggedIn
                 if (!actualFav) {
                     Queries.FavoriteFolderTable.removeGalleryFromAllFolders(galleryId)
                     notifyFoldersChanged()
                 }
-                recordKnownState(galleryId, actualFav)
-                notifyChanged()
+                synchronized(AuthStore::class.java) {
+                    if (generation != AuthStore.generation()) return@withContext CloudFavoriteResult.NotLoggedIn
+                    recordKnownState(galleryId, actualFav)
+                    notifyChanged()
+                }
                 CloudFavoriteResult.Success(actualFav)
             }
         } catch (e: Exception) {
@@ -182,6 +187,7 @@ object CloudFavoritesStore {
     }
 
     suspend fun syncCloudFavoriteState(context: Context, galleryId: Int): Boolean? = withContext(Dispatchers.IO) {
+        val generation = AuthStore.generation()
         if (!AuthStore.hasValidApiKey(context) || galleryId <= 0) return@withContext null
         try {
             val url = String.format(Locale.US, "%sgalleries/%d/favorite", Utility.getApiBaseUrl(), galleryId)
@@ -189,7 +195,10 @@ object CloudFavoritesStore {
             Global.getClient(context).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
                 val fav = JSONObject(resp.body.string()).optBoolean("favorited", false)
-                recordKnownState(galleryId, fav)
+                synchronized(AuthStore::class.java) {
+                    if (generation != AuthStore.generation()) return@withContext null
+                    recordKnownState(galleryId, fav)
+                }
                 fav
             }
         } catch (e: Exception) {

@@ -188,6 +188,9 @@ sealed interface UnifiedPageRequest {
     val pageIndex: Int // 0-based
 
     @Immutable
+    data class Missing(override val pageIndex: Int) : UnifiedPageRequest
+
+    @Immutable
     data class LocalFile(
         override val pageIndex: Int,
         val filePath: String
@@ -296,7 +299,8 @@ data class UnifiedDownloadRecord(
     val pageCount: Int,
     val downloadedCount: Int,
     val status: Int,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val generation: String = ""
 ) {
     val progress: Float
         get() = if (pageCount > 0) (downloadedCount.toFloat() / pageCount.toFloat()).coerceIn(0f, 1f) else 0f

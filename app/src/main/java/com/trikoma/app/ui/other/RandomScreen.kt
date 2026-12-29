@@ -110,7 +110,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalWindowInfo
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -170,7 +170,7 @@ fun RandomScreen(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val windowWidth = LocalPaneWidth.current
     val isExpanded = windowWidth >= 700.dp
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()

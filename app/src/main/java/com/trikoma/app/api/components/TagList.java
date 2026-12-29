@@ -3,6 +3,7 @@ package com.trikoma.app.api.components;
 import android.os.Parcel;
 import android.os.Parcelable;
 
+import com.trikoma.app.api.enums.TagStatus;
 import com.trikoma.app.api.enums.TagType;
 
 import java.util.ArrayList;
@@ -104,9 +105,16 @@ public class TagList implements Parcelable {
 
     public boolean hasTags(Collection<Tag> tags) {
         for (Tag tag : tags) {
-            if (!hasTag(tag)) {
+            if (hasTag(tag) == (tag.getStatus() == TagStatus.AVOIDED)) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    public static boolean matchesIds(Set<Integer> ids, Collection<Tag> conditions) {
+        for (Tag condition : conditions) {
+            if (ids.contains(condition.getId()) == (condition.getStatus() == TagStatus.AVOIDED)) return false;
         }
         return true;
     }

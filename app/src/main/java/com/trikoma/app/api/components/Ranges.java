@@ -88,7 +88,7 @@ public class Ranges implements Parcelable {
             if (toPage != UNDEFINED) builder.append("pages:<=").append(toPage).append(' ');
         }
 
-        if (fromDate != UNDEFINED && toDate != UNDEFINED && fromDate == toDate && fromDateUnit != null) {
+        if (fromDate != UNDEFINED && fromDate == toDate && fromDateUnit != null && fromDateUnit == toDateUnit) {
             builder.append("uploaded:").append(fromDate).append(fromDateUnit.val);
         } else {
             if (fromDate != UNDEFINED && fromDateUnit != null)

@@ -53,7 +53,7 @@
 ## Features
 
 - **Material 3 Expressive × Liquid Glass**: Real-time frosted top bars, full-height drawer, draggable bottom navigation island, adaptive Material You theming, and 4 synced grid densities across all sources.
-- **120Hz-Ready Performance**: High refresh rate mode selection, zero-jank scrolling pipeline, R8-shrunk ~7 MB APK, shared OkHttp pool, and layered memory/disk image caching.
+- **Tablets and foldables** — Navigation adapts to the window size. Wide layouts show lists and details side by side. Half-folded readers separate pages and controls. Android manages the refresh rate.
 - **Unified Reader**: Shared Webtoon / LTR / RTL modes, auto-next chapter in JMComic webtoon mode, pinch-to-zoom (Telephoto), animated GIF playback, up to 7-page preload, volume-key paging, and immersive auto-hiding glass HUD.
 - **Offline & Privacy**: Unified downloads (`All / NH / EH / JM`), chapter batch download, image save & share, PIN + Biometric lock, background privacy screen, calculator icon disguise, and in-app updater with HTTPS mirror fallback & APK signature pre-check.
 - **Languages**: English, 简体中文, 繁體中文 (in-app switching).
@@ -97,7 +97,9 @@ Requires **JDK 17** and Android SDK (`compileSdk 37`).
 ./gradlew testPost28DebugUnitTest
 ```
 
-Outputs are written to `app/build/outputs/apk/release/`.
+Release copies for post28 go to `app/build/outputs/apk/release/`. Each variant also has its own `app/build/outputs/apk/<flavor>/<buildType>/` directory. The local-only pre28 build requires manual updates signed with the same key.
+
+Selecting a download folder creates an additional export copy. Removing a local download keeps that copy. Clearing app data or uninstalling the app removes the link to the copy.
 
 ---
 

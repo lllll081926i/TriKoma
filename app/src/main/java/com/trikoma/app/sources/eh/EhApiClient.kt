@@ -262,6 +262,7 @@ object EhApiClient {
                 }
             }
         }
+        gids.forEach { com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI, it) }
     }
 
     /**
@@ -329,6 +330,7 @@ object EhApiClient {
                 if (!resp.isSuccessful) throw IOException("保存收藏夹名称失败 (HTTP ${resp.code})")
             }
         }
+        com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI)
     }
 
     suspend fun fetchGalleryDetail(
@@ -444,7 +446,11 @@ object EhApiClient {
     ): List<UnifiedThumbItem> {
         val map = LinkedHashMap<Int, UnifiedThumbItem>()
         detail.thumbnails.forEach { map[it.pageIndex] = it }
-        val firstPageSize = detail.thumbnails.size.coerceAtLeast(20)
+        if (map.isEmpty() && detail.pageCount > 0) {
+            fetchThumbnailPage(context, detail.key.galleryId, detail.key.token, 0, detail.ehIsEx)
+                .getOrThrow().forEach { map[it.pageIndex] = it }
+        }
+        val firstPageSize = map.size.coerceAtLeast(1)
         if (map.size >= detail.pageCount || detail.pageCount <= 0) {
             return map.values.sortedBy { it.pageIndex }
         }
@@ -456,8 +462,8 @@ object EhApiClient {
                 token = detail.key.token,
                 thumbPageZeroBased = p,
                 isEx = detail.ehIsEx
-            ).getOrNull().orEmpty()
-            if (pageThumbs.isEmpty()) break
+            ).getOrThrow()
+            if (pageThumbs.isEmpty()) throw java.io.IOException("缺少缩略图分页")
             pageThumbs.forEach { map[it.pageIndex] = it }
             if (map.size >= detail.pageCount) break
         }
@@ -690,7 +696,10 @@ object EhApiClient {
                 val check = fetchGalleryDetail(context, gid, token, isEx).getOrNull()
                 if (check != null) {
                     val matched = if (favSlot == null) !check.isFavorited else (check.isFavorited && check.favoriteSlot == favSlot)
-                    if (matched) return@withLock check.favoriteSlot
+                    if (matched) {
+                        com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.EHENTAI, gid)
+                        return@withLock check.favoriteSlot
+                    }
                 }
             }
             throw IOException("收藏状态校验未生效，请检查登录状态后重试")

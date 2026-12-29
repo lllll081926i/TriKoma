@@ -1,6 +1,5 @@
 import json
 import time
-from copy import deepcopy
 from dataclasses import dataclass
 from functools import total_ordering
 from os import path
@@ -61,28 +60,38 @@ class TagInfo:
 
 @sleep_and_retry
 @limits(calls=30, period=60)
+def request_page(url_path: str) -> requests.Response:
+    return requests.get(
+        API_URL + url_path,
+        headers={"User-Agent": "NClient/tag-update-ci (https://github.com/maxwai/NClientV3)"},
+        timeout=(5, 20),
+    )
+
+
 def make_api_request(url_path: str) -> dict:
-    user_agent_header = {
-        "User-Agent": "NClient/tag-update-ci (https://github.com/maxwai/NClientV3)"}
-    res = requests.get(API_URL + url_path, headers=user_agent_header)
-    if res.status_code == 429:  # rate_limit
-        print("Got rate limit, waiting 1 sec")
-        time.sleep(1)
-        return make_api_request(url_path)
-    elif res.ok:
-        return res.json()
-    else:
-        raise RuntimeError("Unexpected error code", res)
+    for attempt in range(3):
+        try:
+            response = request_page(url_path)
+            if response.status_code != 429 and response.status_code < 500:
+                response.raise_for_status()
+                return response.json()
+            if attempt == 2:
+                response.raise_for_status()
+        except (requests.Timeout, requests.ConnectionError):
+            if attempt == 2:
+                raise
+        time.sleep(2 ** attempt)
+    raise RuntimeError("标签请求重试次数已用尽")
 
 
-def get_tags(name, category) -> Generator[TagInfo]:
+def get_tags(name, category) -> Generator[TagInfo, None, None]:
     current_page = 1
     while True:
         print(f"Getting tags type '{name}' page {current_page}")
         results = make_api_request(f"tags/{name}?page={current_page}&per_page=100")
         for result in results["result"]:
             yield TagInfo(result["id"], result["name"], result["count"], category)
-        if current_page == results["num_pages"]:
+        if current_page >= results["num_pages"]:
             break
         current_page += 1
 
@@ -91,8 +100,7 @@ def main():
     # Read known tags
     with open(TAGS_FILE, "r") as reader:
         current_tags = json.load(reader)
-    old_data_tags: list[TagInfo] = [TagInfo(x[0], x[1], x[2], x[3]) for x in current_tags]
-    data_tags: dict[int, TagInfo] = {x.id_: x for x in deepcopy(old_data_tags)}
+    data_tags: dict[int, TagInfo] = {row[0]: TagInfo(*row) for row in current_tags}
 
     # get tags from website
     online_data_tags: set[TagInfo] = set()
@@ -107,7 +115,7 @@ def main():
         else:
             current_tag = data_tags[online_tag.id_]
             if current_tag.title != online_tag.title:
-                print(f"Got tag id mismatch: old:{data_tags}, new:{online_tag}")
+                print(f"标签 ID 冲突，旧值 {current_tag}，新值 {online_tag}")
                 exit(-1)
             shift = current_tag.amount * (AMOUNT_CHANGE_TRESHHOLD / 100.0)
             if not (current_tag.amount - shift <= online_tag.amount <= current_tag.amount + shift):
@@ -116,11 +124,12 @@ def main():
     new_data_tags: list[TagInfo] = list(data_tags.values())
     new_data_tags.extend(new_tags)
     new_data_tags.sort()
-    if old_data_tags == new_data_tags:
+    # TagInfo 按 ID 去重，判断是否写盘时必须比较完整记录。
+    data_tags_json: list[list[int | str]] = [x.to_list() for x in new_data_tags]
+    if current_tags == data_tags_json:
         print("No changes")
         return
 
-    data_tags_json: list[list[int | str]] = [x.to_list() for x in new_data_tags]
     with open(TAGS_FILE, "w") as writer:
         json.dump(data_tags_json, writer, separators=(',', ':'))
     with open(TAGS_PRETTY_FILE, "w") as writer:

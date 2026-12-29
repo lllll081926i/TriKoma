@@ -365,7 +365,7 @@ class Navigator(val state: NavigationState) {
         if (stack.size > 1 && isDrawerToolRoute(top) && top != NClientRoute.SettingsRoute) {
             stack.removeLastOrNull()
         }
-        stack.add(route)
+        if (stack.lastOrNull() != route) stack.add(route)
     }
 
     private fun isDrawerToolRoute(route: NavKey?): Boolean = when (route) {

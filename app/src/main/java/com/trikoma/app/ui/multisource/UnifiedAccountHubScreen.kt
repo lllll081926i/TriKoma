@@ -120,7 +120,6 @@ import com.trikoma.app.loginapi.LoadTags
 import com.trikoma.app.loginapi.User
 import com.trikoma.app.settings.AuthStateStore
 import com.trikoma.app.settings.AuthStore
-import com.trikoma.app.settings.CloudFavoritesStore
 import com.trikoma.app.settings.Login
 import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.eh.EhApiClient
@@ -235,7 +234,6 @@ fun UnifiedAccountHubScreen(
                         if (u != null) LoadTags(appCtx).start()
                     }
                     nhPassInput = ""
-                    CloudFavoritesStore.clearSessionOverrides()
                     snackbarHostState.showSnackbar(resources.getString(R.string.login_success))
                 }
                 NhLoginOutcome.BadCredentials -> snackbarHostState.showSnackbar(resources.getString(R.string.login_failed_credentials))
@@ -971,7 +969,6 @@ fun UnifiedAccountHubScreen(
                 when (target) {
                     SourceId.NHENTAI -> {
                         AuthStore.clear(context)
-                        Login.updateUser(null)
                     }
                     SourceId.EHENTAI -> {
                         EhCookieStore.logout(context)

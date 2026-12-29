@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,8 +79,6 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DismissibleDrawerSheet
-import androidx.compose.material3.DismissibleNavigationDrawer
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -96,7 +95,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.layout.HingePolicy
+import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import com.trikoma.app.ui.components.MeasuredPane
+import com.trikoma.app.ui.components.NavigationLayout
+import com.trikoma.app.ui.components.navigationLayout
+import com.trikoma.app.ui.components.canSplitContent
+import com.trikoma.app.ui.components.separatingFold
 import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.navigation3.ListDetailSceneStrategy
 import androidx.compose.material3.adaptive.navigation3.rememberListDetailSceneStrategy
@@ -207,6 +213,22 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+private fun paneEntry(
+    key: NavKey,
+    metadata: Map<String, Any> = emptyMap(),
+    content: @Composable () -> Unit
+) = NavEntry(key = key, metadata = metadata) {
+    when (key) {
+        is NClientRoute.HistoryRoute, is NClientRoute.DownloadsRoute, is NClientRoute.TagFilterRoute,
+        is NClientRoute.UnifiedAccountHubRoute, is NClientRoute.UnifiedCommentsRoute -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 900.dp)) { MeasuredPane(content) }
+            }
+        }
+        else -> MeasuredPane(content)
+    }
+}
 
 private const val ROUTE_METADATA = "trikoma.route"
 
@@ -481,6 +503,15 @@ class MainActivity : GeneralActivity() {
         return super.onKeyShortcut(keyCode, event)
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            com.trikoma.app.settings.AppCacheRegistry.onTrimMemory(
+                this, android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            )
+        }
+    }
+
     private fun checkForUpdatesIfNeeded() {
         if (!Global.shouldCheckForUpdates(this)) return
         AppUpdateManager.checkForUpdates(this, silent = true)
@@ -500,14 +531,10 @@ private fun NClientAdaptiveApp(
     onReaderActiveChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val window = LocalWindowInfo.current.containerDpSize
+    val hinge = separatingFold()
     val scope = rememberCoroutineScope()
     val adaptiveInfo = androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2()
-    val directive = remember(adaptiveInfo) {
-        calculatePaneScaffoldDirective(adaptiveInfo)
-    }
-    val sceneStrategy = rememberListDetailSceneStrategy<NavKey>(directive = directive)
-    val isDualPane = directive.maxHorizontalPartitions > 1
 
     val topKeys = remember {
         ISLAND_ROUTES.map { it as NavKey }.toSet()
@@ -520,20 +547,43 @@ private fun NClientAdaptiveApp(
 
     val currentRoute = navState.currentStack.lastOrNull() ?: navState.topLevelRoute
     val activeSource by SourceManager.activeSource.collectAsStateWithLifecycle()
-    val isTabletOrMedium = windowWidth >= 600.dp
-    val isDesktopOrLargeTablet = windowWidth >= 1024.dp
-    val useNavigationRail = isTabletOrMedium && !isDesktopOrLargeTablet &&
-        currentRoute !is NClientRoute.ReaderRoute &&
-        currentRoute !is NClientRoute.UnifiedReaderRoute
+    val reader = currentRoute is NClientRoute.ReaderRoute || currentRoute is NClientRoute.UnifiedReaderRoute
+    val settings = currentRoute is NClientRoute.SettingsRoute || currentRoute is NClientRoute.SettingsSubRoute
+    val book = hinge?.vertical == true
+    val foldPair = canSplitContent(window.width, window.height, hinge) && book
+    val detail = currentRoute is NClientRoute.GalleryDetailRoute || currentRoute is NClientRoute.UnifiedDetailRoute ||
+        currentRoute is NClientRoute.UnifiedCommentsRoute
+    val splitBook = foldPair && (detail || settings)
+    // 书本式单页左侧放导航，打开详情后两侧改为列表和详情。阅读器自行处理铰链。
+    val bookDrawer = foldPair && !splitBook && !reader
+    val singleRegion = hinge?.takeUnless { reader || splitBook || bookDrawer }
+    val contentRegion = when {
+        singleRegion == null -> Modifier
+        singleRegion.vertical && singleRegion.useFirst(window.width) -> Modifier.absolutePadding(right = window.width - singleRegion.start)
+        singleRegion.vertical -> Modifier.absolutePadding(left = singleRegion.end)
+        singleRegion.useFirst(window.height) -> Modifier.padding(bottom = window.height - singleRegion.start)
+        else -> Modifier.padding(top = singleRegion.end)
+    }
+    val usableHeight = if (singleRegion?.vertical == false) maxOf(singleRegion.start, window.height - singleRegion.end) else window.height
+    val layout = when {
+        bookDrawer -> NavigationLayout.Drawer
+        book && !reader -> NavigationLayout.Bottom
+        else -> navigationLayout(window.width, usableHeight, reader, book)
+    }
+    val isDesktopOrLargeTablet = layout == NavigationLayout.Drawer
+    val useNavigationRail = layout == NavigationLayout.Rail
+    val isTabletOrMedium = layout != NavigationLayout.Bottom || splitBook
+    val canShowDrawer = !useNavigationRail && !isDesktopOrLargeTablet
 
     val isCoreIslandRoute = currentRoute in topKeys
     val islandVisState = remember { androidx.compose.runtime.mutableStateOf(true) }
     val onScrollDirectionChanged: (Boolean) -> Unit = remember { { up -> islandVisState.value = up } }
     val islandReserveDp = if (!isTabletOrMedium && isCoreIslandRoute) 80.dp else 0.dp
 
-    val drawerState = rememberDrawerState(
-        initialValue = if (isDesktopOrLargeTablet) DrawerValue.Open else DrawerValue.Closed
-    )
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    LaunchedEffect(layout) {
+        if (isDesktopOrLargeTablet || reader) drawerState.snapTo(DrawerValue.Closed)
+    }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val predictiveBackEnabled by CacheLimitManager.predictiveBackEnabled.collectAsStateWithLifecycle()
@@ -591,7 +641,6 @@ private fun NClientAdaptiveApp(
     // 根部“再按一次退出”改为可选开关（默认关闭以释放 Android 14+ 系统原生 Back-to-Home 预测性返回缩放动画）
     BackHandler(
         enabled = doubleBackExitEnabled &&
-            !isDesktopOrLargeTablet &&
             !drawerState.isOpen &&
             drawerState.targetValue == DrawerValue.Closed &&
             navState.isAtTrueRoot
@@ -736,7 +785,7 @@ private fun NClientAdaptiveApp(
 
     val entries = navState.toEntries { key ->
         when (key) {
-            is NClientRoute.BrowseRoute -> NavEntry(
+            is NClientRoute.BrowseRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
@@ -745,7 +794,7 @@ private fun NClientAdaptiveApp(
                         sourceId = activeSource,
                         browseViewModel = unifiedBrowseViewModel,
                         isChildSearchPage = false,
-                        showDrawerButton = !useNavigationRail && navState.currentStack.size <= 1,
+                        showDrawerButton = canShowDrawer && navState.currentStack.size <= 1,
                         onOpenDrawer = toggleDrawer,
                         onBack = { navigator.goBack() },
                         onSubmitChildSearch = { q ->
@@ -820,7 +869,7 @@ private fun NClientAdaptiveApp(
                     BrowseScreen(
                         viewModel = routeViewModel,
                         showBackButton = isChildBrowse,
-                        showDrawerButton = !useNavigationRail && !isChildBrowse,
+                        showDrawerButton = canShowDrawer && !isChildBrowse,
                         onOpenDrawer = toggleDrawer,
                         onBack = { navigator.goBack() },
                         onOpenSearch = { q -> navigator.navigate(NClientRoute.SearchRoute(initialQuery = q)) },
@@ -856,7 +905,7 @@ private fun NClientAdaptiveApp(
                 }
             }
 
-            is NClientRoute.FavoritesRoute -> NavEntry(
+            is NClientRoute.FavoritesRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
@@ -864,7 +913,7 @@ private fun NClientAdaptiveApp(
                     UnifiedFavoritesScreen(
                         sourceId = activeSource,
                         favoritesViewModel = unifiedFavoritesViewModel,
-                        showDrawerButton = !useNavigationRail,
+                        showDrawerButton = canShowDrawer,
                         onOpenDrawer = toggleDrawer,
                         onOpenAccountHub = {
                             navigator.navigate(NClientRoute.UnifiedAccountHubRoute(focusSource = activeSource.dbKey))
@@ -887,7 +936,7 @@ private fun NClientAdaptiveApp(
                     FavoritesScreen(
                         showBackButton = false,
                         favoritesViewModel = unifiedFavoritesViewModel,
-                        showDrawerButton = !useNavigationRail,
+                        showDrawerButton = canShowDrawer,
                         onOpenDrawer = toggleDrawer,
                         onBack = { navigator.goBack() },
                         onOpenGallery = openGallery,
@@ -903,13 +952,13 @@ private fun NClientAdaptiveApp(
                 }
             }
 
-            is NClientRoute.DownloadsRoute -> NavEntry(
+            is NClientRoute.DownloadsRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
                 UnifiedDownloadsScreen(
                     sourceId = activeSource,
-                    showDrawerButton = !useNavigationRail,
+                    showDrawerButton = canShowDrawer,
                     onOpenDrawer = toggleDrawer,
                     onOpenOfflineReader = { rec ->
                         if (rec.key.sourceId == SourceId.NHENTAI) {
@@ -970,7 +1019,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.SettingsRoute -> NavEntry(key = key) {
+            is NClientRoute.SettingsRoute -> paneEntry(key = key) {
                 SettingsScreen(
                     section = SettingsSection.MAIN,
                     showBackButton = true,
@@ -982,7 +1031,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.SettingsSubRoute -> NavEntry(key = key) {
+            is NClientRoute.SettingsSubRoute -> paneEntry(key = key) {
                 val section = SettingsSection.entries.getOrElse(key.section) { SettingsSection.MAIN }
                 SettingsScreen(
                     section = section,
@@ -992,7 +1041,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.GalleryDetailRoute -> NavEntry(
+            is NClientRoute.GalleryDetailRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.detailPane() + (ROUTE_METADATA to key)
             ) {
@@ -1046,7 +1095,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.ReaderRoute -> NavEntry(key = key) {
+            is NClientRoute.ReaderRoute -> paneEntry(key = key) {
                 var resolvedGallery by remember(key.transferKey, key.galleryId, key.localFolderPath) {
                     mutableStateOf(NavTransferCache.getGallery(key.transferKey))
                 }
@@ -1138,7 +1187,7 @@ private fun NClientAdaptiveApp(
                 }
             }
 
-            is NClientRoute.SearchRoute -> NavEntry(key = key) {
+            is NClientRoute.SearchRoute -> paneEntry(key = key) {
                 SearchScreen(
                     initialQuery = key.initialQuery,
                     onBack = { navigator.goBack() },
@@ -1163,7 +1212,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.TagFilterRoute -> NavEntry(key = key) {
+            is NClientRoute.TagFilterRoute -> paneEntry(key = key) {
                 TagFilterScreen(
                     initialTabIndex = key.initialTab,
                     showBackButton = true,
@@ -1172,7 +1221,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.RandomRoute -> NavEntry(key = key) {
+            is NClientRoute.RandomRoute -> paneEntry(key = key) {
                 RandomScreen(
                     showBackButton = true,
                     onBack = { navigator.goBack() },
@@ -1185,7 +1234,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.HistoryRoute -> NavEntry(key = key) {
+            is NClientRoute.HistoryRoute -> paneEntry(key, ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)) {
                 UnifiedHistoryScreen(
                     initialSource = activeSource,
                     onBack = { navigator.goBack() },
@@ -1207,14 +1256,14 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.UnifiedAccountHubRoute -> NavEntry(key = key) {
+            is NClientRoute.UnifiedAccountHubRoute -> paneEntry(key = key) {
                 UnifiedAccountHubScreen(
                     focusSource = key.focusSource,
                     onBack = { navigator.goBack() }
                 )
             }
 
-            is NClientRoute.UnifiedSearchBrowseRoute -> NavEntry(
+            is NClientRoute.UnifiedSearchBrowseRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.listPane() + (ROUTE_METADATA to key)
             ) {
@@ -1249,7 +1298,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.UnifiedDetailRoute -> NavEntry(
+            is NClientRoute.UnifiedDetailRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.detailPane() + (ROUTE_METADATA to key)
             ) {
@@ -1326,7 +1375,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.UnifiedReaderRoute -> NavEntry(key = key) {
+            is NClientRoute.UnifiedReaderRoute -> paneEntry(key = key) {
                 val cachedDetail = remember(key.transferKey) { NavTransferCache.getUnifiedDetail(key.transferKey) }
                 UnifiedReaderScreen(
                     sourceId = SourceId.fromKey(key.sourceId),
@@ -1342,7 +1391,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            is NClientRoute.UnifiedCommentsRoute -> NavEntry(
+            is NClientRoute.UnifiedCommentsRoute -> paneEntry(
                 key = key,
                 metadata = ListDetailSceneStrategy.extraPane()
             ) {
@@ -1359,7 +1408,7 @@ private fun NClientAdaptiveApp(
                 )
             }
 
-            else -> NavEntry(key = key) {
+            else -> paneEntry(key = key) {
                 Box(Modifier.fillMaxSize())
             }
         }
@@ -1413,12 +1462,16 @@ private fun NClientAdaptiveApp(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             Row(modifier = Modifier.fillMaxSize()) {
-                // 平板竖屏 / 中等横屏（600dp ~ 1023dp）：MD3 侧边 NavigationRail 替代底部悬浮岛
-                AnimatedVisibility(
-                    visible = useNavigationRail,
-                    enter = slideInHorizontally(NClientMotion.snappySpring()) { -it } + fadeIn(NClientMotion.quickTween()),
-                    exit = slideOutHorizontally(NClientMotion.snappySpring()) { -it } + fadeOut(NClientMotion.quickTween())
-                ) {
+                if (isDesktopOrLargeTablet) {
+                    val drawerWidth = if (bookDrawer) hinge.start else 256.dp
+                    Surface(
+                        modifier = Modifier.width(drawerWidth).fillMaxHeight(),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) { drawerSheetContent() }
+                    if (bookDrawer) Spacer(Modifier.width(hinge.end - hinge.start))
+                }
+                // 导航占用的空间不能计入列表和详情的可用宽度。
+                if (useNavigationRail) {
                     Row(modifier = Modifier.fillMaxHeight()) {
                         NavigationRail(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1438,6 +1491,7 @@ private fun NClientAdaptiveApp(
                                 .displayCutoutPadding()
                                 .statusBarsPadding()
                                 .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState())
                         ) {
                             Spacer(Modifier.height(MdSpacing.sm))
                             val railHaptics = LocalHapticFeedback.current
@@ -1502,7 +1556,18 @@ private fun NClientAdaptiveApp(
                             } else Modifier
                         )
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val isDualPane = detail && canSplitContent(maxWidth, maxHeight, hinge)
+                        val directive = remember(adaptiveInfo, isDualPane, hinge) {
+                            calculatePaneScaffoldDirective(adaptiveInfo, HingePolicy.AvoidSeparating).copy(
+                                maxHorizontalPartitions = if (isDualPane) 2 else 1,
+                                maxVerticalPartitions = 1,
+                                excludedBounds = if (isDualPane && book) adaptiveInfo.windowPosture.hingeList
+                                    .filter { it.isVertical && (it.isSeparating || it.isOccluding) }
+                                    .map { it.bounds } else emptyList()
+                            )
+                        }
+                        val sceneStrategy = rememberListDetailSceneStrategy<NavKey>(directive = directive)
                         SharedTransitionLayout {
                             CompositionLocalProvider(
                                 LocalNClientSharedTransitionScope provides this,
@@ -1576,8 +1641,7 @@ private fun NClientAdaptiveApp(
                 }
             }
 
-            // 全局 MD3 应用更新弹窗宿主
-            AppUpdateDialogHost()
+            if (!showJmSignInDialog && !showEhImageSearchDialog) AppUpdateDialogHost()
 
             if (showJmSignInDialog) {
                 JmSignInDialog(
@@ -1607,23 +1671,7 @@ private fun NClientAdaptiveApp(
         }
     }
 
-    if (isDesktopOrLargeTablet) {
-        DismissibleNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                DismissibleDrawerSheet(
-                    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    windowInsets = WindowInsets(0, 0, 0, 0),
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .width(256.dp)
-                ) {
-                    drawerSheetContent()
-                }
-            },
-            content = mainContent
-        )
-    } else {
+    Box(modifier = Modifier.fillMaxSize().then(contentRegion)) {
         val drawerBackdrop = rememberLayerBackdrop()
         val drawerShape = remember { RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp) }
         val drawerGlassActive by remember(drawerState) {
@@ -1641,10 +1689,11 @@ private fun NClientAdaptiveApp(
         ModalNavigationDrawer(
             drawerState = drawerState,
             // 仅抽屉展开时允许左滑关闭，避免与全面屏系统返回手势和瀑布流滑动冲突
-            gesturesEnabled = drawerState.isOpen,
+            gesturesEnabled = !reader && !isDesktopOrLargeTablet && drawerState.isOpen,
             scrimColor = Color.Black.copy(alpha = 0.44f),
             drawerContent = {
                 ModalDrawerSheet(
+                    drawerState = drawerState,
                     drawerContainerColor = Color.Transparent,
                     drawerShape = drawerShape,
                     windowInsets = WindowInsets(0, 0, 0, 0),
@@ -1671,7 +1720,7 @@ private fun NClientAdaptiveApp(
                                 }
                             )
                     ) {
-                        drawerSheetContent()
+                        if (!isDesktopOrLargeTablet && !reader) drawerSheetContent()
                     }
                 }
             },
@@ -1683,10 +1732,6 @@ private fun NClientAdaptiveApp(
                             .conditionalLayerBackdrop(drawerBackdrop, drawerGlassActive)
                     ) {
                         mainContent()
-                    }
-                    // 在页面之后注册，防止返回键穿过抽屉弹出当前页。
-                    BackHandler(enabled = drawerBlocking) {
-                        scope.launch { drawerState.close() }
                     }
                     // 全屏互斥事件拦截层：抽屉展开或动画期间彻底拦截背后全部页面点击，点击遮罩即收起抽屉
                     if (drawerBlocking) {

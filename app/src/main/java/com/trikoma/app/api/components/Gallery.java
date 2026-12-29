@@ -22,6 +22,7 @@ import com.trikoma.app.components.classes.Size;
 import com.trikoma.app.files.GalleryFolder;
 import com.trikoma.app.files.PageFile;
 import com.trikoma.app.settings.Global;
+import com.trikoma.app.settings.Login;
 import com.trikoma.app.utility.LogUtility;
 
 import org.json.JSONObject;
@@ -323,7 +324,7 @@ public class Gallery extends GenericGallery {
 
     public boolean hasIgnoredTags() {
         Set<Tag> tags = new HashSet<>(Queries.TagTable.getAllStatus(TagStatus.AVOIDED));
-        if (Global.removeAvoidedGalleries())
+        if (Global.removeAvoidedGalleries() && Login.useAccountTag())
             tags.addAll(Queries.TagTable.getAllOnlineBlacklisted());
         return hasIgnoredTags(tags);
     }

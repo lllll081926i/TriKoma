@@ -7,6 +7,7 @@ import android.util.JsonToken;
 import androidx.annotation.NonNull;
 
 import com.trikoma.app.settings.Global;
+import com.trikoma.app.settings.AuthStore;
 import com.trikoma.app.settings.Login;
 import com.trikoma.app.utility.Utility;
 
@@ -47,6 +48,7 @@ public class User {
     }
 
     public static void createUser(@NonNull Context context, final CreateUser createUser) {
+        long generation = AuthStore.generation();
         Global.getClient(context)
             .newCall(new Request.Builder().url(Utility.getApiBaseUrl() + "user").build())
             .enqueue(new Callback() {
@@ -65,8 +67,8 @@ public class User {
                         try {
                             JsonReader json = new JsonReader(response.body().charStream());
                             User user = new User(json);
-                            Login.updateUser(user);
-                            if (createUser != null) createUser.onCreateUser(Login.getUser());
+                            boolean current = Login.updateUserIfCurrent(user, generation);
+                            if (createUser != null) createUser.onCreateUser(current ? user : null);
                         } catch (Exception ignored) {
                             if (createUser != null) createUser.onCreateUser(null);
                         }

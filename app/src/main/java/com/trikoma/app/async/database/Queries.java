@@ -880,8 +880,15 @@ public class Queries {
             "`id_gallery`  INT NOT NULL PRIMARY KEY , " +
             "`range_start` INT NOT NULL," +
             "`range_end`   INT NOT NULL," +
+            "`paused` INTEGER NOT NULL DEFAULT 0," +
             "FOREIGN KEY(`id_gallery`) REFERENCES `Gallery`(`idGallery`) ON UPDATE CASCADE ON DELETE CASCADE" +
             "); ";
+
+        public static void setPaused(int id, boolean paused) {
+            ContentValues values = new ContentValues();
+            values.put("paused", paused ? 1 : 0);
+            db.update(TABLE_NAME, values, ID_GALLERY + "=?", new String[]{String.valueOf(id)});
+        }
 
         public static void addGallery(GalleryDownloaderV2 downloader) {
             if (db == null || !db.isOpen() || downloader == null) return;
@@ -938,7 +945,10 @@ public class Queries {
                         int gid = c.getInt(idIdx);
                         TagList tl = tagLists.get(gid);
                         Gallery x = new Gallery(context, c, tl != null ? tl : new TagList());
-                        managers.add(new GalleryDownloaderManager(context, x, c.getInt(startIdx), c.getInt(endIdx)));
+                        GalleryDownloaderManager manager = new GalleryDownloaderManager(context, x,
+                            c.getInt(startIdx), c.getInt(endIdx), true);
+                        manager.downloader().restorePaused(c.getInt(c.getColumnIndexOrThrow("paused")) != 0);
+                        managers.add(manager);
                     } while (c.moveToNext());
                 }
                 return managers;
@@ -1030,10 +1040,10 @@ public class Queries {
             db.delete(TABLE_NAME, ID + "=?", new String[]{String.valueOf(id)});
         }
 
-        private static void cleanHistory() {
+        public static void cleanHistory() {
             int max = Math.max(1, Global.getMaxHistory());
             db.execSQL(
-                "DELETE FROM " + TABLE_NAME + " WHERE " + ID + " NOT IN (SELECT " + ID + " FROM " + TABLE_NAME + " ORDER BY " + TIME + " DESC LIMIT ?)",
+                "DELETE FROM " + TABLE_NAME + " WHERE " + ID + " NOT IN (SELECT " + ID + " FROM " + TABLE_NAME + " ORDER BY " + TIME + " DESC, rowid DESC LIMIT ?)",
                 new Object[]{max}
             );
         }

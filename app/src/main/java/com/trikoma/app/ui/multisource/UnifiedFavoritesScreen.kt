@@ -32,6 +32,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -109,10 +112,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -179,7 +182,7 @@ fun UnifiedFavoritesScreen(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val paneWidth = LocalPaneWidth.current
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
@@ -305,7 +308,7 @@ fun UnifiedFavoritesScreen(
     }
     val showScrollToTop by remember(gridState) { derivedStateOf { gridState.firstVisibleItemIndex > 2 } }
 
-    val effectiveColumns = densityMode.columnsFor(windowWidth)
+    val effectiveColumns = densityMode.columnsFor(paneWidth)
 
     var activeLoadJob by remember { mutableStateOf<Job?>(null) }
     var loadSeq by remember { mutableIntStateOf(0) }
@@ -461,12 +464,12 @@ fun UnifiedFavoritesScreen(
         }
         // 命中 ViewModel 内新鲜分桶缓存时秒开零重载；若用户切换了筛选/收藏夹则滚回顶部
         if (favoritesViewModel.isBucketFresh(activeBucket)) {
-            if (sigChanged) gridState.scrollToItem(0)
+            if (sigChanged) gridState.requestScrollToItem(0)
             isLoading = false
             isRefreshing = false
             errorMsg = null
         } else {
-            gridState.scrollToItem(0)
+            gridState.requestScrollToItem(0)
             load(reset = true)
         }
     }
@@ -560,6 +563,7 @@ fun UnifiedFavoritesScreen(
                     transitionSpec = { fadeIn(NClientMotion.quickTween()) togetherWith fadeOut(NClientMotion.quickTween()) },
                     label = "unifiedFavViewState",
                     modifier = Modifier.fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 ) { st ->
                     when (st) {
                         "need_login" -> EmptyStateView(
@@ -1433,11 +1437,12 @@ fun UnifiedFavoritesScreen(
                         val name = folderName.trim()
                         showCreateFolderDialog = false
                         scope.launch {
-                            val ok = JmApiClient.createFavoriteFolder(context, name).isSuccess
+                            val result = JmApiClient.createFavoriteFolder(context, name)
                             snackbarHostState.showSnackbar(
-                                resources.getString(if (ok) R.string.jm_folder_created else R.string.failed)
+                                if (result.isSuccess) resources.getString(R.string.jm_folder_created)
+                                else result.exceptionOrNull()?.message ?: resources.getString(R.string.failed)
                             )
-                            if (ok) {
+                            if (result.isSuccess) {
                                 favoritesViewModel.invalidateSource(sourceId)
                                 load(reset = true)
                             }

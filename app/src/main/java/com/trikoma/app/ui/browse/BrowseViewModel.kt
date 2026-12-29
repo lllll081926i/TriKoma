@@ -1,5 +1,6 @@
 package com.trikoma.app.ui.browse
 
+import androidx.core.content.ContextCompat
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
@@ -132,7 +133,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                         if (g != null) {
                             _uiState.update { it.copy(pendingOpenGallery = g) }
                         } else {
-                            _uiState.update { it.copy(errorMessage = appContext.getString(R.string.no_entry_found)) }
+                            _uiState.update { it.copy(errorMessage = ContextCompat.getString(appContext, R.string.no_entry_found)) }
                         }
                     }
                     isAppend -> {
@@ -173,7 +174,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                                 currentPage = target.page,
                                 totalPages = target.pageCount.coerceAtLeast(1),
                                 isEmptyResult = simpleList.isEmpty(),
-                                errorMessage = if (simpleList.isEmpty()) appContext.getString(R.string.no_entry_found) else null
+                                errorMessage = if (simpleList.isEmpty()) ContextCompat.getString(appContext, R.string.no_entry_found) else null
                             )
                         }
                     }
@@ -184,7 +185,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                 super.onFailure(e)
                 if (requestSeq.get() != token) return
                 _uiState.update {
-                    it.copy(errorMessage = appContext.getString(R.string.unable_to_connect_to_the_site))
+                    it.copy(errorMessage = ContextCompat.getString(appContext, R.string.unable_to_connect_to_the_site))
                 }
             }
 
@@ -394,10 +395,10 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
             else -> BrowseMode.BOOKMARK
         }
         val title = when (mode) {
-            BrowseMode.FAVORITE -> appContext.getString(R.string.tab_favorites)
+            BrowseMode.FAVORITE -> ContextCompat.getString(appContext, R.string.tab_favorites)
             BrowseMode.SEARCH -> cloned.searchTitle
-            BrowseMode.TAG -> cloned.tag?.name ?: appContext.getString(R.string.app_name)
-            else -> appContext.getString(R.string.app_name)
+            BrowseMode.TAG -> cloned.tag?.name ?: ContextCompat.getString(appContext, R.string.app_name)
+            else -> ContextCompat.getString(appContext, R.string.app_name)
         }
         _uiState.update {
             it.copy(
@@ -414,7 +415,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 mode = BrowseMode.NORMAL,
-                title = appContext.getString(R.string.app_name),
+                title = ContextCompat.getString(appContext, R.string.app_name),
                 canManageTag = false,
                 tagStatus = null,
                 sortType = Global.getSortType(),
@@ -434,7 +435,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update {
             it.copy(
                 mode = BrowseMode.FAVORITE,
-                title = if (query.isNullOrBlank()) appContext.getString(R.string.tab_favorites) else query,
+                title = if (query.isNullOrBlank()) ContextCompat.getString(appContext, R.string.tab_favorites) else query,
                 favoriteQuery = query.orEmpty(),
                 canManageTag = false
             )
@@ -677,7 +678,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     if (loaded != null) {
                         onLoaded(loaded)
                     } else {
-                        onError(appContext.getString(R.string.no_entry_found))
+                        onError(ContextCompat.getString(appContext, R.string.no_entry_found))
                     }
                 }
             }
@@ -689,7 +690,7 @@ class BrowseViewModel(application: Application) : AndroidViewModel(application) 
                     if (localFolder != null) {
                         onOfflineFallback(localFolder)
                     } else {
-                        onError(appContext.getString(R.string.unable_to_connect_to_the_site))
+                        onError(ContextCompat.getString(appContext, R.string.unable_to_connect_to_the_site))
                     }
                 }
             }

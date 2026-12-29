@@ -1,6 +1,7 @@
 package com.trikoma.app.async.database;
 
 import android.content.Context;
+import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.graphics.Color;
@@ -19,7 +20,7 @@ import com.trikoma.app.utility.LogUtility;
  */
 public class DatabaseHelper extends SQLiteOpenHelper {
     static final String DATABASE_NAME = "TriKoma.db";
-    private static final int DATABASE_VERSION = 1;
+    private static final int DATABASE_VERSION = 2;
     private final Context context;
 
     public DatabaseHelper(Context context1) {
@@ -121,6 +122,7 @@ public class DatabaseHelper extends SQLiteOpenHelper {
                 "page_count INT NOT NULL DEFAULT 0, " +
                 "downloaded_count INT NOT NULL DEFAULT 0, " +
                 "status INT NOT NULL DEFAULT 0, " +
+                "generation TEXT NOT NULL DEFAULT '', " +
                 "updated_at INT NOT NULL DEFAULT 0, " +
                 "PRIMARY KEY(source_id, gallery_id, chapter_id))"
         );
@@ -180,10 +182,28 @@ public class DatabaseHelper extends SQLiteOpenHelper {
         StatusManager.add(StatusManager.DEFAULT_STATUS, Color.BLACK);
     }
 
+    private static boolean hasColumn(SQLiteDatabase db, String table, String column) {
+        try (Cursor cursor = db.query(table, null, null, null, null, null, null, "0")) {
+            return cursor.getColumnIndex(column) >= 0;
+        }
+    }
+
+    static void upgradeDownloads(SQLiteDatabase db) {
+        if (!hasColumn(db, "UnifiedDownload", "generation")) {
+            db.execSQL("ALTER TABLE UnifiedDownload ADD COLUMN generation TEXT NOT NULL DEFAULT ''");
+        }
+        if (!hasColumn(db, "Downloads", "paused")) {
+            db.execSQL("ALTER TABLE Downloads ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+            // 旧任务没有保存用户意图，仅将升级前已有的任务置为暂停。
+            db.execSQL("UPDATE Downloads SET paused = 1");
+        }
+    }
+
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        Database.setDatabase(db);
         createAllTables(db);
+        if (oldVersion < 2) upgradeDownloads(db);
+        Database.setDatabase(db);
         createIndexes(db);
         createUnifiedIndexes(db);
     }

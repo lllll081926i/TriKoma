@@ -27,13 +27,12 @@ object UnifiedDetailCache {
 
     private val cache = LruCache<String, Entry>(MAX_ENTRIES)
 
-    private fun keyOf(sourceId: SourceId, galleryId: String, ehIsEx: Boolean): String =
-        if (sourceId == SourceId.EHENTAI) "${sourceId.dbKey}:$galleryId:${if (ehIsEx) "ex" else "eh"}"
-        else "${sourceId.dbKey}:$galleryId"
+    private fun keyOf(sourceId: SourceId, galleryId: String, ehIsEx: Boolean, accountId: String): String =
+        "${sourceId.dbKey}:$galleryId:$ehIsEx:$accountId"
 
     @Synchronized
-    fun get(sourceId: SourceId, galleryId: String, ehIsEx: Boolean = false): UnifiedGalleryDetail? {
-        val k = keyOf(sourceId, galleryId, ehIsEx)
+    fun get(sourceId: SourceId, galleryId: String, ehIsEx: Boolean, accountId: String): UnifiedGalleryDetail? {
+        val k = keyOf(sourceId, galleryId, ehIsEx, accountId)
         val entry = cache.get(k) ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs > TTL_MS) {
             cache.remove(k)
@@ -43,31 +42,15 @@ object UnifiedDetailCache {
     }
 
     @Synchronized
-    fun put(detail: UnifiedGalleryDetail) {
-        val k = keyOf(detail.key.sourceId, detail.key.galleryId, detail.ehIsEx)
+    fun put(detail: UnifiedGalleryDetail, accountId: String) {
+        val k = keyOf(detail.key.sourceId, detail.key.galleryId, detail.ehIsEx, accountId)
         cache.put(k, Entry(detail, System.currentTimeMillis()))
     }
 
     @Synchronized
-    fun update(
-        sourceId: SourceId,
-        galleryId: String,
-        ehIsEx: Boolean = false,
-        transform: (UnifiedGalleryDetail) -> UnifiedGalleryDetail
-    ) {
-        val k = keyOf(sourceId, galleryId, ehIsEx)
-        val existing = cache.get(k) ?: return
-        cache.put(k, Entry(transform(existing.detail), System.currentTimeMillis()))
-    }
-
-    @Synchronized
-    fun invalidate(sourceId: SourceId, galleryId: String) {
-        if (sourceId == SourceId.EHENTAI) {
-            cache.remove(keyOf(sourceId, galleryId, false))
-            cache.remove(keyOf(sourceId, galleryId, true))
-        } else {
-            cache.remove(keyOf(sourceId, galleryId, false))
-        }
+    fun invalidate(sourceId: SourceId, galleryId: String? = null) {
+        val prefix = "${sourceId.dbKey}:" + (galleryId?.let { "$it:" } ?: "")
+        cache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { cache.remove(it) }
     }
 
     @JvmStatic
@@ -82,6 +65,9 @@ object UnifiedDetailCache {
  * 供「设置 -> 清理缓存」与 `CrashApplication.onTrimMemory` / `onLowMemory` 一致调用，杜绝漏清。
  */
 object AppCacheRegistry {
+    internal fun trimBackgroundCaches(level: Int): Boolean =
+        level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+
     private val memoryClearHooks = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     fun registerMemoryClearHook(hook: () -> Unit): AutoCloseable {
@@ -117,14 +103,14 @@ object AppCacheRegistry {
         }
     }
 
-    @Suppress("DEPRECATION")
     @JvmStatic
     fun onTrimMemory(context: Context, level: Int) {
         runCatching { Glide.get(context.applicationContext).trimMemory(level) }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            runCatching { NavTransferCache.trim(level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) }
+            val background = trimBackgroundCaches(level)
+            runCatching { NavTransferCache.trim(background) }
             runCatching { EhSpriteSheetCache.evictAll() }
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE) {
+            if (background) {
                 runCatching { CoverAspectRatioCache.clear() }
                 runCatching { EhApiClient.clearCaches() }
                 runCatching { UnifiedDetailCache.clear() }

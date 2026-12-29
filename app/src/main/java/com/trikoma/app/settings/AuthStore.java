@@ -16,14 +16,20 @@ public final class AuthStore {
     private static final String KEY_REFRESH_TOKEN = "refresh_token";
     private static final String KEY_VALID = "valid";
 
-    private static final class Snapshot {
+    static final class Snapshot {
         @Nullable
         final AuthCredentials credentials;
         final boolean valid;
+        final long generation;
 
-        Snapshot(@Nullable AuthCredentials credentials, boolean valid) {
+        Snapshot(@Nullable AuthCredentials credentials, boolean valid, long generation) {
             this.credentials = credentials;
             this.valid = valid;
+            this.generation = generation;
+        }
+
+        boolean canRetry(Snapshot current) {
+            return generation == current.generation && current.valid && current.credentials != null;
         }
     }
 
@@ -39,7 +45,7 @@ public final class AuthStore {
     }
 
     @NonNull
-    private static Snapshot loadSnapshot(@NonNull Context context) {
+    static Snapshot loadSnapshot(@NonNull Context context) {
         Snapshot local = cached;
         if (local != null) return local;
         synchronized (AuthStore.class) {
@@ -49,17 +55,17 @@ public final class AuthStore {
             String typeName = preferences.getString(KEY_TYPE, null);
             String secret = SecurePrefsCrypto.decrypt(preferences.getString(KEY_SECRET, null));
             if (typeName == null || secret.trim().isEmpty()) {
-                local = new Snapshot(null, false);
+                local = new Snapshot(null, false, 0L);
             } else {
                 String rawRefresh = SecurePrefsCrypto.decrypt(preferences.getString(KEY_REFRESH_TOKEN, null));
                 String refresh = rawRefresh.trim().isEmpty() ? null : rawRefresh.trim();
                 try {
                     AuthCredentials creds = new AuthCredentials(AuthCredentials.Type.valueOf(typeName), secret.trim(), refresh);
                     boolean valid = !preferences.contains(KEY_VALID) || preferences.getBoolean(KEY_VALID, false);
-                    local = new Snapshot(creds, valid);
+                    local = new Snapshot(creds, valid, 0L);
                 } catch (IllegalArgumentException ignore) {
                     preferences.edit().clear().apply();
-                    local = new Snapshot(null, false);
+                    local = new Snapshot(null, false, 0L);
                 }
             }
             cached = local;
@@ -67,19 +73,29 @@ public final class AuthStore {
         }
     }
 
+    public static long generation() {
+        Snapshot current = cached;
+        return current == null ? 0L : current.generation;
+    }
+
+    private static void changeAccount(@Nullable AuthCredentials credentials, boolean valid) {
+        cached = new Snapshot(credentials, valid, generation() + 1);
+        Login.updateUser(null);
+        CloudFavoritesStore.INSTANCE.clearSessionOverrides();
+    }
+
     public static void saveApiKey(@NonNull Context context, @NonNull String apiKey, boolean valid) {
         String normalized = apiKey.trim();
         AuthCredentials creds = new AuthCredentials(AuthCredentials.Type.API_KEY, normalized, null);
         synchronized (AuthStore.class) {
-            cached = new Snapshot(creds, valid);
             getPreferences(context).edit()
                 .putString(KEY_TYPE, AuthCredentials.Type.API_KEY.name())
                 .putString(KEY_SECRET, SecurePrefsCrypto.encrypt(normalized))
                 .remove(KEY_REFRESH_TOKEN)
                 .putBoolean(KEY_VALID, valid)
                 .apply();
+            changeAccount(creds, valid);
         }
-        AuthStateStore.notifyChanged();
     }
 
     public static void saveUserTokens(
@@ -88,11 +104,19 @@ public final class AuthStore {
         @Nullable String refreshToken,
         boolean valid
     ) {
+        storeTokens(context, accessToken, refreshToken, valid, null);
+    }
+
+    @Nullable
+    static Snapshot storeTokens(
+        @NonNull Context context, @NonNull String accessToken, @Nullable String refreshToken,
+        boolean valid, @Nullable Snapshot expected
+    ) {
         String trimmedAccess = accessToken.trim();
         String trimmedRefresh = (refreshToken != null && !refreshToken.trim().isEmpty()) ? refreshToken.trim() : null;
         AuthCredentials creds = new AuthCredentials(AuthCredentials.Type.USER_TOKEN, trimmedAccess, trimmedRefresh);
         synchronized (AuthStore.class) {
-            cached = new Snapshot(creds, valid);
+            if (expected != null && expected != cached) return null;
             SharedPreferences.Editor editor = getPreferences(context).edit()
                 .putString(KEY_TYPE, AuthCredentials.Type.USER_TOKEN.name())
                 .putString(KEY_SECRET, SecurePrefsCrypto.encrypt(trimmedAccess))
@@ -103,16 +127,21 @@ public final class AuthStore {
                 editor.remove(KEY_REFRESH_TOKEN);
             }
             editor.apply();
+            if (expected == null) {
+                changeAccount(creds, valid);
+            } else {
+                cached = new Snapshot(creds, valid, expected.generation);
+                AuthStateStore.notifyChanged();
+            }
+            return cached;
         }
-        AuthStateStore.notifyChanged();
     }
 
     public static void clear(@NonNull Context context) {
         synchronized (AuthStore.class) {
-            cached = new Snapshot(null, false);
             getPreferences(context).edit().clear().apply();
+            changeAccount(null, false);
         }
-        AuthStateStore.notifyChanged();
     }
 
     @Nullable
@@ -138,14 +167,11 @@ public final class AuthStore {
         return snap.credentials != null && snap.valid;
     }
 
-    public static void setApiKeyValidation(@NonNull Context context, boolean valid) {
-        Snapshot snap = loadSnapshot(context);
-        if (snap.credentials == null || snap.valid == valid) return;
+    static void invalidate(@NonNull Context context, Snapshot expected) {
         synchronized (AuthStore.class) {
-            Snapshot cur = loadSnapshot(context);
-            if (cur.credentials == null || cur.valid == valid) return;
-            cached = new Snapshot(cur.credentials, valid);
-            getPreferences(context).edit().putBoolean(KEY_VALID, valid).apply();
+            if (cached != expected || !expected.valid) return;
+            cached = new Snapshot(expected.credentials, false, expected.generation);
+            getPreferences(context).edit().putBoolean(KEY_VALID, false).apply();
         }
         AuthStateStore.notifyChanged();
     }

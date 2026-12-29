@@ -10,8 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * SQLite v18 多源持久化仓库。
- * 复用 Entries.db 的 WAL 连接，提供零锁竞争的读写与状态版本号通知。
+ * 多源数据与 NH 共用 TriKoma.db。浏览历史按来源独立限制条数。
  */
 object MultiSourceStore {
     private val _downloadsVersion = MutableStateFlow(0)
@@ -23,25 +22,24 @@ object MultiSourceStore {
     private val _historyVersion = MutableStateFlow(0)
     val historyVersion: StateFlow<Int> = _historyVersion.asStateFlow()
 
-    private val historyWriteCount = java.util.concurrent.atomic.AtomicInteger(0)
     private val resumeWriteCount = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun dbOrNull(): SQLiteDatabase? = Database.ensureOpen()
 
-    /**
-     * 后台一次性裁剪历史与阅读断点表（避免高频单次写入引发全表扫描写盘）。
-     */
+    private fun trimHistory(db: SQLiteDatabase, source: SourceId) {
+        db.execSQL(
+            "DELETE FROM UnifiedHistory WHERE source_id = ? AND rowid NOT IN (" +
+                "SELECT rowid FROM UnifiedHistory WHERE source_id = ? ORDER BY time DESC, rowid DESC LIMIT ?)",
+            arrayOf<Any>(source.dbKey, source.dbKey, Global.getMaxHistory())
+        )
+    }
+
     fun pruneOldRecords() {
         val db = dbOrNull() ?: return
         runCatching {
-            val maxKeep = Global.getMaxHistory().coerceIn(50, 500)
-            SourceId.entries.forEach { src ->
-                db.execSQL(
-                    "DELETE FROM UnifiedHistory WHERE source_id = ? AND rowid NOT IN (" +
-                        "SELECT rowid FROM UnifiedHistory WHERE source_id = ? ORDER BY time DESC LIMIT ?)",
-                    arrayOf(src.dbKey, src.dbKey, maxKeep.toString())
-                )
-            }
+            com.trikoma.app.async.database.Queries.HistoryTable.cleanHistory()
+            SourceId.entries.forEach { trimHistory(db, it) }
+            _historyVersion.update { it + 1 }
             db.execSQL(
                 "DELETE FROM UnifiedResume WHERE rowid NOT IN (" +
                     "SELECT rowid FROM UnifiedResume ORDER BY updated_at DESC LIMIT 1500)"
@@ -72,34 +70,28 @@ object MultiSourceStore {
         }
         runCatching {
             db.insertWithOnConflict("UnifiedHistory", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            // 每 20 次写入低频裁剪一次，消除每次阅读进页的全表扫描写盘开销
-            if (historyWriteCount.incrementAndGet() % 20 == 0) {
-                val maxKeep = Global.getMaxHistory().coerceIn(50, 500)
-                db.execSQL(
-                    "DELETE FROM UnifiedHistory WHERE source_id = ? AND rowid NOT IN (" +
-                        "SELECT rowid FROM UnifiedHistory WHERE source_id = ? ORDER BY time DESC LIMIT ?)",
-                    arrayOf(key.sourceId.dbKey, key.sourceId.dbKey, maxKeep.toString())
-                )
-            }
+            trimHistory(db, key.sourceId)
             _historyVersion.update { it + 1 }
         }
     }
 
-    fun getHistory(sourceFilter: SourceId? = null, limit: Int = 150): List<UnifiedHistoryRecord> {
+    fun getHistory(sourceFilter: SourceId? = null): List<UnifiedHistoryRecord> {
+        if (sourceFilter == null) {
+            return SourceId.entries.filterNot { it == SourceId.NHENTAI }
+                .flatMap { getHistory(it) }.sortedByDescending { it.time }
+        }
         val db = dbOrNull() ?: return emptyList()
         val result = ArrayList<UnifiedHistoryRecord>()
-        val selection = if (sourceFilter != null) "source_id = ?" else null
-        val args = if (sourceFilter != null) arrayOf(sourceFilter.dbKey) else null
         runCatching {
             db.query(
                 "UnifiedHistory",
                 null,
-                selection,
-                args,
+                "source_id = ?",
+                arrayOf(sourceFilter.dbKey),
                 null,
                 null,
-                "time DESC",
-                limit.toString()
+                "time DESC, rowid DESC",
+                Global.getMaxHistory().toString()
             ).use { c ->
                 while (c.moveToNext()) {
                     val sid = SourceId.fromKey(c.getString(c.getColumnIndexOrThrow("source_id")))
@@ -301,8 +293,22 @@ object MultiSourceStore {
     // endregion
 
     // region Downloads
-    fun upsertDownload(record: UnifiedDownloadRecord) {
-        val db = dbOrNull() ?: return
+    fun queueDownloads(records: List<UnifiedDownloadRecord>): Boolean {
+        val db = dbOrNull() ?: return false
+        return runCatching {
+            db.beginTransactionNonExclusive()
+            try {
+                records.forEach { upsertDownload(db, it) }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _downloadsVersion.update { it + 1 }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun upsertDownload(db: SQLiteDatabase, record: UnifiedDownloadRecord) {
         val cv = ContentValues().apply {
             put("source_id", record.key.sourceId.dbKey)
             put("gallery_id", record.key.galleryId)
@@ -315,36 +321,34 @@ object MultiSourceStore {
             put("page_count", record.pageCount)
             put("downloaded_count", record.downloadedCount)
             put("status", record.status)
+            put("generation", record.generation)
             put("updated_at", System.currentTimeMillis())
         }
-        runCatching {
-            db.insertWithOnConflict("UnifiedDownload", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            _downloadsVersion.update { it + 1 }
-        }
+        check(db.insertWithOnConflict("UnifiedDownload", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
     }
 
     fun updateDownloadProgress(
         key: GalleryKey,
         downloadedCount: Int,
         pageCount: Int,
-        status: Int
-    ) {
-        val db = dbOrNull() ?: return
+        status: Int,
+        generation: String
+    ): Boolean {
+        val db = dbOrNull() ?: return false
         val cv = ContentValues().apply {
             put("downloaded_count", downloadedCount)
             if (pageCount > 0) put("page_count", pageCount)
             put("status", status)
             put("updated_at", System.currentTimeMillis())
         }
-        runCatching {
-            db.update(
-                "UnifiedDownload",
-                cv,
-                "source_id = ? AND gallery_id = ? AND chapter_id = ?",
-                arrayOf(key.sourceId.dbKey, key.galleryId, key.chapterId)
-            )
-            _downloadsVersion.update { it + 1 }
-        }
+        val changed = db.update(
+            "UnifiedDownload", cv,
+            "source_id = ? AND gallery_id = ? AND chapter_id = ? AND generation = ? AND status IN (?, ?)",
+            arrayOf(key.sourceId.dbKey, key.galleryId, key.chapterId, generation,
+                UnifiedDownloadStatus.QUEUED.toString(), UnifiedDownloadStatus.DOWNLOADING.toString())
+        ) == 1
+        if (changed) _downloadsVersion.update { it + 1 }
+        return changed
     }
 
     fun deleteDownload(key: GalleryKey) {
@@ -370,7 +374,7 @@ object MultiSourceStore {
      * 彻底消除每次进入下载管理页全量扫描磁盘带来的卡顿与骨架屏闪烁。
      */
     @JvmStatic
-    fun syncNhDownloadsFromDisk(force: Boolean = false) {
+    fun syncNhDownloadsFromDisk(context: android.content.Context, force: Boolean = false) {
         val db = dbOrNull() ?: return
         val root = Global.DOWNLOADFOLDER ?: return
         if (!root.exists() || !root.isDirectory) return
@@ -391,11 +395,19 @@ object MultiSourceStore {
             val validIds = HashSet<String>()
             var changed = false
             val existingById = getDownloads(SourceId.NHENTAI).associateBy { it.key.galleryId }
+            val existingByPath = existingById.values.associateBy { it.dirPath }
 
             for (dir in subDirs) {
                 if (dir.name.equals(SourceId.EHENTAI.dbKey, true) || dir.name.equals(SourceId.JMCOMIC.dbKey, true)) continue
+                val previous = existingByPath[dir.absolutePath]
+                if (previous != null && previous.key.galleryId.toIntOrNull()?.let { it > 0 } == true &&
+                    java.io.File(dir, ".${previous.key.galleryId}").isFile
+                ) {
+                    com.trikoma.app.files.DownloadFiles.restore(context, previous.key.compositeId, dir)
+                }
                 val lg = runCatching { com.trikoma.app.api.local.LocalGallery(dir) }.getOrNull() ?: continue
-                if (!lg.isValid) continue
+                if (!lg.isValid || lg.id <= 0 || !java.io.File(dir, ".${lg.id}").isFile ||
+                    com.trikoma.app.files.DownloadFiles.hidden(context, dir)) continue
                 val gid = lg.id.toString()
                 validIds.add(gid)
                 val pageCnt = lg.pageCount.coerceAtLeast(0)
@@ -409,7 +421,7 @@ object MultiSourceStore {
                         put("chapter_id", "")
                         put("chapter_title", "")
                         put("title", lg.title.ifBlank { dir.name })
-                        put("cover_url", lg.getPage(1)?.absolutePath.orEmpty())
+                        put("cover_url", lg.galleryFolder?.firstPage?.absolutePath.orEmpty())
                         put("dir_path", dir.absolutePath)
                         put("page_count", pageCnt)
                         put("downloaded_count", pageCnt)
@@ -458,6 +470,7 @@ object MultiSourceStore {
                             coverUrl = c.getString(c.getColumnIndexOrThrow("cover_url")),
                             dirPath = c.getString(c.getColumnIndexOrThrow("dir_path")),
                             pageCount = c.getInt(c.getColumnIndexOrThrow("page_count")),
+                            generation = c.getString(c.getColumnIndexOrThrow("generation")),
                             downloadedCount = c.getInt(c.getColumnIndexOrThrow("downloaded_count")),
                             status = c.getInt(c.getColumnIndexOrThrow("status")),
                             updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
@@ -493,6 +506,7 @@ object MultiSourceStore {
                             coverUrl = c.getString(c.getColumnIndexOrThrow("cover_url")),
                             dirPath = c.getString(c.getColumnIndexOrThrow("dir_path")),
                             pageCount = c.getInt(c.getColumnIndexOrThrow("page_count")),
+                            generation = c.getString(c.getColumnIndexOrThrow("generation")),
                             downloadedCount = c.getInt(c.getColumnIndexOrThrow("downloaded_count")),
                             status = c.getInt(c.getColumnIndexOrThrow("status")),
                             updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))
@@ -525,6 +539,7 @@ object MultiSourceStore {
                     coverUrl = c.getString(c.getColumnIndexOrThrow("cover_url")),
                     dirPath = c.getString(c.getColumnIndexOrThrow("dir_path")),
                     pageCount = c.getInt(c.getColumnIndexOrThrow("page_count")),
+                    generation = c.getString(c.getColumnIndexOrThrow("generation")),
                     downloadedCount = c.getInt(c.getColumnIndexOrThrow("downloaded_count")),
                     status = c.getInt(c.getColumnIndexOrThrow("status")),
                     updatedAt = c.getLong(c.getColumnIndexOrThrow("updated_at"))

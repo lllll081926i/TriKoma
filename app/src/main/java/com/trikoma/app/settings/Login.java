@@ -20,19 +20,35 @@ import okhttp3.HttpUrl;
 public class Login {
     public static HttpUrl BASE_HTTP_URL;
     private static volatile User user;
-    private static boolean accountTag;
-    private static Context appContext;
+    private static volatile boolean accountTag;
+    private static volatile Context appContext;
+    private static volatile long tagGeneration = -1;
     private static final AtomicBoolean userFetchInFlight = new AtomicBoolean(false);
 
     public static void initLogin(@NonNull Context context) {
         appContext = context.getApplicationContext();
-        SharedPreferences preferences = context.getSharedPreferences("Settings", 0);
-        accountTag = preferences.getBoolean(context.getString(R.string.preference_key_use_account_tag), false);
+        reloadTagPreference(context);
         BASE_HTTP_URL = HttpUrl.get(Utility.getBaseUrl());
     }
 
+    static void reloadTagPreference(Context context) {
+        SharedPreferences preferences = context.getSharedPreferences("Settings", 0);
+        accountTag = preferences.getBoolean(context.getString(R.string.preference_key_use_account_tag), false);
+    }
+
     public static boolean useAccountTag() {
-        return accountTag;
+        return accountTag && hasAccountTags();
+    }
+
+    public static boolean hasAccountTags() {
+        return isLogged() && tagGeneration == AuthStore.generation();
+    }
+
+    public static synchronized void replaceAccountTags(java.util.List<Tag> tags, long generation) {
+        if (generation != AuthStore.generation() || !isLogged()) return;
+        Queries.TagTable.replaceOnlineBlacklist(tags);
+        tagGeneration = generation;
+        AuthStateStore.notifyChanged();
     }
 
     public static void clearOnlineTags() {
@@ -79,9 +95,17 @@ public class Login {
         AuthStateStore.notifyChanged();
     }
 
+    public static boolean updateUserIfCurrent(User user, long generation) {
+        synchronized (AuthStore.class) {
+            if (generation != AuthStore.generation() || !isLogged()) return false;
+            updateUser(user);
+            return true;
+        }
+    }
+
 
     public static boolean isOnlineTags(Tag tag) {
-        return Queries.TagTable.isBlackListed(tag);
+        return hasAccountTags() && Queries.TagTable.isBlackListed(tag);
     }
 
 }

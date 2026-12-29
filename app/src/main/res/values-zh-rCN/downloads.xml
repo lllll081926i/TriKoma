@@ -1,0 +1,7 @@
+<resources>
+    <string name="download_mirror_select">选择文件夹，另存一份副本</string>
+    <string name="download_mirror_path">本地下载，另存副本至 %1$s</string>
+    <string name="download_tree_unavailable">目录不可用，请重新选择</string>
+    <string name="remove_owned_download">确定删除本地下载吗？导出副本和归属不明的文件将保留。</string>
+    <string name="offline_page_missing">第 %1$d 页尚未下载</string>
+</resources>

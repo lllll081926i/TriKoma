@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -108,7 +107,6 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -119,7 +117,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.window.layout.FoldingFeature
 import com.bumptech.glide.Glide
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
@@ -138,12 +135,14 @@ import com.trikoma.app.async.database.Queries
 import com.trikoma.app.files.GalleryFolder
 import com.trikoma.app.files.PageFile
 import com.trikoma.app.settings.Global
+import com.trikoma.app.ui.components.LocalImagePolicy
+import com.trikoma.app.ui.components.rememberStoragePermissionRequester
 import com.trikoma.app.ui.components.CoverAspectRatioCache
 import com.trikoma.app.ui.components.GlideAsyncImage
 import androidx.compose.runtime.rememberUpdatedState
 import com.bumptech.glide.load.resource.bitmap.DownsampleStrategy
 import com.trikoma.app.ui.components.PageJumpDialog
-import com.trikoma.app.ui.components.rememberFoldingFeature
+import com.trikoma.app.ui.components.separatingFold
 import com.trikoma.app.ui.theme.ExpressiveLoadingIndicator
 import com.trikoma.app.ui.theme.LocalLiquidGlassBackdrop
 import com.trikoma.app.ui.theme.MdSpacing
@@ -196,7 +195,11 @@ fun ZoomReaderScreen(
     val rtlKey = stringResource(R.string.preference_key_use_rtl)
 
     val pageCount = gallery.pageCount.coerceAtLeast(1)
-    val startPage = initialPageZeroBased.coerceIn(0, pageCount - 1)
+    fun originalPage(index: Int): Int =
+        if (gallery.isLocal && directory != null) directory.originalPageAt(index) else index + 1
+    val startPage = if (gallery.isLocal && directory != null) {
+        directory.positionOfPage(initialPageZeroBased + 1)
+    } else initialPageZeroBased.coerceIn(0, pageCount - 1)
     val pagerState = rememberPagerState(initialPage = startPage, pageCount = { pageCount })
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startPage)
 
@@ -231,7 +234,8 @@ fun ZoomReaderScreen(
     }
 
     // 返回键先收起悬浮控制栏，再退出阅读器
-    BackHandler(enabled = isHudVisible) {
+    val fold = separatingFold()
+    BackHandler(enabled = isHudVisible && fold == null) {
         isHudVisible = false
     }
 
@@ -244,7 +248,7 @@ fun ZoomReaderScreen(
         val gid = gallery.id
         if (gid <= 0) return@LaunchedEffect
         delay(800)
-        val page = currentPageIndex
+        val page = originalPage(currentPageIndex) - 1
         withContext(Dispatchers.IO) {
             if (page > 0) Queries.ResumeTable.insert(gid, page + 1)
             else Queries.ResumeTable.remove(gid)
@@ -254,7 +258,7 @@ fun ZoomReaderScreen(
     DisposableEffect(gallery.id) {
         onDispose {
             val gid = gallery.id
-            val savedIdx = currentPageIndex
+            val savedIdx = originalPage(currentPageIndex) - 1
             if (gid > 0) {
                 ReaderIoScope.launch {
                     if (savedIdx > 0) {
@@ -364,7 +368,8 @@ fun ZoomReaderScreen(
 
     fun stepLogicalPage(logicalNext: Boolean) {
         if (isVertical) {
-            val deltaPx = (view.height.takeIf { it > 0 } ?: 900) * scrollSpeed.stepRatio
+            val deltaPx = listState.layoutInfo.viewportSize.height * scrollSpeed.stepRatio
+            if (deltaPx <= 0f) return
             scope.launch {
                 listState.animateScrollBy(
                     value = if (logicalNext) deltaPx else -deltaPx,
@@ -446,11 +451,12 @@ fun ZoomReaderScreen(
     val maxStripHeightPx = remember(screenWidthPx) {
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
     }
-    val activePreloadTargets = remember(gallery.id, isVertical, screenWidthPx) { ConcurrentHashMap<Int, Target<*>>() }
-    val diskPreloadedPages = remember(gallery.id, isVertical, screenWidthPx) { ConcurrentHashMap.newKeySet<Int>() }
+    val imagePolicy = LocalImagePolicy.current
+    val activePreloadTargets = remember(gallery.id, isVertical, screenWidthPx, imagePolicy) { ConcurrentHashMap<Int, Target<*>>() }
+    val diskPreloadedPages = remember(gallery.id, isVertical, screenWidthPx, imagePolicy) { ConcurrentHashMap.newKeySet<Int>() }
 
-    LaunchedEffect(currentPageIndex, gallery.id, isVertical, preloadCount, screenWidthPx) {
-        if (gallery.isLocal || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
+    LaunchedEffect(currentPageIndex, gallery.id, isVertical, preloadCount, screenWidthPx, imagePolicy) {
+        if (gallery.isLocal || imagePolicy == Global.DataUsageType.NONE) return@LaunchedEffect
         val onlineGallery = gallery as? Gallery ?: return@LaunchedEffect
         delay(120)
         val lookahead = preloadCount.coerceIn(1, 7)
@@ -472,6 +478,7 @@ fun ZoomReaderScreen(
             for (offset in 1..lookahead) {
                 ensureActive()
                 val targetPage = current + offset
+                if (imagePolicy != Global.getDownloadPolicy()) break
                 if (targetPage >= pageCount) break
                 if (directory?.getPage(targetPage + 1) != null) continue
                 val pageUrl = onlineGallery.getPageUrl(targetPage) ?: continue
@@ -516,13 +523,13 @@ fun ZoomReaderScreen(
     }
 
     // 零 Bitmap 堆分配获取原始缓存文件（彻底杜绝保存/分享原图 OOM 与二次 JPEG 压缩劣化）
-    suspend fun withCurrentImageFile(block: suspend (File, String) -> Boolean): Boolean {
-        val current = currentPageIndex
-        val pageFile = directory?.getPage(current + 1)
+    suspend fun withCurrentImageFile(current: Int = currentPageIndex, block: suspend (File, String) -> Boolean): Boolean {
+        val pageFile = directory?.getPage(originalPage(current))
         if (pageFile != null && pageFile.exists()) {
             val ext = pageFile.extension.takeIf { it.isNotBlank() } ?: "jpg"
             return withContext(Dispatchers.IO) { runCatching { block(pageFile, ext) }.getOrDefault(false) }
         }
+        if (Global.getDownloadPolicy() == Global.DataUsageType.NONE) return false
         val model: Any = (if (!gallery.isLocal) (gallery as? Gallery)?.getPageUrl(current) else null) ?: return false
         val ext = when (model) {
             is Uri -> model.lastPathSegment?.substringAfterLast('.', "")?.takeIf { it.length in 2..4 } ?: "jpg"
@@ -544,11 +551,14 @@ fun ZoomReaderScreen(
         }
     }
 
-    val foldingFeature = rememberFoldingFeature()
-    val isTabletop = foldingFeature != null &&
-        foldingFeature.state == FoldingFeature.State.HALF_OPENED &&
-        foldingFeature.orientation == FoldingFeature.Orientation.HORIZONTAL
-
+    val savePage = rememberStoragePermissionRequester {
+        val index = currentPageIndex
+        val page = originalPage(index)
+        scope.launch {
+            val ok = withCurrentImageFile(index) { src, ext -> saveNhPage(appContext, src, gallery.id, page, ext) }
+            statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
+        }
+    }
     // 使用 IgnoringVisibility Insets + displayCutout 锁定 HUD 空间位置，彻底消除系统栏切换时的跳动！
     val topHudInsets = WindowInsets.statusBarsIgnoringVisibility
         .union(WindowInsets.displayCutout.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -562,12 +572,8 @@ fun ZoomReaderScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        if (isTabletop) {
-            val density = LocalDensity.current
-            val topHeightDp = with(density) { foldingFeature.bounds.top.toDp() }
-            val hingeHeightDp = with(density) { foldingFeature.bounds.height().toDp() }
-
-            Column(modifier = Modifier.fillMaxSize()) {
+        if (fold != null) {
+            ReaderFoldLayout(fold, isRtl, statusBannerText, sliderDragPage, pageCount, canvas = {
                 ReaderCanvas(
                     gallery = gallery,
                     directory = directory,
@@ -583,20 +589,10 @@ fun ZoomReaderScreen(
                     onTapLeftEdge = { if (Global.isButtonChangePage()) stepPage(false) else onToggleHud() },
                     onTapRightEdge = { if (Global.isButtonChangePage()) stepPage(true) else onToggleHud() },
                     onTapCenter = onToggleHud,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(topHeightDp.coerceAtLeast(180.dp))
+                    modifier = Modifier.fillMaxSize()
                 )
-                Spacer(Modifier.height(hingeHeightDp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .navigationBarsPadding()
-                        .padding(MdSpacing.md),
-                    verticalArrangement = Arrangement.SpaceEvenly
-                ) {
+                ReaderColorFilterOverlay(mode = colorFilterMode)
+            }) {
                     ReaderTopCapsule(
                         title = gallery.title,
                         onBack = onBack,
@@ -607,7 +603,7 @@ fun ZoomReaderScreen(
                         sliderDragPage = sliderDragPage,
                         pageCount = pageCount,
                         directionMode = directionMode,
-                        canSave = Global.hasStoragePermission(appContext),
+                        canSave = true,
                         onSliderChange = { sliderDragPage = it },
                         onSliderFinished = { target ->
                             sliderDragPage = null
@@ -624,21 +620,13 @@ fun ZoomReaderScreen(
                         },
                         onBookmark = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val pageToSave = currentPageIndex + 1
+                            val pageToSave = originalPage(currentPageIndex)
                             ReaderIoScope.launch { Queries.ResumeTable.insert(gallery.id, pageToSave) }
                             statusBannerText = resources.getString(R.string.bookmark_here)
                         },
                         onSave = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch {
-                                val ok = withCurrentImageFile { src, ext ->
-                                    val dir = Global.SCREENFOLDER
-                                        ?: File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, "TriKoma/Screen").apply { mkdirs() }
-                                    val out = File(dir, "${gallery.id}-${currentPageIndex + 1}.$ext")
-                                    Utility.copyFile(src, out)
-                                }
-                                statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
-                            }
+                            savePage()
                         },
                         onShare = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -654,7 +642,6 @@ fun ZoomReaderScreen(
                         onOpenSettings = { showSettingsSheet = true },
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
             }
         } else {
             val readerBackdrop = rememberLayerBackdrop()
@@ -714,7 +701,7 @@ fun ZoomReaderScreen(
                     sliderDragPage = sliderDragPage,
                     pageCount = pageCount,
                     directionMode = directionMode,
-                    canSave = Global.hasStoragePermission(appContext),
+                    canSave = true,
                     onSliderChange = { sliderDragPage = it },
                     onSliderFinished = { target ->
                         sliderDragPage = null
@@ -731,19 +718,13 @@ fun ZoomReaderScreen(
                     },
                     onBookmark = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val pageToSave = currentPageIndex + 1
+                        val pageToSave = originalPage(currentPageIndex)
                         ReaderIoScope.launch { Queries.ResumeTable.insert(gallery.id, pageToSave) }
                         statusBannerText = resources.getString(R.string.bookmark_here)
                     },
                     onSave = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        scope.launch {
-                            val ok = withCurrentImageFile { src, ext ->
-                                val out = File(Global.SCREENFOLDER, "${gallery.id}-${currentPageIndex + 1}.$ext")
-                                Utility.copyFile(src, out)
-                            }
-                            statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
-                        }
+                        savePage()
                     },
                     onShare = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -843,8 +824,9 @@ fun ZoomReaderScreen(
                     onClick = {
                         showShareDialog = false
                         scope.launch {
-                            val ok = withCurrentImageFile { src, ext ->
-                                Utility.sendImageFile(appContext, src, ext, gallery.sharePageUrl(currentPageIndex))
+                            val index = currentPageIndex
+                            val ok = withCurrentImageFile(index) { src, ext ->
+                                Utility.sendImageFile(appContext, src, ext, gallery.sharePageUrl(originalPage(index) - 1))
                             }
                             if (!ok) statusBannerText = resources.getString(R.string.send_image_error)
                         }
@@ -918,8 +900,9 @@ private fun ReaderCanvas(
             modifier = modifier
         ) { pageIndex ->
             val angle = pageAngles[pageIndex] ?: 0
-            val pageFile = directory?.getPage(pageIndex + 1)
-            val fullUrl = if (gallery.isLocal) null else onlineGallery?.getPageUrl(pageIndex)
+            val pageFile = if (gallery.isLocal) directory?.getPageAt(pageIndex) else directory?.getPage(pageIndex + 1)
+            val fullUrl = if (gallery.isLocal || LocalImagePolicy.current == Global.DataUsageType.NONE) null
+                else onlineGallery?.getPageUrl(pageIndex)
             val thumbUrl = if (gallery.isLocal) null else onlineGallery?.getLowPage(pageIndex)
             ReaderSubsampledPage(
                 fullUrl = fullUrl,
@@ -1103,6 +1086,7 @@ private fun ReaderWebtoonCanvas(
     val zoomState = rememberWebtoonZoomState()
 
     Box(
+        contentAlignment = Alignment.TopCenter,
         modifier = modifier
             .fillMaxSize()
             .webtoonZoomGestures(
@@ -1119,6 +1103,7 @@ private fun ReaderWebtoonCanvas(
             verticalArrangement = Arrangement.spacedBy(0.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
+                .widthIn(max = 840.dp)
                 .fillMaxSize()
                 .nestedScroll(stripDampingConnection)
                 .applyWebtoonZoomLayer(zoomState)
@@ -1129,8 +1114,9 @@ private fun ReaderWebtoonCanvas(
                 contentType = { "webtoon_page" }
             ) { pageIndex ->
                 val angle = pageAngles[pageIndex] ?: 0
-                val pageFile = directory?.getPage(pageIndex + 1)
-                val url: Uri? = if (gallery.isLocal) null else onlineGallery?.getPageUrl(pageIndex)
+                val pageFile = if (gallery.isLocal) directory?.getPageAt(pageIndex) else directory?.getPage(pageIndex + 1)
+                val url: Uri? = if (gallery.isLocal || LocalImagePolicy.current == Global.DataUsageType.NONE) null
+                    else onlineGallery?.getPageUrl(pageIndex)
                 val knownRatio = remember(gallery.id, pageIndex, angle) {
                     val pages = onlineGallery?.galleryData?.pages
                     val p = if (pages != null && pageIndex < pages.size) pages[pageIndex] else null

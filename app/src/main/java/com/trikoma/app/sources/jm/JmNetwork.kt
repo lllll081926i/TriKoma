@@ -258,6 +258,9 @@ object JmNetwork {
 
     fun saveUserProfile(context: Context, profile: JmUserProfile) {
         ensureInit(context)
+        if (_userProfile.value.uid != profile.uid) {
+            com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.JMCOMIC)
+        }
         _userProfile.value = profile
         prefs(context).edit()
             .putString(KEY_USER_JSON, json.encodeToString(JmUserProfile.serializer(), profile))
@@ -284,6 +287,7 @@ object JmNetwork {
         ensureInit(context)
         cookieMap.clear()
         _userProfile.value = JmUserProfile()
+        com.trikoma.app.settings.UnifiedDetailCache.invalidate(com.trikoma.app.sources.core.SourceId.JMCOMIC)
         prefs(context).edit()
             .remove(KEY_COOKIES)
             .remove(KEY_USER_JSON)
@@ -405,7 +409,7 @@ object JmNetwork {
             ?: throw IOException("JM API missing status code")
         val errorMsg = root["errorMsg"]?.jsonPrimitive?.contentOrNull.orEmpty()
         if (code != 200) {
-            throw IOException(errorMsg.ifBlank { "JM API error code=$code" })
+            throw JmRejectedRequest(errorMsg.ifBlank { "JM API error code=$code" })
         }
         val dataElem = root["data"]
             ?: throw IOException("JM API missing data field")

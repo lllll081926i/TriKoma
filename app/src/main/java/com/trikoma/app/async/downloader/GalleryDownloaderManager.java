@@ -76,9 +76,13 @@ public class GalleryDownloaderManager {
     };
 
     public GalleryDownloaderManager(Context context, Gallery gallery, int start, int end) {
+        this(context, gallery, start, end, false);
+    }
+
+    public GalleryDownloaderManager(Context context, Gallery gallery, int start, int end, boolean restored) {
         this.context = context.getApplicationContext();
         this.gallery = gallery;
-        this.downloaderV2 = new GalleryDownloaderV2(this.context, gallery, start, end);
+        this.downloaderV2 = new GalleryDownloaderV2(this.context, gallery, start, end, restored);
         this.downloaderV2.addObserver(observer);
     }
 

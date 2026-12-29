@@ -6,11 +6,16 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.DocumentsContract
+import com.trikoma.app.files.DownloadFiles
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.platform.LocalWindowInfo
+import com.trikoma.app.ui.components.canSplitContent
+import com.trikoma.app.ui.components.separatingFold
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
@@ -111,7 +116,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalWindowInfo
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringArrayResource
@@ -169,19 +174,23 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val appContext = remember(context) { context.applicationContext }
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val windowWidth = LocalPaneWidth.current
     val haptics = LocalHapticFeedback.current
-    val isTabletDualPane = windowWidth >= 720.dp
+    val windowHeight = LocalWindowInfo.current.containerDpSize.height
+    val hinge = separatingFold()?.takeIf { it.vertical }
+    val split = hinge?.takeIf { canSplitContent(windowWidth, windowHeight, it) }
+    val isTabletDualPane = split != null || (hinge == null && windowWidth >= 720.dp)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val prefs = remember(appContext) { appContext.getSharedPreferences("Settings", Context.MODE_PRIVATE) }
-    val mainListState = rememberLazyListState()
-
-    val activeSection = section
-    var tabletSelectedSection by rememberSaveable {
-        mutableStateOf(if (section == SettingsSection.MAIN) SettingsSection.APPEARANCE else section)
-    }
+    val sectionStates = SettingsSection.entries.map { rememberLazyListState() }
+    var selection by rememberSaveable(section) { mutableStateOf<SettingsSection?>(null) }
+    val activeSection = selection ?: section
+    val tabletSelectedSection = if (activeSection == SettingsSection.MAIN) SettingsSection.APPEARANCE else activeSection
+    val returnToMenu = !isTabletDualPane && section == SettingsSection.MAIN && selection != null
+    BackHandler(enabled = returnToMenu) { selection = null }
     val predictiveBackEnabled by CacheLimitManager.predictiveBackEnabled.collectAsStateWithLifecycle()
     val doubleBackExitEnabled by CacheLimitManager.doubleBackExitEnabled.collectAsStateWithLifecycle()
     val siteProxyOverrides by com.trikoma.app.settings.ProxyManager.siteOverrides.collectAsStateWithLifecycle()
@@ -214,30 +223,26 @@ fun SettingsScreen(
         cacheSizeText = Formatter.formatFileSize(appContext, bytes)
     }
 
+    var downloadPathAvailable by remember { mutableStateOf(true) }
+    LaunchedEffect(prefVersion) {
+        downloadPathAvailable = withContext(Dispatchers.IO) { DownloadFiles.available(appContext) }
+    }
     val downloadDirLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val resolved = withContext(Dispatchers.IO) {
-                    runCatching {
-                        appContext.contentResolver.takePersistableUriPermission(
-                            uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                        )
-                    }
-                    resolveTreePathOrFallback(uri)?.also { Global.setCustomDownloadPath(appContext, it) }
-                }
-                if (resolved != null) {
+                val resolved = withContext(Dispatchers.IO) { DownloadFiles.select(appContext, uri) }
+                if (resolved) {
                     prefVersion++
                 } else {
-                    snackbarHostState.showSnackbar(appContext.getString(R.string.failed))
+                    snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                 }
             }
         }
     }
 
-    val topTitle = when (if (isTabletDualPane) SettingsSection.MAIN else activeSection) {
+    val topTitle = when (if (isTabletDualPane) tabletSelectedSection else activeSection) {
         SettingsSection.MAIN -> stringResource(R.string.settings)
         SettingsSection.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
         SettingsSection.READER -> stringResource(R.string.settings_cat_browsing)
@@ -256,9 +261,9 @@ fun SettingsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         val statusTopPad = innerPadding.calculateTopPadding()
-        val headerSpace = statusTopPad + 48.dp
+        val headerSpace = if (isTabletDualPane) 8.dp else statusTopPad + 48.dp
         val renderSectionList: @Composable (SettingsSection, Modifier) -> Unit = { currentSection, listMod ->
-            val sectionListState = if (currentSection == SettingsSection.MAIN) mainListState else rememberLazyListState()
+            val sectionListState = sectionStates[currentSection.ordinal]
             LazyColumn(
                 state = sectionListState,
                 modifier = listMod,
@@ -274,7 +279,7 @@ fun SettingsScreen(
                     SettingsSection.MAIN -> {
                         val onPickCat: (SettingsSection) -> Unit = { sec ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (isTabletDualPane) tabletSelectedSection = sec else onOpenSubSection(sec)
+                            if (isTabletDualPane) selection = sec else onOpenSubSection(sec)
                         }
                         // 1. 三站账号总览
                         item(key = "sec_account") {
@@ -308,7 +313,7 @@ fun SettingsScreen(
                                 AppThemeMode.BLACK -> stringResource(R.string.theme_black)
                             }
                             val keepHist = remember(prefVersion, activeSection) {
-                                prefs.getBoolean(appContext.getString(R.string.preference_key_keep_history), true)
+                                prefs.getBoolean(resources.getString(R.string.preference_key_keep_history), true)
                             }
                             val readerSummary = if (keepHist) null else stringResource(R.string.status_none)
                             val usageChoices = listOf(
@@ -317,10 +322,10 @@ fun SettingsScreen(
                                 stringResource(R.string.data_usage_full)
                             )
                             val wifiVal = remember(prefVersion, activeSection) {
-                                prefs.getInt(appContext.getString(R.string.key_wifi_usage), 2).coerceIn(0, 2)
+                                prefs.getInt(resources.getString(R.string.key_wifi_usage), 2).coerceIn(0, 2)
                             }
                             val lockEnabled = remember(prefVersion, activeSection) {
-                                prefs.getBoolean(appContext.getString(R.string.preference_key_has_credentials), false)
+                                prefs.getBoolean(resources.getString(R.string.preference_key_has_credentials), false)
                             }
                             val disguiseEnabled by PrivacyLockManager.isDisguisedAsCalculator.collectAsStateWithLifecycle()
                             val privacySummary = when {
@@ -328,8 +333,8 @@ fun SettingsScreen(
                                 lockEnabled -> stringResource(R.string.use_device_credentials)
                                 else -> null
                             }
-                            val currentLangDisplay = remember(prefVersion) {
-                                formatAppLanguageLabel(appContext, AppCompatDelegate.getApplicationLocales().toLanguageTags())
+                            val currentLangDisplay = remember(prefVersion, resources.configuration.locales) {
+                                formatAppLanguageLabel(resources, AppCompatDelegate.getApplicationLocales().toLanguageTags())
                             }
 
                             SettingsCardContainer {
@@ -411,13 +416,6 @@ fun SettingsScreen(
                             SettingsSectionHeader(stringResource(R.string.settings_section_about))
                         }
                         item(key = "sec_data_about") {
-                            val versionStr = remember {
-                                try {
-                                    appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName ?: ""
-                                } catch (_: Exception) {
-                                    ""
-                                }
-                            }
                             val mirrorUrl = remember(prefVersion) {
                                 AppUpdateManager.getMirrorUrl(appContext)
                             }
@@ -437,7 +435,7 @@ fun SettingsScreen(
                                                 com.trikoma.app.settings.AppCacheRegistry.clearDiskCaches(appContext)
                                             }
                                             cacheVersion++
-                                            snackbarHostState.showSnackbar(appContext.getString(R.string.cache_cleared))
+                                            snackbarHostState.showSnackbar(resources.getString(R.string.cache_cleared))
                                         }
                                     }
                                 )
@@ -453,30 +451,39 @@ fun SettingsScreen(
                                     value = cacheCapLabel,
                                     onClick = { showCacheLimitSheet = true }
                                 )
-                                SingleRowValueItem(
-                                    icon = Icons.Rounded.SystemUpdate,
-                                    title = stringResource(R.string.check_for_updates),
-                                    value = "v${versionStr.substringBefore("-")}",
-                                    onClick = {
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar(appContext.getString(R.string.update_checking))
-                                        }
-                                        AppUpdateManager.checkForUpdates(appContext, silent = false) { msg ->
-                                            scope.launch {
-                                                snackbarHostState.currentSnackbarData?.dismiss()
-                                                snackbarHostState.showSnackbar(msg)
-                                            }
-                                        }
+                                val check by AppUpdateManager.checkStatus.collectAsStateWithLifecycle()
+                                val localBuild = com.trikoma.app.BuildConfig.FLAVOR == "pre28"
+                                val checking = check == R.string.update_checking
+                                val summary = when {
+                                    localBuild -> stringResource(R.string.update_local_build)
+                                    check != null -> stringResource(check!!)
+                                    else -> stringResource(R.string.update_version_current,
+                                        com.trikoma.app.BuildConfig.VERSION_NAME.substringBefore("-"))
+                                }
+                                ListItem(
+                                    supportingContent = { Text(summary) },
+                                    leadingContent = {
+                                        if (checking) {
+                                            androidx.compose.material3.CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp), strokeWidth = 2.dp
+                                            )
+                                        } else Icon(Icons.Rounded.SystemUpdate, contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary)
+                                    },
+                                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                    modifier = Modifier.clickable(enabled = !localBuild && !checking) {
+                                        AppUpdateManager.checkForUpdates(appContext, silent = false)
                                     }
-                                )
-                                PrefSwitchRow(
-                                    title = stringResource(R.string.auto_check_updates),
-                                    key = stringResource(R.string.preference_key_check_update),
-                                    defaultVal = true,
-                                    refreshVersion = prefVersion,
-                                    onChanged = { prefVersion++ }
-                                )
+                                ) { Text(stringResource(R.string.check_for_updates)) }
+                                if (!localBuild) {
+                                    PrefSwitchRow(
+                                        title = stringResource(R.string.auto_check_updates),
+                                        key = stringResource(R.string.preference_key_check_update),
+                                        defaultVal = true,
+                                        refreshVersion = prefVersion,
+                                        onChanged = { prefVersion++ }
+                                    )
+                                }
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f))
                                 SingleRowValueItem(
                                     icon = Icons.Rounded.BugReport,
@@ -511,8 +518,8 @@ fun SettingsScreen(
                                 AppThemeMode.DARK -> themeNames.getOrElse(1) { "Dark" }
                                 AppThemeMode.BLACK -> stringResource(R.string.theme_black)
                             }
-                            val currentLocaleTag = remember(prefVersion) {
-                                formatAppLanguageLabel(appContext, AppCompatDelegate.getApplicationLocales().toLanguageTags())
+                            val currentLocaleTag = remember(prefVersion, resources.configuration.locales) {
+                                formatAppLanguageLabel(resources, AppCompatDelegate.getApplicationLocales().toLanguageTags())
                             }
 
                             SettingsCardContainer {
@@ -588,7 +595,12 @@ fun SettingsScreen(
                                     range = 5f..100f,
                                     steps = 18,
                                     refreshVersion = prefVersion,
-                                    onChanged = { Global.reloadPreferencesOnly(appContext) },
+                                    onChanged = {
+                                        Global.reloadPreferencesOnly(appContext)
+                                        scope.launch(Dispatchers.IO) {
+                                            com.trikoma.app.sources.core.MultiSourceStore.pruneOldRecords()
+                                        }
+                                    },
                                     showDivider = false
                                 )
                             }
@@ -603,10 +615,12 @@ fun SettingsScreen(
                                 stringResource(R.string.data_usage_thumb),
                                 stringResource(R.string.data_usage_full)
                             )
-                            val dlPathVal = remember(prefVersion) {
-                                Global.getCustomDownloadPath(appContext).ifBlank {
-                                    appContext.getString(R.string.default_location)
-                                }
+                            val dlPathVal = when {
+                                !downloadPathAvailable -> stringResource(R.string.download_tree_unavailable)
+                                DownloadFiles.tree(appContext).isNotBlank() -> stringResource(
+                                    R.string.download_mirror_path, Uri.decode(DownloadFiles.tree(appContext))
+                                )
+                                else -> Global.getCustomDownloadPath(appContext).ifBlank { stringResource(R.string.default_location) }
                             }
                             val mobileVal = prefs.getInt(stringResource(R.string.key_mobile_usage), 2).coerceIn(0, 2)
                             val wifiVal = prefs.getInt(stringResource(R.string.key_wifi_usage), 2).coerceIn(0, 2)
@@ -786,7 +800,7 @@ fun SettingsScreen(
                                     scope.launch {
                                         val ok = EhApiClient.unlockExHentai(appContext, autoSwitchToEx = true).getOrDefault(false)
                                         snackbarHostState.showSnackbar(
-                                            appContext.getString(if (ok) R.string.eh_ex_unlocked else R.string.eh_ex_no_access)
+                                            resources.getString(if (ok) R.string.eh_ex_unlocked else R.string.eh_ex_no_access)
                                         )
                                     }
                                 }
@@ -825,7 +839,7 @@ fun SettingsScreen(
                                             scope.launch {
                                                 val ok = EhApiClient.unlockExHentai(appContext, autoSwitchToEx = false).getOrDefault(false)
                                                 snackbarHostState.showSnackbar(
-                                                    appContext.getString(if (ok) R.string.eh_ex_valid else R.string.eh_ex_no_access)
+                                                    resources.getString(if (ok) R.string.eh_ex_valid else R.string.eh_ex_no_access)
                                                 )
                                             }
                                         }
@@ -841,7 +855,7 @@ fun SettingsScreen(
                                         } else {
                                             scope.launch {
                                                 val q = EhApiClient.fetchHomeQuota(appContext).getOrNull()
-                                                quotaText = q?.let { "${it.currentUsed}/${it.totalLimit}" } ?: appContext.getString(R.string.failed)
+                                                quotaText = q?.let { "${it.currentUsed}/${it.totalLimit}" } ?: resources.getString(R.string.failed)
                                             }
                                         }
                                     },
@@ -893,10 +907,10 @@ fun SettingsScreen(
                                             if (best != null) {
                                                 prefVersion++
                                                 snackbarHostState.showSnackbar(
-                                                    appContext.getString(R.string.settings_jm_switched_ms, best.host, best.latencyMs)
+                                                    resources.getString(R.string.settings_jm_switched_ms, best.host, best.latencyMs)
                                                 )
                                             } else {
-                                                snackbarHostState.showSnackbar(appContext.getString(R.string.settings_jm_no_server))
+                                                snackbarHostState.showSnackbar(resources.getString(R.string.settings_jm_no_server))
                                             }
                                         }
                                     },
@@ -910,33 +924,35 @@ fun SettingsScreen(
         }
 
         if (isTabletDualPane) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .ambientGlassBackdropCanvas()
+            val menuWidth = split?.start ?: (windowWidth * 0.38f).coerceIn(304.dp, 400.dp)
+            val gap = split?.let { it.end - it.start } ?: MdSpacing.sm
+            Row(
+                modifier = Modifier.fillMaxSize().ambientGlassBackdropCanvas().padding(top = statusTopPad),
+                horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = MdSpacing.sm),
-                    horizontalArrangement = Arrangement.spacedBy(MdSpacing.sm)
-                ) {
-                    renderSectionList(
-                        SettingsSection.MAIN,
-                        Modifier
-                            .weight(0.42f)
-                            .fillMaxHeight()
-                    )
+                Column(Modifier.width(menuWidth).fillMaxHeight().windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+                )) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (showBackButton) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.prev))
+                            }
+                        }
+                        Text(stringResource(R.string.settings), style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                    }
+                    renderSectionList(SettingsSection.MAIN, Modifier.fillMaxSize())
+                }
+                Column(Modifier.weight(1f).fillMaxHeight().windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.End)
+                )) {
+                    Text(topTitle, style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
                     AnimatedContent(
                         targetState = tabletSelectedSection,
-                        transitionSpec = {
-                            (fadeIn(NClientMotion.enterTween()) +
-                                slideInHorizontally(NClientMotion.snappySpring()) { it / 12 }) togetherWith
-                                fadeOut(NClientMotion.exitTween())
-                        },
-                        modifier = Modifier
-                            .weight(0.58f)
-                            .fillMaxHeight(),
+                        transitionSpec = { fadeIn(NClientMotion.quickTween()) togetherWith fadeOut(NClientMotion.quickTween()) },
+                        modifier = Modifier.fillMaxSize(),
                         label = "tabletSettingsDetail"
                     ) { detailSec ->
                         renderSectionList(detailSec, Modifier.fillMaxSize())
@@ -944,7 +960,7 @@ fun SettingsScreen(
                 }
             }
         } else {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
                 // 单层采集至 settingsBackdrop 供顶栏液态玻璃实时折射（移除双层全屏 FBO，列表卡片轻盈 120Hz 滚动）
                 Box(
                     modifier = Modifier
@@ -974,7 +990,7 @@ fun SettingsScreen(
                     ) {
                         if (activeSection != SettingsSection.MAIN || showBackButton) {
                             LiquidGlassIconButton(
-                                onClick = onBack
+                                onClick = { if (returnToMenu) selection = null else onBack() }
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Rounded.ArrowBack,
@@ -1055,9 +1071,9 @@ fun SettingsScreen(
                 prefVersion++
                 scope.launch {
                     val msg = if (latencyMs != null) {
-                        appContext.getString(R.string.settings_jm_switched_ms, host, latencyMs)
+                        resources.getString(R.string.settings_jm_switched_ms, host, latencyMs)
                     } else {
-                        appContext.getString(R.string.settings_jm_switched, host)
+                        resources.getString(R.string.settings_jm_switched, host)
                     }
                     snackbarHostState.showSnackbar(msg)
                 }
@@ -1110,7 +1126,7 @@ fun SettingsScreen(
             selectedValue = currentTag,
             options = opts,
             onSelect = { tag ->
-                prefs.edit().putString(appContext.getString(R.string.preference_key_language), tag).apply()
+                prefs.edit().putString(resources.getString(R.string.preference_key_language), tag).apply()
                 if (tag == defaultTag) {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
                 } else {
@@ -1135,7 +1151,7 @@ fun SettingsScreen(
                 Md3SheetChoice(values.getOrElse(idx) { idx.toString() }, label)
             },
             onSelect = { dataVal ->
-                prefs.edit().putString(appContext.getString(R.string.preference_key_title_type), dataVal).apply()
+                prefs.edit().putString(resources.getString(R.string.preference_key_title_type), dataVal).apply()
                 Global.reloadPreferencesOnly(appContext)
                 showTitleTypeSheet = false
                 prefVersion++
@@ -1172,7 +1188,7 @@ fun SettingsScreen(
                     }
                     cacheVersion++
                     if (freed > 0L) {
-                        snackbarHostState.showSnackbar(appContext.getString(R.string.cache_cleared))
+                        snackbarHostState.showSnackbar(resources.getString(R.string.cache_cleared))
                     }
                 }
             },
@@ -1211,7 +1227,7 @@ fun SettingsScreen(
         com.trikoma.app.ui.multisource.AppProxyConfigDialog(
             onDismiss = { showProxyDialog = false },
             onSaved = {
-                scope.launch { snackbarHostState.showSnackbar(appContext.getString(R.string.settings_proxy_saved)) }
+                scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.settings_proxy_saved)) }
             }
         )
     }
@@ -1228,7 +1244,7 @@ fun SettingsScreen(
             headerIcon = Icons.Rounded.Folder,
             selectedValue = "",
             options = listOf(
-                Md3SheetChoice("pick", stringResource(R.string.select_folder)),
+                Md3SheetChoice("pick", stringResource(R.string.download_mirror_select)),
                 Md3SheetChoice("manual", stringResource(R.string.insert_path)),
                 Md3SheetChoice("reset", stringResource(R.string.default_location))
             ),
@@ -1264,7 +1280,13 @@ fun SettingsScreen(
                             true
                         } else {
                             val dir = File(trimmed)
-                            if (dir.exists() || dir.mkdirs()) {
+                            if (dir.isAbsolute && (dir.isDirectory || dir.mkdirs()) && dir.isDirectory &&
+                                runCatching {
+                                    val probe = File.createTempFile("TriKoma-", ".tmp", dir)
+                                    try { probe.writeBytes(byteArrayOf(1)); probe.readBytes().contentEquals(byteArrayOf(1)) }
+                                    finally { probe.delete() }
+                                }.getOrDefault(false)
+                            ) {
                                 Global.setCustomDownloadPath(appContext, trimmed)
                                 true
                             } else false
@@ -1273,7 +1295,7 @@ fun SettingsScreen(
                     if (ok) {
                         prefVersion++
                     } else {
-                        snackbarHostState.showSnackbar(appContext.getString(R.string.failed))
+                        snackbarHostState.showSnackbar(resources.getString(R.string.failed))
                     }
                 }
             },
@@ -1286,30 +1308,18 @@ fun SettingsScreen(
             sourceId = targetSource,
             onDismiss = { siteProxyDialogSource = null },
             onSaved = {
-                scope.launch { snackbarHostState.showSnackbar(appContext.getString(R.string.settings_proxy_saved)) }
+                scope.launch { snackbarHostState.showSnackbar(resources.getString(R.string.settings_proxy_saved)) }
             }
         )
     }
 }
 
-private fun resolveTreePathOrFallback(treeUri: Uri): String? {
-    return try {
-        val docId = DocumentsContract.getTreeDocumentId(treeUri)
-        val split = docId.split(":")
-        if (split.size >= 2 && split[0].equals("primary", ignoreCase = true)) {
-            File(Environment.getExternalStorageDirectory(), split[1]).absolutePath
-        } else null
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun formatAppLanguageLabel(context: Context, tags: String): String {
+private fun formatAppLanguageLabel(resources: android.content.res.Resources, tags: String): String {
     return when {
-        tags.isBlank() -> context.getString(R.string.system_default)
-        tags.startsWith("zh-TW", ignoreCase = true) || tags.startsWith("zh-Hant", ignoreCase = true) -> context.getString(R.string.lang_zh_tw)
-        tags.startsWith("zh", ignoreCase = true) -> context.getString(R.string.lang_zh_cn)
-        tags.startsWith("en", ignoreCase = true) -> context.getString(R.string.lang_en)
-        else -> context.getString(R.string.system_default)
+        tags.isBlank() -> resources.getString(R.string.system_default)
+        tags.startsWith("zh-TW", ignoreCase = true) || tags.startsWith("zh-Hant", ignoreCase = true) -> resources.getString(R.string.lang_zh_tw)
+        tags.startsWith("zh", ignoreCase = true) -> resources.getString(R.string.lang_zh_cn)
+        tags.startsWith("en", ignoreCase = true) -> resources.getString(R.string.lang_en)
+        else -> resources.getString(R.string.system_default)
     }
 }

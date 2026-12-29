@@ -1,5 +1,9 @@
 package com.trikoma.app.ui.components
 
+import com.trikoma.app.R
+import com.trikoma.app.ui.components.AppUpdateManager.ReleaseAssetInfo
+import com.trikoma.app.ui.components.AppUpdateManager.ReleaseInfo
+import com.trikoma.app.ui.components.AppUpdateManager.UpdateUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,9 +59,45 @@ class AppUpdateManagerTest {
     @Test
     fun shouldPerformAutoCheck_enforcesIntervalThrottle() {
         val now = 1_700_000_000_000L
+        assertTrue(AppUpdateManager.shouldPerformAutoCheck(now + 60_000L, now))
         assertTrue(AppUpdateManager.shouldPerformAutoCheck(0L, now))
         assertFalse(AppUpdateManager.shouldPerformAutoCheck(now - 60_000L, now))
         assertFalse(AppUpdateManager.shouldPerformAutoCheck(now - AppUpdateManager.AUTO_CHECK_INTERVAL_MS + 1L, now))
         assertTrue(AppUpdateManager.shouldPerformAutoCheck(now - AppUpdateManager.AUTO_CHECK_INTERVAL_MS, now))
+    }
+
+    @Test
+    fun previewRemovesMarkupAndTruncatesAtLineOrCharacterLimit() {
+        val raw = "# TriKoma v2\n\n- **正文**\n* [记录](https://example.org)"
+        assertEquals("•  正文\n•  记录", AppUpdateManager.cleanReleaseNotes(raw, "v2"))
+        val lines = AppUpdateManager.cleanReleaseNotes("日志\n".repeat(50), "v2")
+        assertEquals(12, lines.lines().size)
+        assertTrue(lines.endsWith("…"))
+        val text = AppUpdateManager.cleanReleaseNotes("a".repeat(899) + "📖", "v2")
+        assertEquals("a".repeat(899) + "…", text)
+    }
+
+    @Test
+    fun packageMustMatchAnEntireSupportedAbi() {
+        fun asset(abi: String) = ReleaseAssetInfo("TriKoma_2.0.0_$abi.apk", "", 0)
+        val assets = listOf(asset("x86_64"), asset("arm64-v8a"))
+        assertNull(AppUpdateManager.selectAsset(assets, listOf("x86")))
+        val all = assets + asset("universal")
+        assertEquals(asset("universal"), AppUpdateManager.selectAsset(all, listOf("x86")))
+        assertEquals(asset("arm64-v8a"), AppUpdateManager.selectAsset(all, listOf("arm64-v8a", "x86_64")))
+    }
+
+    @Test
+    fun primaryActionFollowsInstallState() {
+        val info = ReleaseInfo("v2", "", "", "", false, ReleaseAssetInfo("app.apk", "", 1024))
+        val ready = UpdateUiState(release = info)
+        assertEquals(R.string.update_download_install, updateAction(ready))
+        assertEquals(R.string.update_retry_download, updateAction(ready.copy(errorMessage = R.string.download_update_failed)))
+        assertEquals(R.string.update_install_now, updateAction(ready.copy(cachedApkPath = "app.apk")))
+        assertEquals(R.string.update_release_page, updateAction(ready.copy(errorMessage = R.string.update_signature_mismatch)))
+        assertEquals(R.string.update_release_page, updateAction(ready.copy(release = info.copy(matchedAsset = null))))
+        assertTrue(ready.copy(isVerifying = true).busy)
+        assertNull(ready.copy(isDownloading = true).progress)
+        assertEquals(1f, ready.copy(totalBytes = 10, downloadedBytes = 11).progress)
     }
 }

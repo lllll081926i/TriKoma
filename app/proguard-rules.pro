@@ -11,8 +11,7 @@
 # kotlinx.serialization 依赖注解与内部类元数据；InnerClasses 必须与 EnclosingMethod 同时保留
 -keepattributes *Annotation*, InnerClasses, EnclosingMethod, Signature, Exceptions
 
-# 三方库缺失类只告警不阻断构建
--ignorewarnings
+# 设备厂商按需提供的窗口扩展
 -dontwarn androidx.window.extensions.**
 -dontwarn androidx.window.sidecar.**
 

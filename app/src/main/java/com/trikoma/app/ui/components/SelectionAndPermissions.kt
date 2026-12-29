@@ -35,10 +35,9 @@ fun rememberStoragePermissionRequester(
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
+    ) {
         Global.initStorage(context)
-        val granted = results.values.all { it }
-        if (granted || Global.hasStoragePermission(context)) {
+        if (Global.hasStoragePermission(context)) {
             onGranted()
         } else {
             val shouldShow = activity != null && ActivityCompat.shouldShowRequestPermissionRationale(
@@ -119,8 +118,9 @@ fun rememberNotificationPermissionRequester(
     onResult: (Boolean) -> Unit
 ): () -> Unit {
     val context = LocalContext.current
-    val activity = context as? android.app.Activity
-    var showRationale by remember { mutableStateOf(false) }
+    val prefs = remember(context) { context.getSharedPreferences("Settings", android.content.Context.MODE_PRIVATE) }
+    val explanationKey = "download_notification_explained"
+    var showRationale by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -137,10 +137,12 @@ fun rememberNotificationPermissionRequester(
             dismissText = stringResource(R.string.cancel),
             onConfirm = {
                 showRationale = false
+                prefs.edit().putBoolean(explanationKey, true).apply()
                 launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
             },
             onDismiss = {
                 showRationale = false
+                prefs.edit().putBoolean(explanationKey, true).apply()
                 onResult(false)
             }
         )
@@ -154,9 +156,8 @@ fun rememberNotificationPermissionRequester(
             when {
                 ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED ->
                     onResult(true)
-                activity != null && ActivityCompat.shouldShowRequestPermissionRationale(activity, permission) ->
-                    showRationale = true
-                else -> launcher.launch(permission)
+                prefs.getBoolean(explanationKey, false) -> onResult(false)
+                else -> showRationale = true
             }
         }
     }

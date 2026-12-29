@@ -165,6 +165,7 @@ import com.trikoma.app.sources.core.MultiSourceDownloader
 import com.trikoma.app.sources.core.MultiSourceStore
 import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.core.UnifiedComment
+import com.trikoma.app.sources.core.UnifiedChapter
 import com.trikoma.app.sources.core.UnifiedDownloadStatus
 import com.trikoma.app.sources.core.UnifiedFavoriteSlot
 import com.trikoma.app.sources.core.UnifiedGalleryDetail
@@ -181,6 +182,7 @@ import com.trikoma.app.sources.jm.JmApiClient
 import com.trikoma.app.sources.jm.JmNetwork
 import com.trikoma.app.ui.components.EmptyStateView
 import com.trikoma.app.ui.components.GlideAsyncImage
+import com.trikoma.app.ui.components.rememberNotificationPermissionRequester
 import com.trikoma.app.ui.components.ShimmerPlaceholder
 import com.trikoma.app.ui.components.sharedUnifiedCover
 import com.trikoma.app.ui.components.tagNamespacePalette
@@ -216,20 +218,26 @@ fun UnifiedDetailScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val downloadsVersion by MultiSourceStore.downloadsVersion.collectAsStateWithLifecycle()
 
-    val effectiveEhIsEx = remember(sourceId, ehForceEx) {
-        if (sourceId == SourceId.EHENTAI) (ehForceEx ?: EhCookieStore.isExMode(context)) else false
+    val ehAccount by EhCookieStore.session.collectAsStateWithLifecycle()
+    val jmAccount by JmNetwork.userProfile.collectAsStateWithLifecycle()
+    val accountId = when (sourceId) {
+        SourceId.EHENTAI -> if (ehAccount.isLoggedIn) ehAccount.memberId else ""
+        SourceId.JMCOMIC -> jmAccount.uid
+        SourceId.NHENTAI -> ""
     }
+    val effectiveEhIsEx = sourceId == SourceId.EHENTAI &&
+        (ehForceEx ?: (ehAccount.useExHentai && ehAccount.isLoggedIn))
+    val scope = androidx.compose.runtime.key(sourceId, galleryId, accountId, effectiveEhIsEx) { rememberCoroutineScope() }
     var resolvedGalleryId by remember(sourceId, galleryId, jmIsPhotoLink) { mutableStateOf(galleryId) }
-    val cachedDetail = remember(sourceId, galleryId, effectiveEhIsEx, jmIsPhotoLink) {
+    val cachedDetail = remember(sourceId, galleryId, accountId, effectiveEhIsEx, jmIsPhotoLink) {
         if (jmIsPhotoLink) null
-        else com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId, ehIsEx = effectiveEhIsEx)
+        else com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, galleryId, effectiveEhIsEx, accountId)
     }
-    var detail by remember(sourceId, galleryId) { mutableStateOf(cachedDetail) }
-    var isLoading by remember(sourceId, galleryId) { mutableStateOf(cachedDetail == null) }
+    var detail by remember(sourceId, galleryId, accountId, effectiveEhIsEx) { mutableStateOf(cachedDetail) }
+    var isLoading by remember(sourceId, galleryId, accountId, effectiveEhIsEx) { mutableStateOf(cachedDetail == null) }
     var errorMsg by remember(sourceId, galleryId) { mutableStateOf<String?>(null) }
     var lastReadInfo by remember(sourceId, galleryId) { mutableStateOf<Pair<String, Int>?>(null) }
     var readChapters by remember(sourceId, galleryId) { mutableStateOf<Map<String, Int>>(emptyMap()) }
@@ -241,16 +249,65 @@ fun UnifiedDetailScreen(
     var titleExpanded by rememberSaveable(sourceId.dbKey, galleryId) { mutableStateOf(false) }
     var descExpanded by rememberSaveable(sourceId.dbKey, galleryId) { mutableStateOf(false) }
     var tagsExpanded by rememberSaveable(sourceId.dbKey, galleryId) { mutableStateOf(false) }
-    var isFavBusy by remember { mutableStateOf(false) }
-    var isLikeBusy by remember { mutableStateOf(false) }
+    var isFavBusy by remember(accountId) { mutableStateOf(false) }
+    var isLikeBusy by remember(accountId) { mutableStateOf(false) }
 
     // 弹窗状态
-    var showEhFavDialog by remember { mutableStateOf(false) }
-    var ehFavPopup by remember { mutableStateOf<EhFavPopupInfo?>(null) }
+    var showEhFavDialog by remember(accountId) { mutableStateOf(false) }
+    var ehFavPopup by remember(accountId) { mutableStateOf<EhFavPopupInfo?>(null) }
     var showEhRateDialog by remember { mutableStateOf(false) }
     var showChapterDownloadDialog by remember { mutableStateOf(false) }
-    var showJmFolderDialog by remember { mutableStateOf(false) }
-    var jmFolders by remember { mutableStateOf<List<UnifiedFavoriteSlot>>(emptyList()) }
+    var pendingDownloadIds by rememberSaveable(sourceId, galleryId) { mutableStateOf<ArrayList<String>?>(null) }
+    var canQueueDownload by rememberSaveable(sourceId, galleryId) { mutableStateOf(false) }
+    var queueBusy by remember(sourceId, galleryId) { mutableStateOf(false) }
+    val requestNotifications = rememberNotificationPermissionRequester {
+        // 拒绝通知也可以通过下载页查看进度。
+        canQueueDownload = true
+    }
+    fun requestDownload(d: UnifiedGalleryDetail, chapters: List<UnifiedChapter>? = null) {
+        if (queueBusy || pendingDownloadIds != null) return
+        if (chapters == null && sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
+            showChapterDownloadDialog = true
+            return
+        }
+        pendingDownloadIds = chapters.orEmpty().mapTo(arrayListOf()) { it.chapterId }
+        requestNotifications()
+    }
+    LaunchedEffect(canQueueDownload, detail?.key) {
+        if (!canQueueDownload) return@LaunchedEffect
+        val ids = pendingDownloadIds ?: return@LaunchedEffect
+        val d = detail ?: return@LaunchedEffect
+        pendingDownloadIds = null
+        canQueueDownload = false
+        queueBusy = true
+        val app = context.applicationContext
+        scope.launch {
+            val added = try {
+                withContext(Dispatchers.IO) {
+                    val selected = ids.toSet()
+                    val targets = if (selected.isEmpty()) {
+                        listOf(d.chapters.firstOrNull { sourceId == SourceId.JMCOMIC && !it.isPageJumpChapter })
+                    } else d.chapters.filter { it.chapterId in selected }
+                    MultiSourceDownloader.enqueueDownloads(app, d, targets)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                0
+            } finally {
+                queueBusy = false
+            }
+            val expected = ids.size.coerceAtLeast(1)
+            val message = when {
+                added < expected -> resources.getString(R.string.download_batch_result, added, expected - added)
+                ids.isEmpty() -> resources.getString(R.string.detail_added_download)
+                else -> resources.getString(R.string.detail_added_chapters_download, added)
+            }
+            snackbarHostState.showSnackbar(message)
+        }
+    }
+    var showJmFolderDialog by remember(accountId) { mutableStateOf(false) }
+    var jmFolders by remember(accountId) { mutableStateOf<List<UnifiedFavoriteSlot>>(emptyList()) }
     var showEhTorrentsDialog by remember { mutableStateOf(false) }
     var ehTorrents by remember { mutableStateOf<List<EhTorrentItem>>(emptyList()) }
     var showAllThumbsSheet by remember { mutableStateOf(false) }
@@ -260,12 +317,12 @@ fun UnifiedDetailScreen(
     var ehArchiverInfo by remember { mutableStateOf<EhArchiverInfo?>(null) }
 
     // 本地乐观更新实时回写 UnifiedDetailCache，并检测收藏变化自动失效收藏页分桶缓存
-    var lastCachedFavState by remember(sourceId, galleryId) {
+    var lastCachedFavState by remember(sourceId, galleryId, accountId, effectiveEhIsEx) {
         mutableStateOf(cachedDetail?.let { Triple(it.isFavorited, it.favoriteSlot, it.favoriteNote) })
     }
-    LaunchedEffect(detail) {
+    LaunchedEffect(detail, accountId) {
         val d = detail ?: return@LaunchedEffect
-        com.trikoma.app.settings.UnifiedDetailCache.put(d)
+        if (d !== cachedDetail) com.trikoma.app.settings.UnifiedDetailCache.put(d, accountId)
         val curFav = Triple(d.isFavorited, d.favoriteSlot, d.favoriteNote)
         val prev = lastCachedFavState
         if (prev != null && prev != curFav) {
@@ -274,7 +331,7 @@ fun UnifiedDetailScreen(
         lastCachedFavState = curFav
     }
 
-    LaunchedEffect(sourceId, galleryId, token, ehForceEx, jmIsPhotoLink, reloadNonce) {
+    LaunchedEffect(sourceId, galleryId, token, effectiveEhIsEx, accountId, jmIsPhotoLink, reloadNonce) {
         errorMsg = null
         val effectiveGalleryId = if (sourceId == SourceId.JMCOMIC && jmIsPhotoLink) {
             JmApiClient.resolveAlbumIdForPhoto(context, galleryId)
@@ -286,23 +343,18 @@ fun UnifiedDetailScreen(
         readChapters = withContext(Dispatchers.IO) { MultiSourceStore.getReadChapters(sourceId, effectiveGalleryId) }
 
         val freshCached = if (reloadNonce == 0) {
-            com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, effectiveGalleryId, ehIsEx = effectiveEhIsEx)
+            com.trikoma.app.settings.UnifiedDetailCache.get(sourceId, effectiveGalleryId, effectiveEhIsEx, accountId)
         } else null
-        if (freshCached != null) {
-            detail = freshCached
-            isLoading = false
-            return@LaunchedEffect
-        }
 
         isLoading = detail == null
-        val result = when (sourceId) {
+        val result = if (freshCached != null) Result.success(freshCached) else when (sourceId) {
             SourceId.JMCOMIC -> JmApiClient.fetchAlbumDetail(context, effectiveGalleryId)
             SourceId.EHENTAI -> EhApiClient.fetchGalleryDetail(context, effectiveGalleryId, token, forceEx = ehForceEx)
             SourceId.NHENTAI -> Result.failure(IllegalStateException("Unsupported"))
         }
         result.onSuccess { d ->
             detail = d
-            com.trikoma.app.settings.UnifiedDetailCache.put(d)
+            isLoading = false
             if (Global.isKeepHistory()) {
                 withContext(Dispatchers.IO) {
                     MultiSourceStore.upsertHistory(
@@ -814,7 +866,7 @@ fun UnifiedDetailScreen(
                                                     }
                                                     scope.launch {
                                                         isFavBusy = true
-                                                        val res = JmApiClient.toggleFavorite(context, d.key.galleryId)
+                                                        val res = JmApiClient.toggleFavorite(context, d.key.galleryId, d.isFavorited)
                                                         isFavBusy = false
                                                         res.onSuccess { nowFav ->
                                                             detail = d.copy(isFavorited = nowFav)
@@ -847,17 +899,7 @@ fun UnifiedDetailScreen(
                                     FilledTonalIconButton(
                                         onClick = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
-                                                showChapterDownloadDialog = true
-                                            } else {
-                                                val dlChapter = if (sourceId == SourceId.JMCOMIC) {
-                                                    d.chapters.firstOrNull { !it.isPageJumpChapter }
-                                                } else null
-                                                MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar(resources.getString(R.string.detail_added_download))
-                                                }
-                                            }
+                                            requestDownload(d)
                                         },
                                         modifier = Modifier.size(38.dp)
                                     ) {
@@ -880,7 +922,7 @@ fun UnifiedDetailScreen(
                                                     val res = JmApiClient.likeAlbum(context, d.key.galleryId)
                                                     isLikeBusy = false
                                                     if (res.isSuccess) detail = d.copy(isLiked = true, likesCount = d.likesCount + 1)
-                                                    snackbarHostState.showSnackbar(res.getOrElse { resources.getString(R.string.failed) })
+                                                    snackbarHostState.showSnackbar(res.getOrElse { it.message ?: resources.getString(R.string.failed) })
                                                 }
                                             },
                                             modifier = Modifier.size(38.dp)
@@ -1612,7 +1654,7 @@ fun UnifiedDetailScreen(
                                                 }
                                                 scope.launch {
                                                     isFavBusy = true
-                                                    val res = JmApiClient.toggleFavorite(context, d.key.galleryId)
+                                                    val res = JmApiClient.toggleFavorite(context, d.key.galleryId, d.isFavorited)
                                                     isFavBusy = false
                                                     res.onSuccess { nowFav ->
                                                         detail = d.copy(isFavorited = nowFav)
@@ -1663,17 +1705,7 @@ fun UnifiedDetailScreen(
                                 IconButton(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (sourceId == SourceId.JMCOMIC && d.chapters.size > 1) {
-                                            showChapterDownloadDialog = true
-                                        } else {
-                                            val dlChapter = if (sourceId == SourceId.JMCOMIC) {
-                                                d.chapters.firstOrNull { !it.isPageJumpChapter }
-                                            } else null
-                                            MultiSourceDownloader.enqueueDownload(context, d, dlChapter)
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(resources.getString(R.string.detail_added_download))
-                                            }
-                                        }
+                                        requestDownload(d)
                                     },
                                     modifier = Modifier.size(44.dp)
                                 ) {
@@ -1770,12 +1802,9 @@ fun UnifiedDetailScreen(
                     enabled = selectedIds.isNotEmpty(),
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val targets = d.chapters.filter { it.chapterId in selectedIds }
-                        targets.forEach { MultiSourceDownloader.enqueueDownload(context, d, it) }
+                        val selected = selectedIds.toSet()
+                        requestDownload(d, d.chapters.filter { it.chapterId in selected })
                         showChapterDownloadDialog = false
-                        scope.launch {
-                            snackbarHostState.showSnackbar("${resources.getString(R.string.detail_added_download)} (${targets.size})")
-                        }
                     }
                 ) { Text("${stringResource(R.string.detail_download)} (${selectedIds.size})") }
             },
@@ -1809,9 +1838,10 @@ fun UnifiedDetailScreen(
                                         showJmFolderDialog = false
                                         scope.launch {
                                             val res = JmApiClient.moveToFavoriteFolder(context, d.key.galleryId, folder.id)
+                                            if (res.isSuccess) onFavoriteMutated(sourceId)
                                             snackbarHostState.showSnackbar(
                                                 if (res.isSuccess) "${resources.getString(R.string.detail_folder)}: ${folder.name}"
-                                                else resources.getString(R.string.failed)
+                                                else res.exceptionOrNull()?.message ?: resources.getString(R.string.failed)
                                             )
                                         }
                                     }
@@ -1936,6 +1966,7 @@ fun UnifiedDetailScreen(
                             detail = d.copy(
                                 isFavorited = slot != null,
                                 favoriteSlot = slot,
+                                favoriteNote = noteText,
                                 favoriteSlotName = slot?.let { popup.slotNames.getOrElse(it) { resources.getString(R.string.eh_fav_slot_format, it) } }.orEmpty()
                             )
                             snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_saved))
@@ -1954,7 +1985,7 @@ fun UnifiedDetailScreen(
                             scope.launch {
                                 val res = EhApiClient.mutateFavorite(context, d.key.galleryId, d.key.token, null, "", d.ehIsEx)
                                 res.onSuccess {
-                                    detail = d.copy(isFavorited = false, favoriteSlot = null, favoriteSlotName = "")
+                                    detail = d.copy(isFavorited = false, favoriteSlot = null, favoriteSlotName = "", favoriteNote = "")
                                     snackbarHostState.showSnackbar(resources.getString(R.string.eh_fav_removed))
                                 }.onFailure {
                                     snackbarHostState.showSnackbar(it.message ?: resources.getString(R.string.failed))
@@ -2203,7 +2234,7 @@ fun UnifiedDetailScreen(
                     modifier = Modifier.padding(bottom = MdSpacing.sm)
                 )
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
+                    columns = GridCells.Adaptive(minSize = 86.dp),
                     state = sheetGridState,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),

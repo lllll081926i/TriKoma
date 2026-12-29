@@ -1,13 +1,10 @@
 package com.trikoma.app.ui.multisource
 
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -111,7 +108,6 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -123,7 +119,6 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.window.layout.FoldingFeature
 import com.bumptech.glide.Glide
 import com.bumptech.glide.Priority
 import com.bumptech.glide.load.DataSource
@@ -138,7 +133,11 @@ import com.trikoma.app.R
 import com.trikoma.app.settings.Global
 import com.trikoma.app.settings.ReaderDirectionStore
 import com.trikoma.app.sources.core.GalleryKey
+import com.trikoma.app.sources.core.EhDirectImageModel
+import com.trikoma.app.sources.core.EhSpriteThumbModel
+import com.trikoma.app.sources.core.UnifiedThumbItem
 import com.trikoma.app.sources.core.MultiSourceDownloader
+import com.trikoma.app.sources.core.OfflinePages
 import com.trikoma.app.sources.core.MultiSourceStore
 import com.trikoma.app.sources.core.SourceId
 import com.trikoma.app.sources.core.UnifiedChapter
@@ -151,8 +150,14 @@ import com.trikoma.app.sources.eh.EhApiClient
 import com.trikoma.app.sources.eh.EhCookieStore
 import com.trikoma.app.sources.jm.JmApiClient
 import com.trikoma.app.ui.components.GlideAsyncImage
+import com.trikoma.app.ui.components.LocalImagePolicy
+import com.trikoma.app.ui.components.rememberStoragePermissionRequester
+import com.trikoma.app.ui.reader.readerImageName
+import com.trikoma.app.ui.reader.imageMime
+import com.trikoma.app.ui.reader.exportReaderImage
 import com.trikoma.app.ui.components.PageJumpDialog
-import com.trikoma.app.ui.components.rememberFoldingFeature
+import com.trikoma.app.ui.components.separatingFold
+import com.trikoma.app.ui.reader.ReaderFoldLayout
 import com.trikoma.app.ui.reader.ReaderBottomDock
 import com.trikoma.app.ui.reader.ReaderCornerPageBadge
 import com.trikoma.app.ui.reader.ReaderDirectionMode
@@ -260,8 +265,9 @@ fun UnifiedReaderScreen(
         (screenWidthPx * 2.5f).toInt().coerceAtMost(3200)
     }
     val isVerticalStrip = readMode == ReaderDirectionMode.VERTICAL
-    val activePreloadTargets = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx) { ConcurrentHashMap<Int, Target<*>>() }
-    val diskPreloadedPages = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx) { ConcurrentHashMap.newKeySet<Int>() }
+    val imagePolicy = LocalImagePolicy.current
+    val activePreloadTargets = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx, imagePolicy) { ConcurrentHashMap<Int, Target<*>>() }
+    val diskPreloadedPages = remember(galleryId, activeChapterId, isVerticalStrip, screenWidthPx, imagePolicy) { ConcurrentHashMap.newKeySet<Int>() }
     val edgeTapEnabled = remember(readerPrefVersion) { Global.isButtonChangePage() }
     val stripDampingConnection = rememberStripScrollDampingConnection(scrollSpeed)
 
@@ -273,7 +279,8 @@ fun UnifiedReaderScreen(
     }
 
     // 返回键先收起悬浮控制栏，再退出阅读器
-    BackHandler(enabled = barsVisible) {
+    val fold = separatingFold()
+    BackHandler(enabled = barsVisible && fold == null) {
         barsVisible = false
     }
 
@@ -313,29 +320,22 @@ fun UnifiedReaderScreen(
     }
 
     // 加载页面列表（优先离线目录；E-Hentai 先用首屏缩略图秒开，后台增量补齐后续页）
-    LaunchedEffect(sourceId, galleryId, token, activeChapterId, preferEhOriginal, retryLoadNonce) {
+    LaunchedEffect(sourceId, galleryId, token, activeChapterId, preferEhOriginal, retryLoadNonce, imagePolicy == Global.DataUsageType.NONE) {
         isLoading = true
         errorMsg = null
         webtoonZoom.reset()
 
         val lookupChapterId = if (sourceId == SourceId.EHENTAI) "" else activeChapterId
         val key = GalleryKey(sourceId, galleryId, token, lookupChapterId)
-        val offlineFiles = withContext(Dispatchers.IO) {
-            val explicit = localFolderPath?.takeIf { it.isNotBlank() }
-                ?.let { MultiSourceDownloader.listDownloadedPages(it) }
-                .orEmpty()
-            if (explicit.isNotEmpty()) return@withContext explicit
-            val dbRec = MultiSourceStore.findDownload(key)
-                ?: if (sourceId == SourceId.EHENTAI) {
-                    MultiSourceStore.getDownloadsForGallery(sourceId, galleryId).firstOrNull()
-                } else null
-            if (dbRec != null) MultiSourceDownloader.listDownloadedPages(dbRec.dirPath) else emptyList()
-        }
-
-        if (offlineFiles.isNotEmpty()) {
-            pages = offlineFiles.mapIndexed { idx, file ->
-                UnifiedPageRequest.LocalFile(pageIndex = idx, filePath = file.absolutePath)
-            }
+        val explicit = localFolderPath?.takeIf { it.isNotBlank() && initialChapterId == activeChapterId }
+        val offline = withContext(Dispatchers.IO) { OfflinePages.load(appContext, key, explicit) }
+        val offlineOnly = explicit != null || imagePolicy == Global.DataUsageType.NONE
+        if (offlineOnly || offline.complete && (sourceId != SourceId.EHENTAI ||
+                (detail?.pageCount ?: 0) <= offline.expected)) {
+            pages = offline.merge()
+            if (pages.isEmpty()) errorMsg = resources.getString(
+                if (imagePolicy == Global.DataUsageType.NONE) R.string.enable_network_to_continue else R.string.no_entry_found
+            )
             isLoading = false
             return@LaunchedEffect
         }
@@ -355,7 +355,7 @@ fun UnifiedReaderScreen(
                         return@LaunchedEffect
                     }
                     val prefetched = prefetchedJmChapters.remove(targetChapter)
-                    pages = prefetched ?: JmApiClient.fetchChapterPages(context, targetChapter).getOrThrow()
+                    pages = offline.merge(prefetched ?: JmApiClient.fetchChapterPages(context, targetChapter).getOrThrow())
                     isLoading = false
                 }
                 SourceId.EHENTAI -> {
@@ -374,7 +374,7 @@ fun UnifiedReaderScreen(
                     // 立即按画廊真实总页数完整构建页面槽位（进入即显示真实总页数，可直接拖进度条/跳任意页/续看任意页，
                     // 超过首屏的页码由 EhApiClient.ensurePageLink 自动按需单飞补拉对应分页，不再受 20 页分段截断）
                     val totalCount = d.pageCount.coerceAtLeast(thumbMap.keys.maxOrNull()?.plus(1) ?: 0)
-                    pages = List(totalCount) { idx ->
+                    pages = offline.merge(List(totalCount) { idx ->
                         val t = thumbMap[idx]
                         val cachedLink = if (t == null) EhApiClient.getCachedPageLink(d.key.galleryId, d.ehIsEx, idx + 1) else null
                         val href = t?.pageHref ?: cachedLink?.first.orEmpty()
@@ -392,7 +392,7 @@ fun UnifiedReaderScreen(
                             imgKey = imgKey,
                             preferOriginal = preferEhOriginal
                         )
-                    }
+                    })
                     isLoading = false
                 }
                 SourceId.NHENTAI -> {
@@ -402,7 +402,8 @@ fun UnifiedReaderScreen(
             }
         } catch (e: Exception) {
             ensureActive()
-            errorMsg = e.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
+            if (offline.available) pages = offline.merge()
+            else errorMsg = e.message?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.unable_to_connect_to_the_site)
             isLoading = false
         }
     }
@@ -454,7 +455,8 @@ fun UnifiedReaderScreen(
     }
 
     // EH 后台静默预热当前页及下一页所属的缩略图分页（不改动 pages 列表、零 UI 重组，翻跨 20/40 页边界零等待）
-    LaunchedEffect(sourceId, currentPage, pages.size, detail?.key?.compositeId) {
+    LaunchedEffect(sourceId, currentPage, pages.size, detail?.key?.compositeId, imagePolicy) {
+        if (imagePolicy != Global.DataUsageType.FULL || pages.getOrNull(currentPage) !is UnifiedPageRequest.EhLazy) return@LaunchedEffect
         if (sourceId != SourceId.EHENTAI || pages.isEmpty()) return@LaunchedEffect
         val d = detail ?: return@LaunchedEffect
         val perPage = EhApiClient.getEstimatedThumbsPerPage(d.key.galleryId, d.ehIsEx).coerceAtLeast(1)
@@ -470,8 +472,8 @@ fun UnifiedReaderScreen(
     }
 
     // 滚动停止后预加载，优先解码下一页。
-    LaunchedEffect(currentPage, pages, preloadCount, activeChapterId, isVerticalStrip, screenWidthPx, maxStripHeightPx) {
-        if (pages.isEmpty() || Global.getDownloadPolicy() == Global.DataUsageType.NONE) return@LaunchedEffect
+    LaunchedEffect(currentPage, pages, preloadCount, activeChapterId, isVerticalStrip, screenWidthPx, maxStripHeightPx, imagePolicy) {
+        if (pages.isEmpty() || imagePolicy != Global.DataUsageType.FULL) return@LaunchedEffect
         delay(160)
         // EH showKey 预载门控：首图拿到 showKey 之前暂缓后台批量预加载，杜绝并发撞锁雪崩
         if (sourceId == SourceId.EHENTAI && !EhApiClient.hasShowKey(galleryId)) {
@@ -482,7 +484,7 @@ fun UnifiedReaderScreen(
             }
             if (!EhApiClient.hasShowKey(galleryId)) return@LaunchedEffect
         }
-        val lookahead = preloadCount.coerceIn(1, 5)
+        val lookahead = preloadCount.coerceIn(1, 7)
         val current = currentPage
         withContext(Dispatchers.IO) {
             val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext
@@ -497,9 +499,10 @@ fun UnifiedReaderScreen(
             }
             for (ahead in 1..lookahead) {
                 ensureActive()
+                if (Global.getDownloadPolicy() != Global.DataUsageType.FULL) break
                 val targetIdx = current + ahead
                 val target = pages.getOrNull(targetIdx) ?: continue
-                if (target is UnifiedPageRequest.LocalFile) continue
+                if (target is UnifiedPageRequest.LocalFile || target is UnifiedPageRequest.Missing) continue
                 val decodeNext = isVerticalStrip && ahead == 1
                 val previous = activePreloadTargets[targetIdx]
                 if (previous != null) {
@@ -603,7 +606,8 @@ fun UnifiedReaderScreen(
     fun stepPage(delta: Int) {
         if (pages.isEmpty()) return
         if (isVerticalStrip) {
-            val deltaPx = (view.height.takeIf { it > 0 } ?: 900) * scrollSpeed.stepRatio
+            val deltaPx = listState.layoutInfo.viewportSize.height * scrollSpeed.stepRatio
+            if (deltaPx <= 0f) return
             scope.launch {
                 listState.animateScrollBy(
                     value = if (delta > 0) deltaPx else -deltaPx,
@@ -685,27 +689,24 @@ fun UnifiedReaderScreen(
     }
 
     // JM 多章节条漫：接近章尾静默预取下一章，滑到底部自动续接下一章并弹出轻提示
-    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, currentPage, pages.size, nextChapter?.chapterId) {
+    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, currentPage, pages.size, nextChapter?.chapterId, imagePolicy) {
+        if (imagePolicy != Global.DataUsageType.FULL) return@LaunchedEffect
         if (sourceId != SourceId.JMCOMIC || !isVerticalStrip || isLoading || pages.isEmpty()) return@LaunchedEffect
         val next = nextChapter?.takeUnless { it.isPageJumpChapter } ?: return@LaunchedEffect
         if (currentPage < (pages.size - 3).coerceAtLeast(0)) return@LaunchedEffect
         if (prefetchedJmChapters.containsKey(next.chapterId)) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             val nextKey = GalleryKey(sourceId, galleryId, token, next.chapterId)
-            val offline = MultiSourceStore.findDownload(nextKey)
-                ?.let { MultiSourceDownloader.listDownloadedPages(it.dirPath) }
-                .orEmpty()
-            val nextPages: List<UnifiedPageRequest>? = if (offline.isNotEmpty()) {
-                offline.mapIndexed { idx, file -> UnifiedPageRequest.LocalFile(idx, file.absolutePath) }
-            } else {
-                JmApiClient.fetchChapterPages(appContext, next.chapterId).getOrNull()
-            }
-            if (!nextPages.isNullOrEmpty()) {
+            val offline = OfflinePages.load(appContext, nextKey)
+            val nextPages = if (offline.complete) offline.merge()
+                else JmApiClient.fetchChapterPages(appContext, next.chapterId).getOrNull()?.let { offline.merge(it) }
+            if (!nextPages.isNullOrEmpty() && nextPages.first() !is UnifiedPageRequest.Missing) {
                 prefetchedJmChapters[next.chapterId] = nextPages
                 val firstPage = nextPages.first()
-                if (firstPage !is UnifiedPageRequest.LocalFile && Global.getDownloadPolicy() != Global.DataUsageType.NONE) {
+                ensureActive()
+                if (firstPage !is UnifiedPageRequest.LocalFile && Global.getDownloadPolicy() == Global.DataUsageType.FULL) {
                     runCatching {
-                        Glide.with(appContext).downloadOnly()
+                        activePreloadTargets[pages.size] = Glide.with(appContext).downloadOnly()
                             .load(resolveGlideModel(firstPage, "", 0))
                             .priority(Priority.LOW)
                             .preload()
@@ -715,7 +716,8 @@ fun UnifiedReaderScreen(
         }
     }
 
-    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, pages.size, nextChapter?.chapterId) {
+    LaunchedEffect(sourceId, isVerticalStrip, activeChapterId, pages.size, nextChapter?.chapterId, imagePolicy) {
+        if (imagePolicy != Global.DataUsageType.FULL) return@LaunchedEffect
         if (sourceId != SourceId.JMCOMIC || !isVerticalStrip || pages.isEmpty()) return@LaunchedEffect
         val next = nextChapter?.takeUnless { it.isPageJumpChapter } ?: return@LaunchedEffect
         var triggered = false
@@ -738,8 +740,11 @@ fun UnifiedReaderScreen(
     }
 
     // 零 Bitmap 堆分配获取原始缓存文件（与 ZoomReaderScreen 统一：彻底消除大图 OOM 与二次 JPEG 压缩劣化）
-    suspend fun withCurrentImageFile(block: suspend (File, String) -> Boolean): Boolean {
-        val req = pages.getOrNull(currentPage) ?: return false
+    suspend fun withCurrentImageFile(
+        req: UnifiedPageRequest,
+        block: suspend (File, String) -> Boolean
+    ): Boolean {
+        if (req is UnifiedPageRequest.Missing) return false
         if (req is UnifiedPageRequest.LocalFile) {
             val f = File(req.filePath)
             if (f.exists()) {
@@ -748,7 +753,8 @@ fun UnifiedReaderScreen(
             }
             return false
         }
-        val model = resolveGlideModel(req, pageCustomNl[currentPage].orEmpty(), pageReloadNonces[currentPage] ?: 0)
+        if (Global.getDownloadPolicy() != Global.DataUsageType.FULL) return false
+        val model = resolveGlideModel(req, pageCustomNl[req.pageIndex].orEmpty(), pageReloadNonces[req.pageIndex] ?: 0)
         return withContext(Dispatchers.IO) {
             val rm = try { Glide.with(appContext) } catch (_: Throwable) { null } ?: return@withContext false
             val future = rm.downloadOnly().load(model).submit()
@@ -766,30 +772,40 @@ fun UnifiedReaderScreen(
         }
     }
 
-    fun saveCurrentPageToGallery() {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val pageNo = currentPage + 1
+    fun exportPage() {
+        val request = pages.getOrNull(currentPage) ?: return
+        val pageNo = request.pageIndex + 1
+        val chapter = activeChapterId
         scope.launch {
-            val ok = withCurrentImageFile { src, ext ->
-                saveImageFileToPictures(appContext, src, "TriKoma_${sourceId.dbKey}_${galleryId}_P$pageNo.$ext", ext)
+            val ok = withCurrentImageFile(request) { src, ext ->
+                exportReaderImage(appContext, src, readerImageName(sourceId, galleryId, chapter, pageNo, ext))
             }
             statusBannerText = resources.getString(if (ok) R.string.save_page else R.string.failed)
         }
     }
 
+    val requestLegacyExport = rememberStoragePermissionRequester(::exportPage)
+    fun saveCurrentPageToGallery() {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) exportPage() else requestLegacyExport()
+    }
+
     fun shareCurrentPage() {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        val pageNo = currentPage + 1
+        val request = pages.getOrNull(currentPage) ?: return
+        val pageNo = request.pageIndex + 1
+        val chapter = activeChapterId
         scope.launch {
             var shareUri: android.net.Uri? = null
             var mime = "image/jpeg"
-            withCurrentImageFile { src, ext ->
+            withCurrentImageFile(request) { src, ext ->
                 val dir = File(appContext.cacheDir, "share").apply { mkdirs() }
-                val dest = File(dir, "TriKoma_${galleryId}_$pageNo.$ext")
+                val prefix = readerImageName(sourceId, galleryId, chapter, pageNo, ext).substringBeforeLast('.')
+                val dest = File.createTempFile("${prefix}_", ".$ext", dir)
                 src.inputStream().use { input ->
                     FileOutputStream(dest).use { output -> input.copyTo(output) }
                 }
-                mime = mimeFromExt(ext)
+                mime = imageMime(ext)
                 shareUri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.provider", dest)
                 true
             }
@@ -809,10 +825,11 @@ fun UnifiedReaderScreen(
 
     val readerBackdrop = rememberLayerBackdrop()
     val readerGlassActive = barsVisible || sliderDragPage != null || statusBannerText != null
-    val foldingFeature = rememberFoldingFeature()
-    val isTabletop = foldingFeature != null &&
-        foldingFeature.state == FoldingFeature.State.HALF_OPENED &&
-        foldingFeature.orientation == FoldingFeature.Orientation.HORIZONTAL
+    val canExport = when (pages.getOrNull(currentPage)) {
+        null, is UnifiedPageRequest.Missing -> false
+        is UnifiedPageRequest.LocalFile -> true
+        else -> imagePolicy == Global.DataUsageType.FULL
+    }
 
     val readerCanvasContent: @Composable (Modifier) -> Unit = { canvasModifier ->
         Box(modifier = canvasModifier) {
@@ -883,9 +900,10 @@ fun UnifiedReaderScreen(
                 isVerticalStrip -> {
                     // 竖向条漫：与 ZoomReaderScreen 共用统一手势引擎与按需离屏层（1x 浏览零额外 graphicsLayer）
                     Box(
+                        contentAlignment = Alignment.TopCenter,
                         modifier = Modifier
                             .fillMaxSize()
-                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && !isTabletop)
+                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && fold == null)
                             .webtoonZoomGestures(
                                 zoomState = webtoonZoom,
                                 edgeTapEnabled = edgeTapEnabled,
@@ -898,6 +916,7 @@ fun UnifiedReaderScreen(
                             state = listState,
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .widthIn(max = 840.dp)
                                 .fillMaxSize()
                                 .nestedScroll(stripDampingConnection)
                                 .applyWebtoonZoomLayer(webtoonZoom)
@@ -953,7 +972,7 @@ fun UnifiedReaderScreen(
                         beyondViewportPageCount = 1,
                         modifier = Modifier
                             .fillMaxSize()
-                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && !isTabletop)
+                            .conditionalLayerBackdrop(readerBackdrop, readerGlassActive && fold == null)
                     ) { idx ->
                         val req = pages[idx]
                         UnifiedReaderPageItem(
@@ -992,26 +1011,11 @@ fun UnifiedReaderScreen(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        if (isTabletop && pages.isNotEmpty() && !isLoading && errorMsg == null) {
-            val density = LocalDensity.current
-            val topHeightDp = with(density) { foldingFeature.bounds.top.toDp() }
-            val hingeHeightDp = with(density) { foldingFeature.bounds.height().toDp() }
-            Column(modifier = Modifier.fillMaxSize()) {
-                readerCanvasContent(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(topHeightDp.coerceAtLeast(180.dp))
-                )
-                Spacer(Modifier.height(hingeHeightDp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .navigationBarsPadding()
-                        .padding(MdSpacing.md),
-                    verticalArrangement = Arrangement.SpaceEvenly
-                ) {
+        if (fold != null) {
+            ReaderFoldLayout(fold, isRtl, statusBannerText, sliderDragPage, pages.size, canvas = {
+                readerCanvasContent(Modifier.fillMaxSize())
+            }) {
+                if (pages.isNotEmpty() && !isLoading && errorMsg == null) {
                     ReaderTopCapsule(
                         title = detail?.title ?: "${sourceId.shortBadge}#$galleryId",
                         subtitle = chapters.getOrNull(currentChapterIdx)?.title?.takeIf { it.isNotBlank() && chapters.size > 1 },
@@ -1023,7 +1027,7 @@ fun UnifiedReaderScreen(
                         sliderDragPage = sliderDragPage,
                         pageCount = pages.size,
                         directionMode = readMode,
-                        canSave = true,
+                        canSave = canExport,
                         onSliderChange = { sliderDragPage = it },
                         onSliderFinished = { target ->
                             sliderDragPage = null
@@ -1107,7 +1111,7 @@ fun UnifiedReaderScreen(
                 sliderDragPage = sliderDragPage,
                 pageCount = pages.size,
                 directionMode = readMode,
-                canSave = true,
+                canSave = canExport,
                 onSliderChange = { sliderDragPage = it },
                 onSliderFinished = { target ->
                     sliderDragPage = null
@@ -1498,36 +1502,8 @@ private fun detectImageExt(file: File): String {
     return "jpg"
 }
 
-private fun mimeFromExt(ext: String): String = when (ext.lowercase()) {
-    "png" -> "image/png"
-    "gif" -> "image/gif"
-    "webp" -> "image/webp"
-    else -> "image/jpeg"
-}
-
-private fun saveImageFileToPictures(context: Context, src: File, fileName: String, ext: String): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, mimeFromExt(ext))
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/TriKoma")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            src.inputStream().use { input -> input.copyTo(out) }
-            true
-        } ?: false
-    } else {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "TriKoma")
-        dir.mkdirs()
-        FileOutputStream(File(dir, fileName)).use { out ->
-            src.inputStream().use { input -> input.copyTo(out) }
-        }
-        true
-    }
-}
-
 private fun resolveGlideModel(req: UnifiedPageRequest, customNl: String, reloadNonce: Int): Any = when (req) {
+    is UnifiedPageRequest.Missing -> R.drawable.ic_logo
     is UnifiedPageRequest.LocalFile -> File(req.filePath)
     is UnifiedPageRequest.DirectUrl -> req.url
     is UnifiedPageRequest.JmScrambled -> req
@@ -1548,9 +1524,51 @@ private fun UnifiedReaderPageItem(
     onTapZone: (Int) -> Unit, // -1=left, 0=center, +1=right
     onRetry: (useNl: Boolean) -> Unit
 ) {
-    val model = remember(pageRequest, customNl, reloadNonce, isVerticalMode) {
-        val resolved = resolveGlideModel(pageRequest, customNl, reloadNonce)
-        if (isVerticalMode) stripImageModel(resolved) else resolved
+    val policy = LocalImagePolicy.current
+    val thumbnailOnly = policy == Global.DataUsageType.THUMBNAIL && pageRequest is UnifiedPageRequest.EhLazy
+    var thumbnail by remember(pageRequest, policy, reloadNonce) { mutableStateOf<UnifiedThumbItem?>(null) }
+    var fetching by remember(pageRequest, policy, reloadNonce) { mutableStateOf(thumbnailOnly) }
+    if (thumbnailOnly) {
+        val app = LocalContext.current.applicationContext
+        LaunchedEffect(pageRequest, reloadNonce) {
+            val size = EhApiClient.getEstimatedThumbsPerPage(pageRequest.gid, pageRequest.isEx).coerceAtLeast(1)
+            thumbnail = withContext(Dispatchers.IO) {
+                EhApiClient.fetchThumbnailPage(app, pageRequest.gid, pageRequest.token, pageRequest.pageIndex / size, pageRequest.isEx)
+                    .getOrNull()?.firstOrNull { it.pageIndex == pageRequest.pageIndex && it.thumbUrl.isNotBlank() }
+            }
+            fetching = false
+        }
+    }
+    val model = remember(pageRequest, policy, thumbnail, customNl, reloadNonce, isVerticalMode) {
+        when {
+            pageRequest is UnifiedPageRequest.Missing -> null
+            pageRequest is UnifiedPageRequest.LocalFile || policy == Global.DataUsageType.FULL -> {
+                val resolved = resolveGlideModel(pageRequest, customNl, reloadNonce)
+                if (isVerticalMode) stripImageModel(resolved) else resolved
+            }
+            thumbnailOnly -> thumbnail?.let {
+                if (it.isSprite) EhSpriteThumbModel(it.thumbUrl, it.spriteOffsetX, it.spriteWidth, it.spriteHeight)
+                else EhDirectImageModel(it.thumbUrl, pageRequest.isEx)
+            }
+            else -> null
+        }
+    }
+    if (model == null) {
+        val bounds = if (isVerticalMode) Modifier.fillMaxWidth().aspectRatio(verticalAspectRatio)
+            else Modifier.fillMaxSize().pointerInput(onTapZone) { detectTapGestures { onTapZone(0) } }
+        Box(bounds.padding(16.dp), contentAlignment = Alignment.Center) {
+            if (fetching) ExpressiveLoadingIndicator(size = 32.dp, color = Color.White)
+            else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val message = when {
+                    pageRequest is UnifiedPageRequest.Missing -> stringResource(R.string.offline_page_missing, pageRequest.pageIndex + 1)
+                    policy == Global.DataUsageType.NONE -> stringResource(R.string.enable_network_to_continue)
+                    else -> stringResource(R.string.reader_thumbnail_unavailable)
+                }
+                Text(message, color = Color.White, textAlign = TextAlign.Center)
+                if (thumbnailOnly) TextButton(onClick = { onRetry(false) }) { Text(stringResource(R.string.retry)) }
+            }
+        }
+        return
     }
     if (isVerticalMode) {
         // 条漫模式专用零开销分支：绝不分配 Telephoto zoomableState 与多余协程，保证 120Hz 丝滑长图滚动

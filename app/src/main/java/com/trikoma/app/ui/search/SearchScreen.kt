@@ -86,7 +86,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalWindowInfo
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -147,7 +147,7 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val windowWidth = LocalPaneWidth.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isExpanded = windowWidth >= 720.dp
@@ -210,6 +210,8 @@ fun SearchScreen(
                 if (seen.add(k)) {
                     list.add(t)
                     statuses[k] = statusOverride ?: t.status
+                } else if (statusOverride != null && statuses[k] == TagStatus.DEFAULT) {
+                    statuses[k] = statusOverride
                 }
             }
             for (type in arrayOf(TagType.TAG, TagType.PARODY, TagType.CHARACTER, TagType.ARTIST, TagType.GROUP)) {

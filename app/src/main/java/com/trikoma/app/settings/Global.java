@@ -65,9 +65,10 @@ public class Global {
     private static SortType sortType;
     private static LocalSortType localSortType;
     private static boolean buttonChangePage, hideMultitask, enableBeta, volumeOverride, keepHistory, lockScreen, onlyTag, showTitles, removeAvoidedGalleries, useRtl;
-    private static DataUsageType usageMobile, usageWifi;
+    private static volatile DataUsageType usageMobile = DataUsageType.NONE, usageWifi = DataUsageType.NONE;
     private static String lastVersion, mirror;
-    private static int maxHistory, columnCount, maxId;
+    private static volatile int maxHistory = 25;
+    private static int columnCount, maxId;
     private static int colPortStat, colLandStat, colPortHist, colLandHist, colPortMain, colLandMain, colPortDownload, colLandDownload, colLandFavorite, colPortFavorite;
     private static boolean exactTagMatch;
     private static int offscreenLimit;
@@ -159,16 +160,14 @@ public class Global {
 
         String customDl = prefs.getString("custom_download_path", "");
         File customDlDir = customDl.isEmpty() ? null : new File(customDl);
-        if (customDlDir != null && (customDlDir.exists() || customDlDir.mkdirs()) && customDlDir.canWrite()) {
-            DOWNLOADFOLDER = customDlDir;
-        } else {
-            DOWNLOADFOLDER = new File(MAINFOLDER, DOWNLOADFOLDER_NAME);
-        }
+        DOWNLOADFOLDER = customDlDir != null ? customDlDir : new File(MAINFOLDER, DOWNLOADFOLDER_NAME);
+        invalidateFolderIndex();
 
         SCREENFOLDER = new File(MAINFOLDER, SCREENFOLDER_NAME);
     }
 
     public static void setCustomDownloadPath(@NonNull Context context, @Nullable String path) {
+        com.trikoma.app.files.DownloadFiles.INSTANCE.reset(context);
         context.getSharedPreferences("Settings", Context.MODE_PRIVATE).edit()
             .putString("custom_download_path", path == null ? "" : path.trim())
             .apply();
@@ -256,6 +255,7 @@ public class Global {
      * Lightweight preference refresh for UI toggles — avoids repeating disk mkdir() & NotificationChannel IPC.
      */
     public static void reloadPreferencesOnly(@NonNull Context context) {
+        Login.reloadTagPreference(context);
         SharedPreferences shared = context.getSharedPreferences("Settings", 0);
         if (shared.contains("local_sort")) {
             shared.edit().remove("local_sort").apply();
@@ -322,13 +322,18 @@ public class Global {
     }
 
     public static DataUsageType getDownloadPolicy() {
-        switch (NetworkUtil.getType()) {
+        return imagePolicy(NetworkUtil.getType(), usageMobile, usageWifi);
+    }
+
+    public static DataUsageType imagePolicy(NetworkUtil.ConnectionType type, DataUsageType mobile, DataUsageType wifi) {
+        switch (type) {
             case WIFI:
-                return usageWifi;
+                return wifi;
             case CELLULAR:
-                return usageMobile;
+                return mobile;
+            default:
+                return mobile.ordinal() <= wifi.ordinal() ? mobile : wifi;
         }
-        return usageWifi;
     }
 
     public static boolean volumeOverride() {
@@ -657,7 +662,8 @@ public class Global {
                 File[] children = root.listFiles();
                 if (children == null) continue;
                 for (File dir : children) {
-                    if (!dir.isDirectory()) continue;
+                    if (!dir.isDirectory() || (context != null &&
+                        com.trikoma.app.files.DownloadFiles.INSTANCE.hidden(context, dir))) continue;
                     String[] names = dir.list();
                     if (names == null) continue;
                     for (String name : names) {

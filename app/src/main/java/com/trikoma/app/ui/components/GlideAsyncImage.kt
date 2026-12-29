@@ -33,6 +33,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.CompositionLocalProvider
+import com.trikoma.app.utility.network.NetworkUtil
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,6 +110,30 @@ private sealed interface GlideLoadState {
     data object Error : GlideLoadState
 }
 
+val LocalImagePolicy = compositionLocalOf { Global.getDownloadPolicy() }
+
+@Composable
+fun ImagePolicyProvider(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val connection by NetworkUtil.connectionType().collectAsState()
+    val prefs = remember(context) { context.getSharedPreferences("Settings", android.content.Context.MODE_PRIVATE) }
+    val mobileKey = stringResource(R.string.key_mobile_usage)
+    val wifiKey = stringResource(R.string.key_wifi_usage)
+    var version by remember { mutableIntStateOf(0) }
+    DisposableEffect(prefs, mobileKey, wifiKey) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == mobileKey || key == wifiKey) version++
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    val policy = remember(version, connection) {
+        fun get(key: String) = Global.DataUsageType.entries.getOrElse(prefs.getInt(key, 2)) { Global.DataUsageType.NONE }
+        Global.imagePolicy(connection, get(mobileKey), get(wifiKey))
+    }
+    CompositionLocalProvider(LocalImagePolicy provides policy, content = content)
+}
+
 /** 由 Glide 目标持有位图，离开组合时清理请求。 */
 @Composable
 fun GlideAsyncImage(
@@ -127,7 +155,7 @@ fun GlideAsyncImage(
     val appContext = remember(context) { context.applicationContext }
     val latestOnRatioLoaded by rememberUpdatedState(onRatioLoaded)
     val isLocalModel = model is File || (model is Uri && (model.scheme == "file" || model.scheme == "content"))
-    val policyAllows = isLocalModel || !respectDataPolicy || Global.getDownloadPolicy() != Global.DataUsageType.NONE
+    val policyAllows = isLocalModel || !respectDataPolicy || LocalImagePolicy.current != Global.DataUsageType.NONE
     val useFallbackPainter = !policyAllows || model == null
 
     if (useFallbackPainter) {

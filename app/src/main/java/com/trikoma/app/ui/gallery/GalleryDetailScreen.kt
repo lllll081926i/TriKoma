@@ -121,8 +121,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalWindowInfo
+import com.trikoma.app.ui.components.LocalPaneWidth
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -165,6 +164,7 @@ import com.trikoma.app.ui.components.Md3SheetChoice
 import com.trikoma.app.ui.components.WithTooltip
 import com.trikoma.app.ui.components.rememberNotificationPermissionRequester
 import com.trikoma.app.ui.components.rememberStoragePermissionRequester
+import com.trikoma.app.ui.reader.saveNhPage
 import com.trikoma.app.ui.components.sharedGalleryCover
 import com.trikoma.app.ui.navigation.NavTransferCache
 import androidx.compose.foundation.BorderStroke
@@ -222,8 +222,7 @@ fun GalleryDetailScreen(
     val context = LocalContext.current
     val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
-    val configuration = LocalConfiguration.current
-    val windowWidth = LocalWindowInfo.current.containerDpSize.width
+    val paneWidth = LocalPaneWidth.current
     val scope = rememberCoroutineScope()
     val gallery = state.gallery
     val preview = state.previewSimple
@@ -237,7 +236,8 @@ fun GalleryDetailScreen(
 
     val pageAngles = remember(displayKey) { mutableStateMapOf<Int, Int>() }
     var showDownloadSheet by remember { mutableStateOf(false) }
-    var pendingDownloadRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var pendingDownloadRange by rememberSaveable { mutableStateOf<IntArray?>(null) }
+    var readyToDownload by rememberSaveable { mutableStateOf(false) }
     var showFolderPickerSheet by remember { mutableStateOf(false) }
     var pageOptionTarget by remember { mutableStateOf<Int?>(null) }
     var shareCaptionPage by remember { mutableStateOf<Int?>(null) }
@@ -250,32 +250,38 @@ fun GalleryDetailScreen(
         showDownloadSheet = true
     }
     val requestNotificationThenStartDownload = rememberNotificationPermissionRequester { _ ->
-        val range = pendingDownloadRange
+        readyToDownload = true
+    }
+    LaunchedEffect(readyToDownload, gallery?.id) {
+        if (!readyToDownload) return@LaunchedEffect
+        val range = pendingDownloadRange ?: return@LaunchedEffect
+        val targetGallery = gallery as? Gallery ?: return@LaunchedEffect
+        readyToDownload = false
         pendingDownloadRange = null
-        val targetGallery = state.gallery as? Gallery
-        if (range != null && targetGallery != null) {
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    DownloadGalleryV2.downloadRange(context.applicationContext, targetGallery, range.first, range.second)
-                }
-                snackbarHostState.showSnackbar(resources.getString(R.string.downloading_format, targetGallery.title))
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                DownloadGalleryV2.downloadRange(context.applicationContext, targetGallery, range[0], range[1])
             }
+            snackbarHostState.showSnackbar(resources.getString(R.string.downloading_format, targetGallery.title))
         }
     }
 
-    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val isWidePane = windowWidth >= 720.dp
-    val isUltraWide = windowWidth >= 1024.dp
+    val isWidePane = paneWidth >= 720.dp
+    val isUltraWide = paneWidth >= 1024.dp
 
     fun launchReader(pageOneBased: Int) {
         if (gallery == null) return
-        if (!gallery.isLocal && Global.getDownloadPolicy() == Global.DataUsageType.NONE) {
+        if (!gallery.isLocal && state.directory?.getPage(pageOneBased) == null &&
+            Global.getDownloadPolicy() == Global.DataUsageType.NONE
+        ) {
             scope.launch {
                 snackbarHostState.showSnackbar(resources.getString(R.string.enable_network_to_continue))
             }
             return
         }
-        val safePage = pageOneBased.coerceAtLeast(1)
+        val safePage = if (gallery.isLocal && state.directory?.getPage(pageOneBased) == null) {
+            state.directory?.originalPageAt(0) ?: 1
+        } else pageOneBased.coerceAtLeast(1)
         onOpenReader?.invoke(gallery, state.directory, safePage)
     }
 
@@ -287,6 +293,7 @@ fun GalleryDetailScreen(
     }
     val heroCoverModel: Any? = remember(state.directory, gallery, preview) {
         when {
+            gallery?.isLocal == true -> state.directory?.firstPage
             state.directory?.getPage(1) != null -> state.directory?.getPage(1)
             gallery is Gallery -> gallery.thumbnail ?: gallery.cover
             preview != null -> preview.thumbnail
@@ -480,6 +487,7 @@ fun GalleryDetailScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 val coverModel: Any? = when {
+                                    gallery?.isLocal == true -> state.directory?.firstPage
                                     state.directory?.getPage(1) != null -> state.directory?.getPage(1)
                                     gallery is Gallery -> gallery.thumbnail ?: gallery.cover
                                     preview != null -> preview.thumbnail
@@ -848,8 +856,8 @@ fun GalleryDetailScreen(
 
                 val pagesAndRelatedSection: @Composable (Modifier, PaddingValues) -> Unit = { gridMod, contentPadding ->
                     val pageCols = when {
-                        isUltraWide -> maxOf(state.columnCount, if (isLandscape) 4 else 3)
-                        isWidePane -> maxOf(state.columnCount, if (isLandscape) 3 else 2)
+                        isUltraWide -> maxOf(state.columnCount, 4)
+                        isWidePane -> maxOf(state.columnCount, if (paneWidth >= 840.dp) 3 else 2)
                         else -> state.columnCount
                     }
                     val relatedList = if (gallery != null && !gallery.isLocal && gallery is Gallery && gallery.isRelatedLoaded) {
@@ -889,7 +897,8 @@ fun GalleryDetailScreen(
                                 key = { idx -> "page_${gallery.id}_$idx" },
                                 contentType = { "gallery_page" }
                             ) { zeroIndex ->
-                                val oneBased = zeroIndex + 1
+                                val oneBased = (if (gallery.isLocal) state.directory?.originalPageAt(zeroIndex) else null)
+                                    ?: (zeroIndex + 1)
                                 val angle = pageAngles[oneBased] ?: 0
                                 val localFile = state.directory?.getPage(oneBased)
                                 val model: Any? = when {
@@ -918,7 +927,7 @@ fun GalleryDetailScreen(
                                     ) {
                                         GlideAsyncImage(
                                             model = model,
-                                            contentDescription = stringResource(R.string.page_format, oneBased, gallery.pageCount),
+                                            contentDescription = stringResource(R.string.page_format, oneBased, maxOf(gallery.pageCount, state.directory?.max ?: 0)),
                                             rotationDegrees = angle,
                                             maxSizePx = if (pageCols == 1) 900 else 360,
                                             contentScale = if (pageCols == 1) ContentScale.Fit else ContentScale.Crop,
@@ -1014,7 +1023,7 @@ fun GalleryDetailScreen(
                 }
 
                 if (isWidePane) {
-                    val leftWeight = if (isUltraWide) 0.34f else if (isLandscape) 0.38f else 0.42f
+                    val leftWeight = if (isUltraWide) 0.34f else if (paneWidth >= 840.dp) 0.38f else 0.42f
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1268,7 +1277,7 @@ fun GalleryDetailScreen(
             totalPages = gallery.pageCount,
             onConfirmRange = { startZero, endZero ->
                 showDownloadSheet = false
-                pendingDownloadRange = startZero to endZero
+                pendingDownloadRange = intArrayOf(startZero, endZero)
                 requestNotificationThenStartDownload()
             },
             onDismiss = { showDownloadSheet = false }
@@ -1310,7 +1319,7 @@ fun GalleryDetailScreen(
             }
         }
         Md3ChoiceBottomSheet(
-            title = stringResource(R.string.page_format, oneBased, gallery?.pageCount ?: oneBased),
+            title = stringResource(R.string.page_format, oneBased, maxOf(gallery?.pageCount ?: oneBased, state.directory?.max ?: 0)),
             selectedValue = null,
             options = pageActions,
             onSelect = { act ->
@@ -1326,7 +1335,7 @@ fun GalleryDetailScreen(
                     }
                     "save" -> if (gallery != null) {
                         val fileModel: Any? = state.directory?.getPage(oneBased)
-                            ?: (gallery as? Gallery)?.getPageUrl(oneBased - 1)
+                            ?: (gallery as? Gallery)?.takeIf { Global.getDownloadPolicy() != Global.DataUsageType.NONE }?.getPageUrl(oneBased - 1)
                         if (fileModel != null) {
                             val appCtx = context.applicationContext
                             val ext = when (fileModel) {
@@ -1336,17 +1345,15 @@ fun GalleryDetailScreen(
                             }
                             scope.launch {
                                 val saved = withContext(Dispatchers.IO) {
-                                    val screenDir = Global.SCREENFOLDER
-                                        ?: File(appCtx.getExternalFilesDir(null) ?: appCtx.filesDir, "TriKoma/Screen").apply { mkdirs() }
                                     if (fileModel is File && fileModel.exists()) {
-                                        Utility.copyFile(fileModel, File(screenDir, "${gallery.id}-$oneBased.$ext"))
+                                        saveNhPage(appCtx, fileModel, gallery.id, oneBased, ext)
                                     } else {
                                         val rm = Glide.with(appCtx)
                                         val future = rm.downloadOnly().load(fileModel).submit()
                                         try {
                                             val cachedFile = future.get()
                                             if (cachedFile != null && cachedFile.exists()) {
-                                                Utility.copyFile(cachedFile, File(screenDir, "${gallery.id}-$oneBased.$ext"))
+                                                saveNhPage(appCtx, cachedFile, gallery.id, oneBased, ext)
                                             } else false
                                         } catch (e: Exception) {
                                             LogUtility.e("Error saving page", e)
@@ -1374,7 +1381,7 @@ fun GalleryDetailScreen(
             shareCaptionPage = null
             if (g != null) {
                 val fileModel: Any? = state.directory?.getPage(oneBased)
-                    ?: (g as? Gallery)?.getPageUrl(oneBased - 1)
+                    ?: (g as? Gallery)?.takeIf { Global.getDownloadPolicy() != Global.DataUsageType.NONE }?.getPageUrl(oneBased - 1)
                 if (fileModel != null) {
                     val appCtx = context.applicationContext
                     val ext = when (fileModel) {

@@ -1,0 +1,7 @@
+<resources>
+    <string name="download_mirror_select">選擇資料夾，另存一份副本</string>
+    <string name="download_mirror_path">本機下載，另存副本至 %1$s</string>
+    <string name="download_tree_unavailable">資料夾無法使用，請重新選擇</string>
+    <string name="remove_owned_download">確定刪除本機下載嗎？匯出副本和歸屬不明的檔案將保留。</string>
+    <string name="offline_page_missing">第 %1$d 頁尚未下載</string>
+</resources>

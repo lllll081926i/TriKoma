@@ -1,6 +1,5 @@
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.variant.BuiltArtifactsLoader
-import org.gradle.internal.extensions.stdlib.capitalized
 import java.io.FileInputStream
 import java.util.Properties
 
@@ -42,7 +41,7 @@ val hasReleaseSigning = resolvedStoreFile != null && resolvedStorePassword != nu
 
 val majorVersion = 1
 val minorVersion = 2
-val patchVersion = 5
+val patchVersion = 6
 val buildVersion = 0
 val version = "${majorVersion}.${minorVersion}.${patchVersion}"
 
@@ -68,6 +67,7 @@ android {
         versionCode =
             "%d%d%02d%02d".format(majorVersion, minorVersion, patchVersion, buildVersion).toInt()
         versionName = version
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         proguardFiles(
             getDefaultProguardFile("proguard-android-optimize.txt"),
             "proguard-rules.pro"
@@ -123,11 +123,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
-    lint {
-        abortOnError = false
-        checkReleaseBuilds = false
-        disable += "RestrictedApi"
-    }
     bundle {
         language {
             // Specifies that the app bundle should not support
@@ -172,12 +167,8 @@ composeCompiler {
 }
 
 androidComponents {
-    var apkFolder = layout.buildDirectory.dir("outputs/apk").get()
-    var deleteFolder = tasks.register<Delete>("deleteReleaseAPKs") {
-        delete(apkFolder.dir("release"))
-    }
-    tasks.named("assemble") {
-        dependsOn(deleteFolder)
+    beforeVariants { variant ->
+        variant.enableAndroidTest = variant.name == "post28Debug"
     }
     onVariants { variant ->
         var suffix = ""
@@ -189,29 +180,18 @@ androidComponents {
         } else if (variant.buildType == "RelWithDebInfo") {
             suffix += "_relwithdebinfo"
         }
-        var renameTask =
-            tasks.register<CreateRenamedApk>("createRenamedApk${variant.flavorName?.capitalized()}${variant.buildType?.capitalized()}") {
-                this.apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
-                this.builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
-                this.versionName.set(
-                    variant.outputs.first().versionName.get().substringBeforeLast("-")
-                )
-                this.suffix.set(suffix)
-            }.get()
-        tasks.whenTaskAdded {
-            if (name == "assemble${variant.flavorName?.capitalized()}${variant.buildType?.capitalized()}") {
-                finalizedBy(renameTask)
-                dependsOn(deleteFolder)
-            } else if (name == "assemble") {
-                dependsOn(renameTask)
-            }
+        val variantName = variant.name.replaceFirstChar { it.uppercase() }
+        val renameTask = tasks.register<CreateRenamedApk>("createRenamedApk$variantName") {
+            apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
+            builtArtifactsLoader.set(variant.artifacts.getBuiltArtifactsLoader())
+            versionName.set(variant.outputs.first().versionName.map { it.substringBeforeLast("-") })
+            this.suffix.set(suffix)
+        }
+        tasks.matching { it.name == "assemble$variantName" }.configureEach {
+            finalizedBy(renameTask)
         }
     }
-    beforeVariants {
-        it.enableAndroidTest = false
-    }
 }
-
 
 dependencies {
 // Android & Compose
@@ -261,6 +241,8 @@ dependencies {
     implementation("org.jsoup:jsoup:1.24.1")
 
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
 
 
@@ -294,7 +276,7 @@ abstract class CreateRenamedApk : DefaultTask() {
             if (srcFile.exists() && srcFile != newFile) {
                 srcFile.copyTo(newFile, overwrite = true)
             }
-            if (!suffix.get().contains("_debug")) {
+            if (suffix.get().isEmpty()) {
                 releaseDir.mkdirs()
                 newFile.copyTo(releaseDir.resolve(newName), overwrite = true)
             }

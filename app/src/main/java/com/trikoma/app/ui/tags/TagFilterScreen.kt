@@ -129,10 +129,10 @@ fun TagFilterScreen(
 
     val authVersion by com.trikoma.app.settings.AuthStateStore.authVersion.collectAsState()
     val isLogged = remember(authVersion) { Login.isLogged(context) }
-    val tabs = remember(isLogged) {
+    val tabs = remember(isLogged, authVersion) {
         buildList {
             add(TagFilterTab(R.string.applied_filters, null, false))
-            if (isLogged) add(TagFilterTab(R.string.online_tags, null, true))
+            if (isLogged && Login.hasAccountTags()) add(TagFilterTab(R.string.online_tags, null, true))
             add(TagFilterTab(R.string.tags, TagType.TAG))
             add(TagFilterTab(R.string.artists, TagType.ARTIST))
             add(TagFilterTab(R.string.characters, TagType.CHARACTER))
